@@ -1,0 +1,9 @@
+"CFBundleDisplayName" = "Notrail";
+"CFBundleName" = "Notrail";
+"NSFaceIDUsageDescription" = "Открывать защищённые заметки с помощью Face ID.";
+"NSMicrophoneUsageDescription" = "Создавать голосовые черновики.";
+"NSCameraUsageDescription" = "Делать фотографии и прикреплять их к заметкам.";
+"NSPhotoLibraryAddUsageDescription" = "Сохранять ваши эскизы как изображения в «Фото».";
+"NSAppleEventsUsageDescription" = "Показывать выбранные заметки из Apple Notes перед импортом в Notrail.";
+"New Note" = "Новая заметка";
+"Voice Note" = "Голосовая заметка";

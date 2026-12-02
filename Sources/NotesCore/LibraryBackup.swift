@@ -1,0 +1,198 @@
+import CryptoKit
+import Foundation
+
+/// The Markdown tree is for reading. This manifest preserves the exact native
+/// records, including encrypted notes, edit history, boards and appearance.
+public struct LibraryBackupManifest: Codable, Sendable {
+    public struct Asset: Codable, Sendable {
+        public var id: UUID
+        public var byteCount: Int
+        public var sha256: String
+    }
+
+    public var formatVersion: Int
+    public var exportedAt: Date
+    public var folders: [Folder]
+    public var notes: [Note]
+    public var appearance: LibraryAppearance?
+    public var assets: [Asset]
+
+    public var attachmentCount: Int { assets.count }
+}
+
+public struct LibraryBackupInspection: Sendable {
+    public var manifest: LibraryBackupManifest
+    public var newFolders: Int
+    public var changedFolders: Int
+    public var newNotes: Int
+    public var changedNotes: Int
+    public var sameNotes: Int
+    public var appearanceWillRestore: Bool
+}
+
+public struct LibraryBackupResult: Sendable {
+    public var folders: Int
+    public var notes: Int
+    public var assets: Int
+    public var skippedChanges: Int
+}
+
+public enum LibraryBackup {
+    public enum Failure: LocalizedError {
+        case invalidPackage, unsupportedVersion, missingAsset(UUID), damagedAsset(UUID), assetConflict(UUID)
+
+        public var errorDescription: String? {
+            switch self {
+            case .invalidPackage: "This folder is not a Notrail backup."
+            case .unsupportedVersion: "This backup version is not supported yet."
+            case .missingAsset: "An attachment is missing from the backup."
+            case .damagedAsset: "An attachment in the backup is damaged."
+            case .assetConflict: "The library contains a different attachment with the same identifier."
+            }
+        }
+    }
+
+    public static func export(from disk: LibraryDisk, to destination: URL) throws -> LibraryBackupManifest {
+        let manager = FileManager.default
+        guard !manager.fileExists(atPath: destination.path) else { throw CocoaError(.fileWriteFileExists) }
+        try manager.createDirectory(at: destination, withIntermediateDirectories: true)
+        do {
+            let snapshot = try disk.snapshot()
+            let noteAssets: [Attachment] = snapshot.notes.flatMap { note in
+                note.attachments + (note.background?.assets ?? [])
+            }
+            let folderAssets: [Attachment] = snapshot.folders.flatMap { $0.background?.assets ?? [] }
+            let referenced = noteAssets + folderAssets + (snapshot.appearance?.assets ?? [])
+            let assets = Set(referenced.map(\.id))
+            let assetsDirectory = destination.appending(component: "Attachments", directoryHint: .isDirectory)
+            let notesDirectory = destination.appending(component: "Notes", directoryHint: .isDirectory)
+            try manager.createDirectory(at: assetsDirectory, withIntermediateDirectories: true)
+            try manager.createDirectory(at: notesDirectory, withIntermediateDirectories: true)
+            var entries: [LibraryBackupManifest.Asset] = []
+            for id in assets.sorted(by: { $0.uuidString < $1.uuidString }) {
+                guard let attachment = referenced.first(where: { $0.id == id }) else { continue }
+                let source = disk.attachmentURL(attachment)
+                let target = assetsDirectory.appending(component: id.uuidString)
+                guard manager.fileExists(atPath: source.path) else { throw Failure.missingAsset(id) }
+                try manager.copyItem(at: source, to: target)
+                let data = try Data(contentsOf: target)
+                entries.append(.init(id: id, byteCount: data.count, sha256: digest(data)))
+            }
+            let folders = Dictionary(uniqueKeysWithValues: snapshot.folders.map { ($0.id, $0) })
+            for note in snapshot.notes {
+                var directory = notesDirectory
+                if note.trashedAt != nil { directory.append(component: "Trash") }
+                else if note.archivedAt != nil { directory.append(component: "Archive") }
+                var path: [Folder] = []
+                var cursor = note.folderID
+                var visited = Set<UUID>()
+                while let id = cursor, visited.insert(id).inserted, let folder = folders[id] {
+                    path.insert(folder, at: 0)
+                    cursor = folder.parentID
+                }
+                for folder in path { directory.append(component: safeName(folder.name) + "--" + folder.id.uuidString) }
+                try manager.createDirectory(at: directory, withIntermediateDirectories: true)
+                let title = note.sealed == nil ? note.displayTitle : "Protected Note"
+                let name = safeName(title) + "--" + note.id.uuidString + ".md"
+                var markdown: String
+                if note.sealed != nil {
+                    markdown = "# Protected Note\n\nContent is encrypted. Restore this folder through Notrail.\n"
+                } else {
+                    markdown = note.markdownForExport(title: note.title) + "\n"
+                    if !note.attachments.isEmpty {
+                        let relativeRoot = String(repeating: "../", count: path.count + 1 + (note.trashedAt != nil || note.archivedAt != nil ? 1 : 0))
+                        markdown += "\n## Attachments\n"
+                        for attachment in note.attachments {
+                            markdown += "\n[\(attachment.name.replacingOccurrences(of: "]", with: "\\]"))](\(relativeRoot)Attachments/\(attachment.id.uuidString))"
+                        }
+                        markdown += "\n"
+                    }
+                }
+                try Data(markdown.utf8).write(to: directory.appending(component: name), options: .atomic)
+            }
+            let manifest = LibraryBackupManifest(formatVersion: 1, exportedAt: .now,
+                                                  folders: snapshot.folders, notes: snapshot.notes,
+                                                  appearance: snapshot.appearance, assets: entries)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            try encoder.encode(manifest).write(to: destination.appending(component: "manifest.json"), options: .atomic)
+            try Data("The Markdown files are for reading. For exact restoration of metadata and attachments, open this folder in Notrail.\n".utf8)
+                .write(to: destination.appending(component: "README.txt"), options: .atomic)
+            return manifest
+        } catch {
+            try? manager.removeItem(at: destination)
+            throw error
+        }
+    }
+
+    public static func inspect(_ source: URL, against disk: LibraryDisk) throws -> LibraryBackupInspection {
+        let manifest = try validate(source)
+        let current = try disk.snapshot()
+        let folders = Dictionary(uniqueKeysWithValues: current.folders.map { ($0.id, $0) })
+        let notes = Dictionary(uniqueKeysWithValues: current.notes.map { ($0.id, $0) })
+        return LibraryBackupInspection(manifest: manifest,
+            newFolders: manifest.folders.filter { !$0.isInbox && folders[$0.id] == nil }.count,
+            changedFolders: manifest.folders.filter { folder in
+                !folder.isInbox && (folders[folder.id].map { $0 != folder } ?? false)
+            }.count,
+            newNotes: manifest.notes.filter { notes[$0.id] == nil }.count,
+            changedNotes: manifest.notes.filter { note in notes[note.id].map { $0 != note } ?? false }.count,
+            sameNotes: manifest.notes.filter { note in notes[note.id] == note }.count,
+            appearanceWillRestore: current.appearance == nil && manifest.appearance != nil)
+    }
+
+    public static func restore(_ source: URL, into disk: LibraryDisk) throws -> LibraryBackupResult {
+        let manifest = try validate(source)
+        return try disk.installBackup(manifest, from: source)
+    }
+
+    private static func validate(_ source: URL) throws -> LibraryBackupManifest {
+        let values = try source.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard values.isDirectory == true, values.isSymbolicLink != true else { throw Failure.invalidPackage }
+        let manifestURL = source.appending(component: "manifest.json")
+        guard let manifest = try? JSONDecoder().decode(LibraryBackupManifest.self, from: Data(contentsOf: manifestURL)) else {
+            throw Failure.invalidPackage
+        }
+        guard manifest.formatVersion == 1 else { throw Failure.unsupportedVersion }
+        guard Set(manifest.notes.map(\.id)).count == manifest.notes.count,
+              Set(manifest.folders.map(\.id)).count == manifest.folders.count,
+              Set(manifest.assets.map(\.id)).count == manifest.assets.count else { throw Failure.invalidPackage }
+        let assetIDs = Set(manifest.assets.map(\.id))
+        let references = manifest.notes.flatMap { $0.attachments + ($0.background?.assets ?? []) }
+            + manifest.folders.flatMap { $0.background?.assets ?? [] } + (manifest.appearance?.assets ?? [])
+        guard references.allSatisfy({ assetIDs.contains($0.id) }),
+              manifest.notes.allSatisfy({ note in note.folderID == nil || manifest.folders.contains(where: { $0.id == note.folderID }) }) else {
+            throw Failure.invalidPackage
+        }
+        let folders = Dictionary(uniqueKeysWithValues: manifest.folders.map { ($0.id, $0) })
+        for folder in manifest.folders {
+            var current = folder.parentID
+            var visited: Set<UUID> = [folder.id]
+            while let id = current {
+                guard visited.insert(id).inserted, let parent = folders[id] else { throw Failure.invalidPackage }
+                current = parent.parentID
+            }
+        }
+        for asset in manifest.assets {
+            let url = source.appending(component: "Attachments", directoryHint: .isDirectory)
+                .appending(component: asset.id.uuidString)
+            let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            guard values.isRegularFile == true, values.isSymbolicLink != true else { throw Failure.missingAsset(asset.id) }
+            let data = try Data(contentsOf: url)
+            guard data.count == asset.byteCount, digest(data) == asset.sha256 else { throw Failure.damagedAsset(asset.id) }
+        }
+        return manifest
+    }
+
+    private static func digest(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func safeName(_ name: String) -> String {
+        let candidate = name.replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: ":", with: "-")
+            .replacingOccurrences(of: "\\", with: "-")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return String((candidate.isEmpty ? "Untitled" : candidate).prefix(60))
+    }
+}

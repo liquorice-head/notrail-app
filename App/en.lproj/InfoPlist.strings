@@ -1,0 +1,7 @@
+"CFBundleDisplayName" = "Notrail";
+"CFBundleName" = "Notrail";
+"NSFaceIDUsageDescription" = "Unlock protected notes with Face ID.";
+"NSMicrophoneUsageDescription" = "Record voice drafts.";
+"NSCameraUsageDescription" = "Take photos and attach them to your notes.";
+"New Note" = "New Note";
+"Voice Note" = "Voice Note";

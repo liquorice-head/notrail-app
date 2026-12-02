@@ -1,0 +1,1167 @@
+import Darwin
+import Foundation
+
+public struct LibraryDisk: Sendable {
+    public enum Failure: LocalizedError {
+        case conflict(Note), missing, invalidFolder, folderNotEmpty, systemFolder, lockUnavailable
+
+        public var errorDescription: String? {
+            switch self {
+            case .conflict: "The note changed outside the editor."
+            case .missing: "The item is missing from the library."
+            case .invalidFolder: "A folder can’t be moved inside itself."
+            case .folderNotEmpty: "Move notes and subfolders first."
+            case .systemFolder: "This system folder can’t be changed."
+            case .lockUnavailable: "Couldn’t access the library."
+            }
+        }
+    }
+
+    public let root: URL
+    private var notesDirectory: URL { root.appending(component: "Notes", directoryHint: .isDirectory) }
+    private var foldersDirectory: URL { root.appending(component: "Folders", directoryHint: .isDirectory) }
+    private var attachmentsDirectory: URL { root.appending(component: "Attachments", directoryHint: .isDirectory) }
+    private var deletionsDirectory: URL { root.appending(component: "CloudDeletions", directoryHint: .isDirectory) }
+    private var appearanceURL: URL { root.appending(component: "appearance.json") }
+    private var defaultSaveFolderURL: URL { root.appending(component: "default-save-folder.json") }
+
+    public init(root: URL) {
+        self.root = root
+    }
+
+    public static func defaultRoot() -> URL {
+        URL.applicationSupportDirectory.appending(path: "NotesPrototype/Library", directoryHint: .isDirectory)
+    }
+
+    public func snapshot(now: Date = .now) throws -> LibrarySnapshot {
+        try withLock {
+            var result = LibrarySnapshot()
+            result.appearance = try readIfPresent(LibraryAppearance.self, from: appearanceURL)
+            result.folders = try provisionRootInbox().filter { !$0.isDeleted }.sorted(by: Folder.orderedBefore)
+            result.defaultSaveFolderID = try configuredSaveFolder()?.id ?? Folder.inbox(in: nil).id
+            let notes = try readNormalizedNotes()
+            result.notes = try purgeExpired(notes, now: now).sorted { $0.modified > $1.modified }
+            return result
+        }
+    }
+
+    public func note(_ id: UUID) throws -> Note {
+        try withLock { try read(Note.self, from: record(id, in: notesDirectory)) }
+    }
+
+    /// The old app saves the decrypted payload when removing protection.
+    /// Carry the Inbox placement there as well as on the locked record.
+    public func sealingPayload(for note: Note) throws -> Note {
+        try withLock { try projectingStoredInbox(in: note) }
+    }
+
+    public func setDefaultSaveFolder(_ id: UUID) throws {
+        try withLock {
+            guard try activeFolder(id) != nil else { throw Failure.invalidFolder }
+            try write(id, to: defaultSaveFolderURL)
+        }
+    }
+
+    private func activeFolder(_ id: UUID) throws -> Folder? {
+        let folder = try readIfPresent(Folder.self, from: record(id, in: foldersDirectory))
+        guard let folder, !folder.isDeleted, !folder.isRetiredInbox else { return nil }
+        return folder
+    }
+
+    private func configuredSaveFolder() throws -> Folder? {
+        guard let id = try readIfPresent(UUID.self, from: defaultSaveFolderURL) else { return nil }
+        if let active = try activeFolder(id) { return active }
+        guard let inbox = try readIfPresent(Folder.self, from: record(id, in: foldersDirectory)),
+              inbox.isRetiredInbox, let parentID = inbox.parentID,
+              let parent = try activeFolder(parentID) else { return nil }
+        try write(parent.id, to: defaultSaveFolderURL)
+        return parent
+    }
+
+    private func saveFolderID(_ explicitFolderID: UUID?) throws -> UUID {
+        if let explicitFolderID {
+            if try activeFolder(explicitFolderID) != nil { return explicitFolderID }
+            if let folder = try readIfPresent(Folder.self, from: record(explicitFolderID, in: foldersDirectory)),
+               folder.isRetiredInbox, let destination = try folderDestination(afterRemoving: folder),
+               try activeFolder(destination) != nil {
+                return destination
+            }
+        }
+        if let configured = try configuredSaveFolder() { return configured.id }
+        return try ensureRootInbox().id
+    }
+
+    private func ensureRootInbox() throws -> Folder {
+        let inbox = Folder.inbox(in: nil)
+        let url = record(inbox.id, in: foldersDirectory)
+        if let existing = try readIfPresent(Folder.self, from: url) {
+            guard existing.isInbox, !existing.isDeleted else { throw Failure.invalidFolder }
+            return existing
+        }
+        try write(inbox, to: url)
+        return inbox
+    }
+
+    private func provisionRootInbox() throws -> [Folder] {
+        let rootInbox = try ensureRootInbox()
+        var stored = try readAll(Folder.self, in: foldersDirectory)
+        // The original sample library wrote its Inbox without a modification date.
+        // Keep a user's own same-named or customized folders as ordinary folders.
+        let legacy = stored.filter {
+            !$0.isDeleted && $0.parentID == nil && !$0.isInbox && $0.modifiedAt == nil && $0.name == "Входящие"
+                && $0.icon == "tray" && $0.tint == nil && $0.background == nil && !$0.isPinned
+        }
+        if !legacy.isEmpty {
+            for var folder in legacy {
+                let date = Date.now
+                try promoteContents(of: folder.id, to: rootInbox.id, at: date, replacementInboxID: rootInbox.id,
+                                    preservingFolderPin: true)
+                folder.replacementInboxID = rootInbox.id
+                folder.deletedAt = date
+                try write(folder, to: record(folder.id, in: foldersDirectory))
+            }
+            try resolvePendingInboxPromotions()
+            stored = try readAll(Folder.self, in: foldersDirectory)
+        }
+        if try retireNestedInboxes(in: stored) { stored = try readAll(Folder.self, in: foldersDirectory) }
+        return stored
+    }
+
+    /// Rewrite references first and keep the old IDs as local redirects for queued
+    /// shares, older backups, and cloud records that arrive out of order.
+    @discardableResult
+    private func retireNestedInboxes(in folders: [Folder]) throws -> Bool {
+        let retired = Dictionary(uniqueKeysWithValues: folders.filter {
+            $0.isRetiredInbox && !$0.isDeleted
+        }.map { ($0.id, $0) })
+        guard !retired.isEmpty else { return false }
+        for var note in try readAll(Note.self, in: notesDirectory) {
+            guard let id = note.folderID, let inbox = retired[id] else { continue }
+            try redirectNote(&note, from: inbox)
+            _ = LegacyLibraryMetadata.takeInboxPlacement(from: &note)
+            note.revision += 1
+            try write(note, to: record(note.id, in: notesDirectory))
+        }
+        for var folder in folders where !folder.isDeleted && !folder.isRetiredInbox {
+            guard let id = folder.parentID, let inbox = retired[id] else { continue }
+            folder.parentID = try folderDestination(afterRemoving: inbox)
+            folder.sortOrder = nil
+            try write(folder, to: record(folder.id, in: foldersDirectory))
+        }
+        let date = Date.now
+        for var inbox in retired.values {
+            inbox.deletedAt = date
+            try write(inbox, to: record(inbox.id, in: foldersDirectory))
+        }
+        return true
+    }
+
+    @discardableResult
+    public func saveAppearance(_ appearance: LibraryAppearance) throws -> LibraryAppearance {
+        try withLock {
+            let current = try readIfPresent(LibraryAppearance.self, from: appearanceURL)
+            return try writeAppearance(appearance, previous: current)
+        }
+    }
+
+    public func updateAppearance(_ change: (inout LibraryAppearance) -> Void) throws -> LibraryAppearance {
+        try withLock {
+            let current = try readIfPresent(LibraryAppearance.self, from: appearanceURL)
+            var updated = current ?? Self.emptyAppearance
+            change(&updated)
+            return try writeAppearance(updated, previous: current)
+        }
+    }
+
+    private func writeAppearance(_ appearance: LibraryAppearance, previous: LibraryAppearance?) throws -> LibraryAppearance {
+        var updated = appearance
+        let now = Date.now
+        updated.speechHighlightModified = Self.speechPreference(in: previous)?.modified
+        if updated.speechHighlight != previous?.speechHighlight { updated.speechHighlightModified = now }
+        let base = previous ?? Self.emptyAppearance
+        updated.modified = base.modified
+        if try CloudLibraryItem.appearance(updated).version() != CloudLibraryItem.appearance(base).version() {
+            updated.modified = now
+        }
+        try write(updated, to: appearanceURL)
+        return updated
+    }
+
+    private static var emptyAppearance: LibraryAppearance {
+        var appearance = LibraryAppearance()
+        appearance.modified = .distantPast
+        return appearance
+    }
+
+    private static func speechPreference(in appearance: LibraryAppearance?) -> SpeechHighlightPreference? {
+        guard let appearance else { return nil }
+        guard let modified = appearance.speechHighlightModified ?? (appearance.speechHighlight == nil ? nil : appearance.modified) else {
+            return nil
+        }
+        return SpeechHighlightPreference(color: appearance.speechHighlight, modified: modified)
+    }
+
+    /// Legacy device preferences are a fallback, never a newer edit than cloud choices.
+    @discardableResult
+    public func migrateAppearance(_ appearance: LibraryAppearance) throws -> LibraryAppearance {
+        try withLock {
+            if let current = try readIfPresent(LibraryAppearance.self, from: appearanceURL) { return current }
+            var migrated = appearance
+            migrated.modified = .distantPast
+            try write(migrated, to: appearanceURL)
+            return migrated
+        }
+    }
+
+    @discardableResult
+    public func save(_ note: Note, refreshFrontMatterDates: Bool = true) throws -> Note {
+        try withLock { try saveNote(note, refreshFrontMatterDates: refreshFrontMatterDates) }
+    }
+
+    /// Capture without an explicit destination uses the current library default.
+    @discardableResult
+    public func saveNewNote(_ note: Note) throws -> Note {
+        try withLock {
+            guard note.revision == 0 else { throw Failure.missing }
+            var draft = note
+            draft.folderID = try saveFolderID(note.folderID)
+            return try saveNote(draft)
+        }
+    }
+
+    private func saveNote(_ note: Note, refreshFrontMatterDates: Bool = true) throws -> Note {
+        let url = record(note.id, in: notesDirectory)
+        let current = try FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) ? read(Note.self, from: url) : nil
+        if let expiration = current?.expiresAt, expiration <= .now { throw Failure.missing }
+        if let current, current.revision != note.revision {
+            throw Failure.conflict(current)
+        }
+        if current == nil && note.revision != 0 { throw Failure.missing }
+        if let folder = note.folderID,
+           try readIfPresent(Folder.self, from: record(folder, in: foldersDirectory)).map({ !$0.isDeleted }) != true {
+            throw Failure.invalidFolder
+        }
+        var updated = note
+        updated.createdAt = current?.creationDate ?? note.creationDate
+        if updated.folderPinID != updated.folderID { updated.folderPinID = nil }
+        updated.modified = .now
+        if refreshFrontMatterDates, let current {
+            updated.refreshFrontMatterDates(after: current, at: updated.modified)
+        }
+        updated.revision += 1
+        if let current, let opened = current.lastOpened, opened > (updated.lastOpened ?? .distantPast) {
+            updated.lastOpened = opened
+        }
+        try write(updated, to: url)
+        return updated
+    }
+
+    /// History metadata must not change the note's content modification date.
+    @discardableResult
+    public func saveCheckpoint(_ note: Note) throws -> Note {
+        try withLock {
+            let url = record(note.id, in: notesDirectory)
+            let current = try read(Note.self, from: url)
+            guard current.revision == note.revision else { throw Failure.conflict(current) }
+            var updated = note
+            updated.modified = current.modified
+            updated.createdAt = current.createdAt
+            updated.lastOpened = current.lastOpened
+            try write(updated, to: url)
+            return updated
+        }
+    }
+
+    /// A restored version is a separate active note. Its source is unchanged.
+    @discardableResult
+    public func restoreVersion(of id: UUID, versionID: UUID, key: Data? = nil,
+                               titleSuffix: String = " — restored") throws -> Note {
+        try withLock {
+            let stored = try read(Note.self, from: record(id, in: notesDirectory))
+            let source: Note
+            if stored.sealed != nil {
+                guard let key else { throw Vault.Failure.keyUnavailable }
+                source = try Vault.open(stored, key: key)
+            } else { source = stored }
+            guard let version = source.versions?.first(where: { $0.id == versionID }) else { throw Failure.missing }
+            var copy = Note(title: version.title + titleSuffix, body: version.body, folderID: source.folderID)
+            copy.hiddenFrontMatterDates = version.hiddenFrontMatterDates
+            copy.automaticFrontMatterUpdated = version.automaticFrontMatterUpdated
+            copy.hasIncompleteFrontMatter = version.hasIncompleteFrontMatter
+            copy.tags = source.tags
+            if let envelope = stored.sealed, let key {
+                let sealed = try Vault.seal(projectingStoredInbox(in: copy), salt: envelope.salt, key: key)
+                copy = Vault.lockedRecord(from: copy, envelope: sealed)
+            }
+            copy.revision = 1
+            try write(copy, to: record(copy.id, in: notesDirectory))
+            return copy
+        }
+    }
+
+    public func markOpened(_ id: UUID, at date: Date = .now) throws {
+        try withLock {
+            let url = record(id, in: notesDirectory)
+            var note = try read(Note.self, from: url)
+            guard note.isActive else { return }
+            note.lastOpened = max(note.lastOpened ?? .distantPast, date)
+            try write(note, to: url)
+        }
+    }
+
+    /// Create an independent active note from the latest saved content. Asset files
+    /// are shared safely: cleanup retains files referenced by either note.
+    @discardableResult
+    public func duplicateNote(_ id: UUID, key: Data? = nil) throws -> Note {
+        try withLock {
+            let source = try read(Note.self, from: record(id, in: notesDirectory))
+            let now = Date.now
+            if let expiration = source.expiresAt, expiration <= now { throw Failure.missing }
+            var copy: Note
+            if source.sealed != nil {
+                guard let key else { throw Vault.Failure.keyUnavailable }
+                copy = try Vault.open(source, key: key)
+            } else {
+                copy = source
+            }
+            copy.id = UUID()
+            copy.voiceOperationIDs = nil
+            copy.pinned = false
+            copy.folderPinID = nil
+            copy.createdAt = now
+            copy.modified = now
+            copy.lastOpened = nil
+            copy.revision = 1
+            copy.apply(.restoreFromTrash)
+            copy.apply(.unarchive)
+            if let envelope = source.sealed, let key {
+                // Ciphertext authenticates the note UUID, so a protected copy
+                // needs a fresh envelope even when its password stays the same.
+                let sealed = try Vault.seal(projectingStoredInbox(in: copy), salt: envelope.salt, key: key)
+                copy = Vault.lockedRecord(from: copy, envelope: sealed)
+            }
+            try write(copy, to: record(copy.id, in: notesDirectory))
+            return copy
+        }
+    }
+
+    /// Move metadata only; keep text, protection, attachments and creation dates intact.
+    @discardableResult
+    public func moveNote(_ id: UUID, to folderID: UUID?, revision: Int) throws -> Note {
+        try withLock {
+            let url = record(id, in: notesDirectory)
+            var note = try read(Note.self, from: url)
+            guard note.revision == revision else { throw Failure.conflict(note) }
+            if let folderID,
+               try readIfPresent(Folder.self, from: record(folderID, in: foldersDirectory)).map({ !$0.isDeleted }) != true {
+                throw Failure.invalidFolder
+            }
+            guard note.folderID != folderID else { return note }
+            note.folderID = folderID
+            note.folderPinID = nil
+            _ = LegacyLibraryMetadata.takeInboxPlacement(from: &note)
+            note.modified = .now
+            note.revision += 1
+            try write(note, to: url)
+            return note
+        }
+    }
+
+    /// Empty-only deletion is retryable and retained as a synchronized tombstone.
+    public func deleteEmptyFolder(_ id: UUID) throws {
+        try withLock {
+            let url = record(id, in: foldersDirectory)
+            guard var folder = try readIfPresent(Folder.self, from: url) else { throw Failure.missing }
+            guard !folder.isInbox else { throw Failure.systemFolder }
+            if folder.isDeleted {
+                try resolvePendingInboxPromotions()
+                return
+            }
+            let inboxID = Folder.inbox(in: id).id
+            guard try !readAll(Note.self, in: notesDirectory).contains(where: { $0.folderID == id || $0.folderID == inboxID }),
+                  try !readAll(Folder.self, in: foldersDirectory).contains(where: {
+                      !$0.isDeleted && (($0.parentID == id && !$0.isInbox) || $0.parentID == inboxID)
+                  }) else {
+                throw Failure.folderNotEmpty
+            }
+            let date = Date.now
+            try promoteContents(of: id, to: survivingParent(of: id), at: date)
+            folder.deletedAt = date
+            try write(folder, to: url)
+            try resolvePendingInboxPromotions()
+        }
+    }
+
+    /// Move direct contents before writing the tombstone so deletion can safely be retried.
+    public func deleteFolderPreservingContents(_ id: UUID) throws {
+        try withLock {
+            let url = record(id, in: foldersDirectory)
+            guard var folder = try readIfPresent(Folder.self, from: url) else { throw Failure.missing }
+            guard !folder.isInbox else { throw Failure.systemFolder }
+            let date = folder.deletedAt ?? .now
+            try promoteContents(of: id, to: folder.replacementInboxID ?? survivingParent(of: id), at: date,
+                                replacementInboxID: folder.replacementInboxID, preservingFolderPin: folder.replacementInboxID != nil)
+            if !folder.isDeleted {
+                folder.deletedAt = date
+                try write(folder, to: url)
+            }
+            try resolvePendingInboxPromotions()
+        }
+    }
+
+    @discardableResult
+    public func save(_ folder: Folder, preservingParent: Bool = false) throws -> Folder {
+        try withLock {
+            let url = record(folder.id, in: foldersDirectory)
+            var updated = folder
+            // An editor may have opened before the last pin, order, or parent change.
+            let current = try readIfPresent(Folder.self, from: url)
+            guard current?.isDeleted != true, !folder.isDeleted else { throw Failure.missing }
+            guard !folder.isInbox, current?.isInbox != true else { throw Failure.systemFolder }
+            if preservingParent, let current { updated.parentID = current.parentID }
+            if current == nil || current?.parentID != updated.parentID {
+                try validateFolderParent(updated.parentID, for: folder.id)
+            }
+            updated.pinned = current?.pinned
+            updated.sortOrder = current?.parentID == updated.parentID ? current?.sortOrder : nil
+            updated.modifiedAt = .now
+            try write(updated, to: url)
+            return updated
+        }
+    }
+
+    /// Move a subtree by updating its root record. Child folders and notes keep their IDs and locations.
+    public func moveFolder(_ id: UUID, to parentID: UUID?) throws -> Folder {
+        try withLock {
+            let url = record(id, in: foldersDirectory)
+            guard var folder = try readIfPresent(Folder.self, from: url), !folder.isDeleted else { throw Failure.missing }
+            guard !folder.isInbox else { throw Failure.systemFolder }
+            guard folder.parentID != parentID else { return folder }
+            try validateFolderParent(parentID, for: id)
+            folder.parentID = parentID
+            folder.sortOrder = nil
+            folder.modifiedAt = .now
+            try write(folder, to: url)
+            return folder
+        }
+    }
+
+    private func validateFolderParent(_ parentID: UUID?, for sourceID: UUID) throws {
+        var next = parentID
+        var seen: Set<UUID> = [sourceID]
+        while let id = next {
+            guard seen.insert(id).inserted,
+                  let parent = try? read(Folder.self, from: record(id, in: foldersDirectory)), !parent.isDeleted else {
+                throw Failure.invalidFolder
+            }
+            if id == parentID, parent.isInbox { throw Failure.systemFolder }
+            next = parent.parentID
+        }
+    }
+
+    public func setFolderPinned(_ pinned: Bool, id: UUID) throws -> Folder {
+        try withLock {
+            let url = record(id, in: foldersDirectory)
+            guard var folder = try readIfPresent(Folder.self, from: url), !folder.isDeleted else { throw Failure.missing }
+            guard !folder.isInbox else { throw Failure.systemFolder }
+            if folder.isPinned != pinned {
+                folder.pinned = pinned ? true : nil
+                folder.modifiedAt = .now
+                try write(folder, to: url)
+            }
+            return folder
+        }
+    }
+
+    /// Reorder siblings without changing the folder tree or any note's location.
+    public func moveFolder(_ id: UUID, relativeTo targetID: UUID, after: Bool) throws -> [Folder] {
+        try withLock {
+            let folders = try readAll(Folder.self, in: foldersDirectory).filter { !$0.isDeleted && !$0.isRetiredInbox }.sorted(by: Folder.orderedBefore)
+            guard let source = folders.first(where: { $0.id == id }),
+                  let target = folders.first(where: { $0.id == targetID }) else { throw Failure.missing }
+            guard !source.isInbox, !target.isInbox else { throw Failure.systemFolder }
+            guard source.parentID == target.parentID else { throw Failure.invalidFolder }
+            guard id != targetID else { return folders }
+            let currentSiblings = folders.filter { !$0.isInbox && $0.parentID == source.parentID }
+            var siblings = currentSiblings.filter { $0.id != id }
+            guard let targetIndex = siblings.firstIndex(where: { $0.id == targetID }) else { return folders }
+            siblings.insert(source, at: targetIndex + (after ? 1 : 0))
+            guard siblings.map(\.id) != currentSiblings.map(\.id) else {
+                return folders
+            }
+            var result = Dictionary(uniqueKeysWithValues: folders.map { ($0.id, $0) })
+            for (index, var folder) in siblings.enumerated() {
+                if folder.sortOrder != index {
+                    folder.sortOrder = index
+                    folder.modifiedAt = .now
+                    try write(folder, to: record(folder.id, in: foldersDirectory))
+                }
+                result[folder.id] = folder
+            }
+            return result.values.sorted(by: Folder.orderedBefore)
+        }
+    }
+
+    public func attachmentURL(_ attachment: Attachment) -> URL {
+        let ext = (attachment.name as NSString).pathExtension
+        let base = attachmentsDirectory.appending(component: attachment.id.uuidString)
+        return ext.isEmpty ? base : base.appendingPathExtension(ext)
+    }
+
+    public func saveAttachment(_ source: URL, as attachment: Attachment) throws {
+        try withLock {
+            let destination = attachmentURL(attachment)
+            try FileManager.default.copyItem(at: source, to: destination)
+        }
+    }
+
+    public func saveAttachment(_ data: Data, as attachment: Attachment) throws {
+        try withLock { try data.write(to: attachmentURL(attachment), options: .atomic) }
+    }
+
+    /// Commit an externally imported note only after every attachment is installed.
+    /// Stable IDs make retries safe without overwriting an existing note.
+    public func importNote(_ imported: Note, files: [URL], replacingRevision: Int? = nil) throws -> Note {
+        try withLock {
+            guard imported.sealed == nil, imported.board == nil,
+                  files.count == imported.attachments.count,
+                  Set(imported.attachments.map(\.id)).count == files.count else { throw Failure.missing }
+            let destination = record(imported.id, in: notesDirectory)
+            let current = try readIfPresent(Note.self, from: destination)
+            let hiddenDates = imported.hiddenFrontMatterDates ?? current?.hiddenFrontMatterDates
+            let sameBody = current?.body.utf8.elementsEqual(imported.body.utf8) == true
+            let incompleteFrontMatter = imported.hasIncompleteFrontMatter ?? (sameBody ? current?.hasIncompleteFrontMatter : nil)
+            if let current {
+                guard current.isActive, current.sealed == nil, current.board == nil else { throw Failure.conflict(current) }
+                let identical = try current.title == imported.title && sameBody &&
+                      current.folderID == imported.folderID && current.tags == imported.tags && current.pinned == imported.pinned &&
+                      current.creationDate == imported.creationDate && current.modified == imported.modified &&
+                      current.hiddenFrontMatterDates == hiddenDates &&
+                      current.hasIncompleteFrontMatter == incompleteFrontMatter &&
+                      current.attachments == imported.attachments &&
+                      (zip(files, current.attachments).allSatisfy { source, attachment in
+                          try Data(contentsOf: source) == Data(contentsOf: attachmentURL(attachment))
+                      })
+                if identical { return current }
+                guard replacingRevision == current.revision else { throw Failure.conflict(current) }
+            } else if replacingRevision != nil { throw Failure.missing }
+            if let folder = imported.folderID,
+               try readIfPresent(Folder.self, from: record(folder, in: foldersDirectory)).map({ !$0.isDeleted }) != true { throw Failure.invalidFolder }
+            // Validate sources before creating any files.
+            for file in files {
+                guard try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else { throw Failure.missing }
+            }
+            var copied: [URL] = []
+            do {
+                for (source, attachment) in zip(files, imported.attachments) {
+                    let target = attachmentURL(attachment)
+                    if FileManager.default.fileExists(atPath: target.path) {
+                        guard try Data(contentsOf: source) == Data(contentsOf: target) else { throw Failure.missing }
+                    } else {
+                        try FileManager.default.copyItem(at: source, to: target)
+                        copied.append(target)
+                    }
+                }
+                var note = imported
+                note.hiddenFrontMatterDates = hiddenDates
+                note.hasIncompleteFrontMatter = incompleteFrontMatter
+                note.revision = (current?.revision ?? 0) + 1
+                note.lastOpened = current?.lastOpened
+                try write(note, to: destination)
+                return note
+            } catch {
+                for file in copied { try? FileManager.default.removeItem(at: file) }
+                throw error
+            }
+        }
+    }
+
+    /// Merge a validated backup without replacing records changed on this device.
+    /// New records retain their original IDs and metadata, so protected notes can
+    /// still be opened with their passwords after restoration.
+    public func installBackup(_ backup: LibraryBackupManifest, from source: URL) throws -> LibraryBackupResult {
+        try withLock {
+            let manager = FileManager.default
+            let existingFolders = Dictionary(uniqueKeysWithValues: try readAll(Folder.self, in: foldersDirectory).map { ($0.id, $0) })
+            let existingNotes = Dictionary(uniqueKeysWithValues: try readAll(Note.self, in: notesDirectory).map { ($0.id, $0) })
+            let existingAppearance = try readIfPresent(LibraryAppearance.self, from: appearanceURL)
+            let freshFolders = backup.folders.filter { existingFolders[$0.id] == nil }
+            let availableFolders = existingFolders.merging(Dictionary(uniqueKeysWithValues: freshFolders.map { ($0.id, $0) })) {
+                current, _ in current
+            }
+            let freshNotes = backup.notes.filter { existingNotes[$0.id] == nil }
+            let skipped = backup.folders.filter { folder in
+                !folder.isInbox && (existingFolders[folder.id].map { $0 != folder } ?? false)
+            }.count
+                + backup.notes.filter { note in existingNotes[note.id].map { $0 != note } ?? false }.count
+                + (existingAppearance != nil && existingAppearance != backup.appearance ? 1 : 0)
+            let references = freshNotes.flatMap { $0.attachments + ($0.background?.assets ?? []) }
+                + freshFolders.flatMap { $0.background?.assets ?? [] }
+                + (existingAppearance == nil ? backup.appearance?.assets ?? [] : [])
+            let assetsByID = Dictionary(uniqueKeysWithValues: backup.assets.map { ($0.id, $0) })
+            var targets: [(URL, URL)] = []
+            for attachment in references {
+                guard assetsByID[attachment.id] != nil else { throw LibraryBackup.Failure.missingAsset(attachment.id) }
+                let asset = source.appending(component: "Attachments", directoryHint: .isDirectory)
+                    .appending(component: attachment.id.uuidString)
+                let target = attachmentURL(attachment)
+                if manager.fileExists(atPath: target.path) {
+                    guard try Data(contentsOf: asset) == Data(contentsOf: target) else {
+                        throw LibraryBackup.Failure.assetConflict(attachment.id)
+                    }
+                } else if !targets.contains(where: { $0.1 == target }) {
+                    targets.append((asset, target))
+                }
+            }
+            var created: [URL] = []
+            do {
+                for (asset, target) in targets {
+                    try manager.copyItem(at: asset, to: target)
+                    created.append(target)
+                }
+                for var folder in freshFolders {
+                    if folder.isRetiredInbox {
+                        folder.deletedAt = .now
+                    } else if let parentID = folder.parentID,
+                              let removed = availableFolders[parentID], removed.isRetiredInbox || removed.replacementInboxID != nil {
+                        folder.parentID = try folderDestination(afterRemoving: removed)
+                    }
+                    let url = record(folder.id, in: foldersDirectory)
+                    try write(folder, to: url)
+                    created.append(url)
+                }
+                for var note in freshNotes {
+                    if let id = note.folderID, let removed = availableFolders[id],
+                       removed.isRetiredInbox || removed.replacementInboxID != nil {
+                        try redirectNote(&note, from: removed)
+                    }
+                    let url = record(note.id, in: notesDirectory)
+                    try write(note, to: url)
+                    created.append(url)
+                }
+                if existingAppearance == nil, let appearance = backup.appearance {
+                    try write(appearance, to: appearanceURL)
+                    created.append(appearanceURL)
+                }
+                return LibraryBackupResult(folders: freshFolders.count { !$0.isInbox }, notes: freshNotes.count,
+                                           assets: targets.count, skippedChanges: skipped)
+            } catch {
+                for url in created.reversed() { try? manager.removeItem(at: url) }
+                throw error
+            }
+        }
+    }
+
+    func importShared(_ shared: Note, from directory: URL) throws {
+        try withLock {
+            let manager = FileManager.default
+            let destination = record(shared.id, in: notesDirectory)
+            // The app may have stopped after committing the note but before deleting the handoff.
+            guard !manager.fileExists(atPath: destination.path(percentEncoded: false)) else { return }
+            var note = shared
+            note.folderID = try saveFolderID(note.folderID)
+            note.revision = 1
+            var copied: [URL] = []
+            do {
+                for attachment in note.attachments {
+                    let source = directory.appending(component: attachment.id.uuidString)
+                    let target = attachmentURL(attachment)
+                    if manager.fileExists(atPath: target.path(percentEncoded: false)) {
+                        // Clear an incomplete copy from an interrupted import.
+                        try manager.removeItem(at: target)
+                    }
+                    copied.append(target)
+                    try manager.copyItem(at: source, to: target)
+                }
+                try write(note, to: destination)
+            } catch {
+                for file in copied { try? manager.removeItem(at: file) }
+                throw error
+            }
+        }
+    }
+
+    public func seedIfNeeded(includeSamples: Bool = true) throws {
+        try withLock {
+            let marker = root.appending(component: ".initialized")
+            guard !FileManager.default.fileExists(atPath: marker.path(percentEncoded: false)) else { return }
+            try Data().write(to: marker, options: .atomic)
+        }
+    }
+
+    public func cloudItems() throws -> [CloudLibraryItem] {
+        try withLock {
+            let folders = try provisionRootInbox()
+            let notes = try purgeExpired(readNormalizedNotes(), now: .now)
+            let deletions = try readAll(CloudLibraryItem.self, in: deletionsDirectory)
+            let appearance = try readIfPresent(LibraryAppearance.self, from: appearanceURL)
+            return try Self.cloudProjection(notes: notes, folders: folders, deletions: deletions, appearance: appearance)
+        }
+    }
+
+    /// Build the same wire records for callers that already captured a read-only library snapshot.
+    public static func cloudProjection(notes: [Note], folders: [Folder], deletions: [CloudLibraryItem],
+                                       appearance: LibraryAppearance?) throws -> [CloudLibraryItem] {
+        let noteNames = Set(notes.map { CloudLibraryItem.note($0).recordName })
+        var items: [CloudLibraryItem] = []
+        if let appearance,
+           try CloudLibraryItem.appearance(appearance).version() != CloudLibraryItem.appearance(Self.emptyAppearance).version() {
+            items.append(.appearance(appearance))
+        }
+        if let preference = Self.speechPreference(in: appearance) {
+            items.append(.speechHighlight(preference))
+        }
+        let inboxes = Dictionary(uniqueKeysWithValues: folders.filter(\.isInbox).map { ($0.id, $0) })
+        return items + folders.filter { !$0.isInbox }.map(CloudLibraryItem.folder)
+            + notes.map { .note(Self.projectingInbox(in: $0, folder: $0.folderID.flatMap { inboxes[$0] })) }
+            + deletions.filter { !noteNames.contains($0.recordName) }
+    }
+
+    // Project system Inbox notes into their ordinary parent for existing clients.
+    // The wire marker restores the logical placement on clients that support Inboxes.
+    private static func projectingInbox(in note: Note, folder: Folder?) -> Note {
+        guard let folder, folder.isInbox else { return note }
+        var wire = note
+        _ = LegacyLibraryMetadata.takeInboxPlacement(from: &wire)
+        let pinned = note.folderPinID == folder.id
+        if !folder.isRetiredInbox { LegacyLibraryMetadata.encodeInboxPlacement(parentID: nil, pinned: pinned, in: &wire) }
+        wire.folderID = folder.parentID
+        wire.folderPinID = pinned ? folder.parentID : nil
+        return wire
+    }
+
+    private func cloudVersion(of item: CloudLibraryItem, inbox: Folder? = nil) throws -> String {
+        guard case .note(let note) = item else { return try item.version() }
+        let projected = if let inbox { Self.projectingInbox(in: note, folder: inbox) }
+            else { try projectingStoredInbox(in: note) }
+        return try CloudLibraryItem.note(projected).version()
+    }
+
+    private func projectingStoredInbox(in note: Note) throws -> Note {
+        let folder = try note.folderID.flatMap { try readIfPresent(Folder.self, from: record($0, in: foldersDirectory)) }
+        return Self.projectingInbox(in: note, folder: folder)
+    }
+
+    private func restoringInbox(in note: Note) throws -> (note: Note, inbox: Folder?) {
+        var restored = note
+        guard let placement = LegacyLibraryMetadata.takeInboxPlacement(from: &restored) else { return (note, nil) }
+        // Nested markers already carry the ordinary destination on the wire,
+        // including moves and folder-pin edits made by older clients.
+        guard placement.parentID == nil, note.folderID == nil else { return (restored, nil) }
+        let inbox = Folder.inbox(in: nil)
+        restored.folderID = inbox.id
+        restored.folderPinID = placement.pinned ? inbox.id : nil
+        return (restored, inbox)
+    }
+
+    /// Older clients can omit presentation fields. Preserve known note-level
+    /// settings and preserve text-dependent metadata when its source is unchanged.
+    /// The caller still remembers the original server version, so preserved
+    /// metadata is queued for upload.
+    private static func preservingKnownPresentation(_ incoming: CloudLibraryItem,
+                                                     from local: CloudLibraryItem?) -> CloudLibraryItem {
+        guard case .note(var next) = incoming, case .note(let previous) = local,
+              next.sealed == nil, previous.sealed == nil else { return incoming }
+        if next.moveCompletedChecklistItems == nil {
+            next.moveCompletedChecklistItems = previous.moveCompletedChecklistItems
+        }
+        if next.hiddenFrontMatterDates == nil {
+            next.hiddenFrontMatterDates = previous.hiddenFrontMatterDates
+        }
+        guard next.body.utf8.elementsEqual(previous.body.utf8) else { return .note(next) }
+        if next.automaticFrontMatterUpdated == nil {
+            next.automaticFrontMatterUpdated = previous.automaticFrontMatterUpdated
+        }
+        if next.hasIncompleteFrontMatter == nil {
+            next.hasIncompleteFrontMatter = previous.hasIncompleteFrontMatter
+        }
+        if next.titleInBody == nil, next.title == previous.title {
+            next.titleInBody = previous.titleInBody
+        }
+        for index in next.attachments.indices where next.attachments[index].isInline == nil {
+            let attachment = next.attachments[index]
+            if let old = previous.attachments.first(where: {
+                $0.id == attachment.id && $0.name == attachment.name && $0.type == attachment.type
+            }) {
+                next.attachments[index].isInline = old.isInline
+            }
+        }
+        return .note(next)
+    }
+
+    public func mergeFromCloud(_ source: CloudLibraryItem, previousVersion: String?, files: [URL]) throws {
+        try withLock {
+            var incoming = source.restoringLegacyMetadata
+            var incomingInbox: Folder?
+            var acceptsFolderTombstone = false
+            let local: CloudLibraryItem?
+            switch incoming {
+            case .folder(let folder):
+                local = try readIfPresent(Folder.self, from: record(folder.id, in: foldersDirectory)).map(CloudLibraryItem.folder)
+                if case .folder(let previous) = local {
+                    if previous.isInbox && !folder.isInbox { return }
+                    // A separate ancestor tombstone can reparent this folder
+                    // and advance its local date before its own deletion arrives.
+                    acceptsFolderTombstone = folder.isDeleted && !previous.isDeleted
+                }
+                if folder.isInbox {
+                    guard folder.id == Folder.inbox(in: folder.parentID).id,
+                          !(folder.parentID == nil && folder.isDeleted) else { return }
+                }
+                if folder.isRetiredInbox {
+                    if case .folder(let previous) = local, previous.isDeleted { return }
+                    var inbox = folder
+                    inbox.deletedAt = nil
+                    let others = try readAll(Folder.self, in: foldersDirectory).filter { $0.id != inbox.id }
+                    try retireNestedInboxes(in: others + [inbox])
+                    return
+                }
+            case .note(let note):
+                local = try cloudNote(note.id)
+                let placement = try restoringInbox(in: note)
+                incoming = .note(placement.note)
+                incomingInbox = placement.inbox
+            case .deletedNote(let id, _):
+                local = try cloudNote(id)
+            case .appearance:
+                local = try readIfPresent(LibraryAppearance.self, from: appearanceURL).map(CloudLibraryItem.appearance)
+            case .speechHighlight:
+                let appearance = try readIfPresent(LibraryAppearance.self, from: appearanceURL)
+                local = Self.speechPreference(in: appearance).map(CloudLibraryItem.speechHighlight)
+            }
+
+            incoming = Self.preservingKnownPresentation(incoming, from: local)
+            let sourceVersion = try cloudVersion(of: incoming, inbox: incomingInbox)
+            let localVersion = try local.map { try cloudVersion(of: $0) }
+            let diverged = localVersion != nil && localVersion != previousVersion && localVersion != sourceVersion
+            if case .folder(let previous) = local, previous.isDeleted,
+               case .folder(let next) = incoming, !next.isDeleted { return }
+            if case .note(var next) = incoming, case .note(let previous) = local,
+               next.sealed == nil, previous.sealed == nil {
+                let differentText = !next.title.utf8.elementsEqual(previous.title.utf8)
+                    || !next.body.utf8.elementsEqual(previous.body.utf8)
+                    || next.hiddenFrontMatterDates != previous.hiddenFrontMatterDates
+                    || next.hasIncompleteFrontMatter != previous.hasIncompleteFrontMatter
+                let localWins = diverged && (previous.modified, localVersion ?? "") > (next.modified, sourceVersion)
+                if localWins {
+                    var retained = previous
+                    retained.mergeVersions(from: next, includeCurrentBodies: differentText)
+                    if retained.versions != previous.versions {
+                        retained.revision += 1
+                        try write(retained, to: record(retained.id, in: notesDirectory))
+                    }
+                    return
+                }
+                next.mergeVersions(from: previous, includeCurrentBodies: diverged && differentText)
+                incoming = .note(next)
+            }
+            if case .note(var next) = incoming, case .note(let previous) = local,
+               let nextEnvelope = next.sealed, let previousEnvelope = previous.sealed {
+                let differentCiphertext = nextEnvelope != previousEnvelope
+                let retainBranches = diverged && differentCiphertext
+                let localWins = diverged && (previous.modified, localVersion ?? "") > (next.modified, sourceVersion)
+                if localWins {
+                    var retained = previous
+                    retained.mergeEncryptedConflicts(from: next, includeCurrentBranches: retainBranches)
+                    if retained.encryptedConflicts != previous.encryptedConflicts {
+                        retained.revision += 1
+                        try write(retained, to: record(retained.id, in: notesDirectory))
+                    }
+                    return
+                }
+                next.mergeEncryptedConflicts(from: previous, includeCurrentBranches: retainBranches)
+                incoming = .note(next)
+            }
+            let incomingVersion = try cloudVersion(of: incoming, inbox: incomingInbox)
+            if incoming.usesPresentationZone, let local, let localVersion,
+               (local.modified, localVersion) >= (incoming.modified, incomingVersion) {
+                return
+            }
+            if !acceptsFolderTombstone, let local, let localVersion,
+               localVersion != previousVersion, localVersion != incomingVersion,
+               (local.modified, localVersion) > (incoming.modified, incomingVersion) {
+                return
+            }
+
+            guard files.count == incoming.attachments.count else { throw Failure.missing }
+            // Reject incomplete downloads before installing any metadata, including folder backgrounds.
+            for file in files {
+                guard try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else { throw Failure.missing }
+            }
+            for (source, attachment) in zip(files, incoming.attachments) {
+                try installCloudAttachment(source, at: attachmentURL(attachment))
+            }
+            switch incoming {
+            case .folder(var folder):
+                if !folder.isDeleted, let parentID = folder.parentID,
+                   let parent = try readIfPresent(Folder.self, from: record(parentID, in: foldersDirectory)),
+                   parent.isDeleted || parent.isRetiredInbox {
+                    folder.parentID = try folderDestination(afterRemoving: parent)
+                    folder.sortOrder = nil
+                }
+                if localVersion != incomingVersion {
+                    folder = try breakFolderCycle(installing: folder)
+                    try write(folder, to: record(folder.id, in: foldersDirectory))
+                }
+                if folder.isDeleted { try detachReferences(to: folder.id) }
+            case .note(var note):
+                if localVersion != incomingVersion {
+                    if incomingInbox != nil { _ = try ensureRootInbox() }
+                    note.lastOpened = nil
+                    note.revision = 1
+                    if case .note(let previous) = local {
+                        note.lastOpened = previous.lastOpened
+                        note.revision = previous.revision + 1
+                    }
+                    if let id = note.folderID,
+                       let folder = try readIfPresent(Folder.self, from: record(id, in: foldersDirectory)),
+                       folder.isDeleted || folder.isRetiredInbox {
+                        try redirectNote(&note, from: folder)
+                    }
+                    try write(note, to: record(note.id, in: notesDirectory))
+                }
+                try removeIfPresent(record(note.id, in: deletionsDirectory))
+            case .deletedNote(let id, _):
+                let notes = try readAll(Note.self, in: notesDirectory)
+                try write(incoming, to: record(id, in: deletionsDirectory))
+                if let note = notes.first(where: { $0.id == id }) {
+                    let retainedFiles = try retainedAttachmentFiles(notes.filter { $0.id != id })
+                    try removeNote(note, retainingFiles: retainedFiles)
+                }
+            case .appearance(var appearance):
+                if localVersion != incomingVersion {
+                    if case .appearance(let previous) = local {
+                        // Older clients only edit the base appearance record.
+                        appearance.speechHighlight = previous.speechHighlight
+                        appearance.speechHighlightModified = previous.speechHighlightModified
+                    }
+                    try write(appearance, to: appearanceURL)
+                }
+            case .speechHighlight(let preference):
+                var appearance = try readIfPresent(LibraryAppearance.self, from: appearanceURL) ?? Self.emptyAppearance
+                appearance.speechHighlight = preference.color
+                appearance.speechHighlightModified = preference.modified
+                try write(appearance, to: appearanceURL)
+            }
+        }
+    }
+
+    /// Independently valid offline moves can form a cycle once their records meet.
+    private func breakFolderCycle(installing incoming: Folder) throws -> Folder {
+        var path: [Folder] = []
+        var positions: [UUID: Int] = [:]
+        var current = incoming
+        while !current.isDeleted {
+            if let start = positions[current.id] {
+                guard var detached = path[start...].min(by: {
+                    ($0.modifiedAt ?? .distantPast, $0.id.uuidString) < ($1.modifiedAt ?? .distantPast, $1.id.uuidString)
+                }) else { return incoming }
+                detached.parentID = nil
+                detached.sortOrder = nil
+                // Supersede the detached record without overriding later edits to it.
+                let previousDate = detached.modifiedAt ?? .distantPast
+                detached.modifiedAt = Date(timeIntervalSinceReferenceDate: previousDate.timeIntervalSinceReferenceDate.nextUp)
+                if detached.id == incoming.id { return detached }
+                // Break the existing link first, so an interrupted merge still leaves an acyclic tree.
+                try write(detached, to: record(detached.id, in: foldersDirectory))
+                return incoming
+            }
+            positions[current.id] = path.count
+            path.append(current)
+            guard let parentID = current.parentID else { break }
+            if parentID == incoming.id {
+                current = incoming
+            } else {
+                guard let parent = try readIfPresent(Folder.self, from: record(parentID, in: foldersDirectory)) else { break }
+                current = parent
+            }
+        }
+        return incoming
+    }
+
+    private func cloudNote(_ id: UUID) throws -> CloudLibraryItem? {
+        if let note = try readIfPresent(Note.self, from: record(id, in: notesDirectory)) { return .note(note) }
+        return try readIfPresent(CloudLibraryItem.self, from: record(id, in: deletionsDirectory))
+    }
+
+    private func detachReferences(to folderID: UUID) throws {
+        // A different device may have added/edited an item while the folder was being removed.
+        // Preserve them under the surviving parent regardless of delivery order.
+        let folder = try read(Folder.self, from: record(folderID, in: foldersDirectory))
+        let destination = try folderDestination(afterRemoving: folder)
+        let replacement = try folder.replacementInboxID.map { _ in try noteDestination(afterRemoving: folder) } ?? nil
+        // A remote folder deletion only repairs local placement. An explicit
+        // note update from the same deletion still needs to take precedence.
+        try promoteContents(of: folderID, to: destination, at: folder.deletedAt ?? .distantPast,
+                            replacementInboxID: replacement, preservingFolderPin: !folder.isInbox && replacement != nil,
+                            advancesNoteModificationDate: false)
+        try resolvePendingInboxPromotions()
+    }
+
+    private func resolvePendingInboxPromotions() throws {
+        _ = try readNormalizedNotes()
+    }
+
+    private func readNormalizedNotes() throws -> [Note] {
+        try readAll(Note.self, in: notesDirectory).map { note in
+            let restored = try restoringInbox(in: note)
+            guard restored.note != note else { return note }
+            if restored.inbox != nil { _ = try ensureRootInbox() }
+            var updated = restored.note
+            updated.revision += 1
+            try write(updated, to: record(updated.id, in: notesDirectory))
+            return updated
+        }
+    }
+
+    private func survivingParent(of folderID: UUID) throws -> UUID? {
+        var parent = try readIfPresent(Folder.self, from: record(folderID, in: foldersDirectory))?.parentID
+        var seen: Set<UUID> = [folderID]
+        while let id = parent {
+            guard seen.insert(id).inserted else { return nil }
+            guard let folder = try readIfPresent(Folder.self, from: record(id, in: foldersDirectory)),
+                  folder.isDeleted else { return id }
+            parent = folder.parentID
+        }
+        return nil
+    }
+
+    private func folderDestination(afterRemoving folder: Folder) throws -> UUID? {
+        if folder.isRetiredInbox, let parentID = folder.parentID {
+            if let parent = try readIfPresent(Folder.self, from: record(parentID, in: foldersDirectory)), parent.isDeleted {
+                return try parent.replacementInboxID ?? survivingParent(of: parentID)
+            }
+            return parentID
+        }
+        return try folder.replacementInboxID ?? survivingParent(of: folder.id)
+    }
+
+    private func noteDestination(afterRemoving folder: Folder) throws -> UUID? {
+        if folder.isRetiredInbox { return try folderDestination(afterRemoving: folder) }
+        guard var replacement = folder.replacementInboxID else { return try survivingParent(of: folder.id) }
+        var visited: Set<UUID> = [folder.id]
+        while visited.insert(replacement).inserted {
+            guard let next = try readIfPresent(Folder.self, from: record(replacement, in: foldersDirectory)) else { return replacement }
+            if next.isRetiredInbox { return try folderDestination(afterRemoving: next) }
+            guard next.isDeleted else { return replacement }
+            guard let redirect = next.replacementInboxID else { return try survivingParent(of: replacement) }
+            replacement = redirect
+        }
+        return try ensureRootInbox().id
+    }
+
+    private func redirectNote(_ note: inout Note, from folder: Folder) throws {
+        note.folderID = try noteDestination(afterRemoving: folder)
+        note.folderPinID = (folder.isRetiredInbox || folder.replacementInboxID != nil) && note.folderPinID == folder.id
+            ? note.folderID : nil
+    }
+
+    private func promoteContents(of folderID: UUID, to parentID: UUID?, at date: Date,
+                                 replacementInboxID: UUID? = nil, preservingFolderPin: Bool = false,
+                                 advancesNoteModificationDate: Bool = true) throws {
+        let noteDestination = replacementInboxID ?? parentID
+        for var note in try readAll(Note.self, in: notesDirectory) where note.folderID == folderID {
+            note.folderID = noteDestination
+            note.folderPinID = preservingFolderPin && note.folderPinID == folderID ? noteDestination : nil
+            if advancesNoteModificationDate && !preservingFolderPin { note.modified = max(note.modified, date) }
+            note.revision += 1
+            try write(note, to: record(note.id, in: notesDirectory))
+        }
+        for var child in try readAll(Folder.self, in: foldersDirectory) where !child.isDeleted && child.parentID == folderID {
+            if child.isInbox {
+                try promoteContents(of: child.id, to: parentID, at: date, replacementInboxID: replacementInboxID,
+                                    advancesNoteModificationDate: advancesNoteModificationDate)
+                child.replacementInboxID = nil
+                child.deletedAt = date
+            } else {
+                child.parentID = parentID
+                child.sortOrder = nil
+                child.modifiedAt = max(child.modifiedAt ?? .distantPast, date)
+            }
+            try write(child, to: record(child.id, in: foldersDirectory))
+        }
+    }
+
+    private func installCloudAttachment(_ source: URL, at destination: URL) throws {
+        let manager = FileManager.default
+        guard !manager.fileExists(atPath: destination.path(percentEncoded: false)) else { return }
+        let staged = attachmentsDirectory.appending(component: ".\(UUID().uuidString)")
+        defer { try? manager.removeItem(at: staged) }
+        try manager.copyItem(at: source, to: staged)
+        try manager.moveItem(at: staged, to: destination)
+    }
+
+    private func purgeExpired(_ notes: [Note], now: Date) throws -> [Note] {
+        let expired = notes.filter { $0.expiresAt.map { $0 <= now } == true }
+        guard !expired.isEmpty else { return notes }
+
+        let expiredIDs = Set(expired.map(\.id))
+        let retained = notes.filter { !expiredIDs.contains($0.id) }
+        let retainedFiles = try retainedAttachmentFiles(retained)
+        for note in expired {
+            let deletion = CloudLibraryItem.deletedNote(id: note.id, modified: max(note.modified, note.expiresAt ?? now))
+            try write(deletion, to: record(note.id, in: deletionsDirectory))
+            try removeNote(note, retainingFiles: retainedFiles)
+        }
+        return retained
+    }
+
+    private func removeNote(_ note: Note, retainingFiles retainedFiles: Set<URL>) throws {
+        for file in CloudLibraryItem.note(note).attachments.map(attachmentURL) where !retainedFiles.contains(file) {
+            try removeIfPresent(file)
+        }
+        try removeIfPresent(record(note.id, in: notesDirectory))
+    }
+
+    private func retainedAttachmentFiles(_ notes: [Note]) throws -> Set<URL> {
+        let folders = try readAll(Folder.self, in: foldersDirectory).flatMap { $0.background?.assets ?? [] }
+        let appearance = try readIfPresent(LibraryAppearance.self, from: appearanceURL)?.assets ?? []
+        return Set((notes.flatMap { CloudLibraryItem.note($0).attachments } + folders + appearance).map(attachmentURL))
+    }
+
+    private func removeIfPresent(_ url: URL) throws {
+        do { try FileManager.default.removeItem(at: url) }
+        catch CocoaError.fileNoSuchFile {}
+    }
+
+    private func withLock<T>(_ action: () throws -> T) throws -> T {
+        let manager = FileManager.default
+        try manager.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let descriptor = open(root.appending(component: ".lock").path(percentEncoded: false), O_CREAT | O_RDWR | O_CLOEXEC, mode_t(0o600))
+        guard descriptor >= 0 else { throw Failure.lockUnavailable }
+        defer { close(descriptor) }
+        while flock(descriptor, LOCK_EX) != 0 {
+            guard errno == EINTR else { throw Failure.lockUnavailable }
+        }
+        defer { flock(descriptor, LOCK_UN) }
+        for directory in [notesDirectory, foldersDirectory, attachmentsDirectory, deletionsDirectory] {
+            if !manager.fileExists(atPath: directory.path(percentEncoded: false)) {
+                try manager.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            }
+        }
+        return try action()
+    }
+
+    private func record(_ id: UUID, in directory: URL) -> URL {
+        directory.appending(component: id.uuidString).appendingPathExtension("json")
+    }
+
+    private func read<T: Decodable>(_ type: T.Type, from url: URL) throws -> T {
+        try JSONDecoder().decode(type, from: Data(contentsOf: url))
+    }
+
+    private func readIfPresent<T: Decodable>(_ type: T.Type, from url: URL) throws -> T? {
+        do { return try read(type, from: url) }
+        catch CocoaError.fileReadNoSuchFile { return nil }
+    }
+
+    private func readAll<T: Decodable>(_ type: T.Type, in directory: URL) throws -> [T] {
+        try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)
+            .filter { $0.pathExtension == "json" }
+            .map { try read(type, from: $0) }
+    }
+
+    private func write<T: Encodable>(_ value: T, to url: URL) throws {
+        try JSONEncoder().encode(value).write(to: url, options: .atomic)
+    }
+}

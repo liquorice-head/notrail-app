@@ -1,0 +1,258 @@
+import AVFoundation
+import NotesCore
+import Observation
+import SwiftUI
+import UniformTypeIdentifiers
+
+extension Attachment {
+    var isAudio: Bool {
+        UTType(type)?.conforms(to: .audio) == true
+            || UTType(filenameExtension: (name as NSString).pathExtension)?.conforms(to: .audio) == true
+    }
+}
+
+@MainActor @Observable
+final class NoteAudioPlayback: NSObject, AVAudioPlayerDelegate {
+    @MainActor @Observable
+    final class Activity {
+        var recordings: Set<UUID> = []
+        @ObservationIgnored weak var player: NoteAudioPlayback?
+        var isRecording: Bool { !recordings.isEmpty }
+    }
+
+    static let activity = Activity()
+    private(set) var duration: TimeInterval = 0
+    private(set) var position: TimeInterval = 0
+    private(set) var isPlaying = false
+    private(set) var isSeeking = false
+    private(set) var message: String?
+    @ObservationIgnored private var audio: AVAudioPlayer?
+    @ObservationIgnored private var url: URL?
+    @ObservationIgnored private var resumeAfterSeeking = false
+
+    var isReady: Bool { audio != nil && duration > 0 }
+
+    static func suspendForRecording() -> UUID {
+        activity.player?.pause()
+        let id = UUID()
+        activity.recordings.insert(id)
+        return id
+    }
+
+    static func recordingEnded(_ id: UUID) { activity.recordings.remove(id) }
+
+    func load(_ url: URL, reload: Bool = false) {
+        guard reload || self.url != url || audio == nil else { return }
+        pause()
+        audio?.delegate = nil
+        audio = nil
+        self.url = url
+        duration = 0
+        position = 0
+        message = nil
+        do {
+            let player = try AVAudioPlayer(contentsOf: url)
+            guard player.duration.isFinite, player.duration > 0 else { throw CocoaError(.fileReadCorruptFile) }
+            player.delegate = self
+            audio = player
+            duration = player.duration
+        } catch { failed() }
+    }
+
+    func toggle(_ url: URL) {
+        guard !Self.activity.isRecording else { return }
+        if isPlaying { pause() }
+        else {
+            load(url)
+            play()
+        }
+    }
+
+    private func play() {
+        guard let audio, !Self.activity.isRecording else { return }
+        if Self.activity.player !== self { Self.activity.player?.pause() }
+        message = nil
+        do {
+            #if os(iOS)
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playback, mode: .spokenAudio)
+            try session.setActive(true)
+            #endif
+            if position >= duration { position = 0 }
+            audio.currentTime = position
+            Self.activity.player = self
+            guard audio.prepareToPlay(), audio.play() else { throw CocoaError(.fileReadCorruptFile) }
+            isPlaying = true
+        } catch { failed() }
+    }
+
+    func pause() {
+        if isPlaying, let audio { position = min(duration, max(0, audio.currentTime)) }
+        audio?.pause()
+        isPlaying = false
+        isSeeking = false
+        resumeAfterSeeking = false
+        releaseSession()
+    }
+
+    func synchronize() {
+        guard isPlaying, !isSeeking, let audio else { return }
+        position = min(duration, max(0, audio.currentTime))
+    }
+
+    func seek(to value: TimeInterval) {
+        guard isReady, value.isFinite else { return }
+        position = min(duration, max(0, value))
+        if !isSeeking { audio?.currentTime = position }
+    }
+
+    func setSeeking(_ seeking: Bool) {
+        guard isReady else { return }
+        if seeking {
+            isSeeking = true
+            resumeAfterSeeking = isPlaying
+            audio?.pause()
+            isPlaying = false
+        } else {
+            let resume = resumeAfterSeeking
+            isSeeking = false
+            resumeAfterSeeking = false
+            audio?.currentTime = position
+            if resume, position < duration { play() }
+            else { releaseSession() }
+        }
+    }
+
+    private func releaseSession() {
+        guard Self.activity.player === self else { return }
+        Self.activity.player = nil
+        #if os(iOS)
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        #endif
+    }
+
+    private func failed() {
+        pause()
+        audio?.delegate = nil
+        audio = nil
+        duration = 0
+        position = 0
+        message = AppLocalization.text("Could not play audio. The file is unavailable or damaged.")
+    }
+
+    nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        let identity = ObjectIdentifier(player)
+        Task { @MainActor [weak self] in
+            guard let self, self.audio.map(ObjectIdentifier.init) == identity else { return }
+            if !flag { self.failed(); return }
+            self.isPlaying = false
+            self.isSeeking = false
+            self.resumeAfterSeeking = false
+            self.position = self.duration
+            self.releaseSession()
+        }
+    }
+
+    nonisolated func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: (any Error)?) {
+        let identity = ObjectIdentifier(player)
+        Task { @MainActor [weak self] in
+            guard let self, self.audio.map(ObjectIdentifier.init) == identity else { return }
+            self.failed()
+        }
+    }
+
+    static func time(_ seconds: TimeInterval) -> String {
+        let value = seconds.isFinite ? Int(min(Double(Int.max / 2), max(0, seconds))) : 0
+        if value >= 3600 { return String(format: "%d:%02d:%02d", value / 3600, value / 60 % 60, value % 60) }
+        return String(format: "%d:%02d", value / 60, value % 60)
+    }
+}
+
+struct NoteAudioAttachment: View {
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var playback: NoteAudioPlayback
+    @State private var activity = NoteAudioPlayback.activity
+    let attachment: Attachment
+    let url: URL
+    let perform: (NoteAttachmentAction) -> Void
+    private var filename: String { attachment.name }
+
+    init(attachment: Attachment, url: URL, playback: NoteAudioPlayback = NoteAudioPlayback(),
+         perform: @escaping (NoteAttachmentAction) -> Void) {
+        self.attachment = attachment
+        self.url = url
+        self.perform = perform
+        _playback = State(initialValue: playback)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                Button { playback.toggle(url) } label: {
+                    Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.title3).frame(width: 44, height: 44)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.tint)
+                .accessibilityLabel(playback.isPlaying ? AppLocalization.text("Pause") : AppLocalization.text("Play"))
+                .accessibilityHint(filename)
+                .accessibilityIdentifier("audio-play-pause")
+                .disabled(activity.isRecording || playback.isSeeking)
+                VStack(alignment: .leading, spacing: 4) {
+                    Button { perform(.open) } label: {
+                        HStack {
+                            Text(filename).lineLimit(1)
+                            Spacer()
+                            Image(systemName: "arrow.up.right.square").font(.caption)
+                        }.contentShape(.rect)
+                    }
+                    .buttonStyle(.plain).font(.subheadline.weight(.medium))
+                    .accessibilityIdentifier("audio-attachment-actions")
+                    .contextMenu {
+                        NoteAttachmentMenuActions(attachment: attachment, perform: perform)
+                    }
+                    Slider(value: Binding(get: { playback.position }, set: { playback.seek(to: $0) }),
+                           in: 0...max(0.001, playback.duration), onEditingChanged: playback.setSeeking)
+                        .disabled(!playback.isReady || activity.isRecording)
+                        .accessibilityLabel("Playback position")
+                        .accessibilityValue("\(NoteAudioPlayback.time(playback.position)) / \(NoteAudioPlayback.time(playback.duration))")
+                        .accessibilityIdentifier("audio-progress")
+                    HStack {
+                        Text(NoteAudioPlayback.time(playback.position)).accessibilityIdentifier("audio-elapsed")
+                        Spacer()
+                        Text(NoteAudioPlayback.time(playback.duration)).accessibilityIdentifier("audio-duration")
+                    }
+                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }
+            }
+            if let message = playback.message { Text(message).font(.footnote).foregroundStyle(.secondary) }
+        }
+        .padding(12)
+        .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 12))
+        .task(id: url) {
+            playback.load(url)
+            while !Task.isCancelled {
+                playback.synchronize()
+                do { try await Task.sleep(for: .milliseconds(200)) }
+                catch { break }
+            }
+        }
+        .onDisappear { playback.pause() }
+        .onChange(of: scenePhase) { _, phase in if phase == .background { playback.pause() } }
+        #if os(iOS)
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { notification in
+            if notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.began.rawValue {
+                playback.pause()
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)) { notification in
+            if notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue {
+                playback.pause()
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.mediaServicesWereResetNotification)) { _ in
+            playback.load(url, reload: true)
+        }
+        #endif
+    }
+}
