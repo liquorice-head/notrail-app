@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 
 /// The Markdown tree is for reading. This manifest preserves the exact native
-/// records, including encrypted notes, edit history, boards and appearance.
+/// records, including encrypted notes, edit history, boards, trips and appearance.
 public struct LibraryBackupManifest: Codable, Sendable {
     public struct Asset: Codable, Sendable {
         public var id: UUID
@@ -131,9 +131,9 @@ public enum LibraryBackup {
         let folders = Dictionary(uniqueKeysWithValues: current.folders.map { ($0.id, $0) })
         let notes = Dictionary(uniqueKeysWithValues: current.notes.map { ($0.id, $0) })
         return LibraryBackupInspection(manifest: manifest,
-            newFolders: manifest.folders.filter { !$0.isInbox && folders[$0.id] == nil }.count,
+            newFolders: manifest.folders.filter { !$0.isSystemFolder && folders[$0.id] == nil }.count,
             changedFolders: manifest.folders.filter { folder in
-                !folder.isInbox && (folders[folder.id].map { $0 != folder } ?? false)
+                !folder.isSystemFolder && (folders[folder.id].map { $0 != folder } ?? false)
             }.count,
             newNotes: manifest.notes.filter { notes[$0.id] == nil }.count,
             changedNotes: manifest.notes.filter { note in notes[note.id].map { $0 != note } ?? false }.count,
@@ -161,6 +161,7 @@ public enum LibraryBackup {
         let references = manifest.notes.flatMap { $0.attachments + ($0.background?.assets ?? []) }
             + manifest.folders.flatMap { $0.background?.assets ?? [] } + (manifest.appearance?.assets ?? [])
         guard references.allSatisfy({ assetIDs.contains($0.id) }),
+              manifest.notes.allSatisfy({ $0.trip == nil || $0.hasValidTrip }),
               manifest.notes.allSatisfy({ note in note.folderID == nil || manifest.folders.contains(where: { $0.id == note.folderID }) }) else {
             throw Failure.invalidPackage
         }

@@ -35,6 +35,11 @@ private enum NoteCollection: Hashable {
         default: return note.pinned
         }
     }
+
+    func pinnedNotes(in notes: [Note]) -> [Note] {
+        let pinnedInFolder = if case .folder = self { true } else { false }
+        return Note.orderedByPinDate(notes.filter(isPinned), inFolder: pinnedInFolder)
+    }
 }
 
 private enum NoteSort: String, CaseIterable, Identifiable, Codable {
@@ -172,6 +177,7 @@ private struct FolderTree<Row: View>: View {
     let move: (([Folder], IndexSet, Int) -> Void)?
     let requestDelete: (Folder) -> Void
     @Binding var expanded: Set<UUID>
+    var selectedFolder: UUID? = nil
     var depth = 0
 
     var body: some View {
@@ -211,14 +217,15 @@ private struct FolderTree<Row: View>: View {
             .padding(.leading, CGFloat(depth) * 18)
             #if os(iOS)
             .modifier(FolderSwipeActions(folder: branch.folder, requestDelete: requestDelete))
+            .modifier(IPadSidebarRowSelection(isSelected: selectedFolder == branch.id))
             #endif
             .tag(LibraryArea.folder(branch.id))
             .selectionDisabled(move == nil)
-            .moveDisabled(branch.folder.isInbox)
+            .moveDisabled(branch.folder.isInbox || branch.folder.isTrips)
             // Keep child rows outside the disclosure row's swipe environment.
             if let children = branch.branches, expanded.contains(branch.id) {
                 FolderTree(branches: children, row: row, move: move, requestDelete: requestDelete,
-                           expanded: $expanded, depth: depth + 1)
+                           expanded: $expanded, selectedFolder: selectedFolder, depth: depth + 1)
             }
         }
         .onMove(perform: move.map { action in
@@ -236,6 +243,27 @@ private struct FolderTree<Row: View>: View {
 }
 
 #if os(iOS)
+private struct IPadSidebarRowSelection: ViewModifier {
+    @Environment(\.appSurfacePalette) private var surfaces
+    @Environment(\.librarySwipeFrame) private var swipeFrame
+    let isSelected: Bool
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if isSelected {
+            content
+                .listRowBackground(
+                    RoundedRectangle(cornerRadius: AppLayout.cornerRadius)
+                        .fill(Color.primary.opacity(0.10))
+                )
+                .accessibilityAddTraits(.isSelected)
+        } else if surfaces.isCustom, case .sidebar = swipeFrame {
+            content.listRowBackground(Color.clear)
+        } else {
+            content
+        }
+    }
+}
+
 private struct FolderSwipeActions: ViewModifier {
     @Environment(LibraryModel.self) private var library
     @Environment(\.librarySwipesEnabled) private var enabled
@@ -243,7 +271,7 @@ private struct FolderSwipeActions: ViewModifier {
     let requestDelete: (Folder) -> Void
 
     @ViewBuilder func body(content: Content) -> some View {
-        if enabled && !folder.isInbox {
+        if enabled && !folder.isInbox && !folder.isTrips {
             content.modifier(LibrarySwipeCard(
                 pin: LibrarySwipeAction(title: folder.isPinned ? "Unpin" : "Pin",
                                         icon: folder.isPinned ? "pin.slash.fill" : "pin.fill",
@@ -311,6 +339,7 @@ private struct FolderRowTheme: ViewModifier {
 }
 
 struct LibraryView: View {
+    @Environment(\.appSurfacePalette) private var surfaces
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.locale) private var locale
     @Environment(LibraryModel.self) private var library
@@ -342,6 +371,8 @@ struct LibraryView: View {
     @State private var placementFeedback: LibraryPlacementFeedback?
     #if os(iOS)
     @State private var splitVisibility = NavigationSplitViewVisibility.all
+    @State private var usesFolderDrawer = false
+    @State private var folderDrawerOpen = false
     #else
     @State private var splitVisibility = NavigationSplitViewVisibility.automatic
     #endif
@@ -359,6 +390,7 @@ struct LibraryView: View {
     @State private var folderEditor: Folder?
     @State private var folderToMove: Folder?
     @State private var folderToDelete: Folder?
+    @State private var creatingTrip = false
     #if os(macOS)
     @Environment(\.openSettings) private var openSettings
     #else
@@ -384,11 +416,7 @@ struct LibraryView: View {
                         .frame(width: 72, height: 72)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                #if os(macOS)
-                .background(Color(nsColor: .windowBackgroundColor).ignoresSafeArea())
-                #else
-                .background(Color(uiColor: .systemBackground).ignoresSafeArea())
-                #endif
+                .background(surfaces.workspace.ignoresSafeArea())
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(Text("Opening your library"))
                 .accessibilityIdentifier("library-opening")
@@ -398,6 +426,7 @@ struct LibraryView: View {
                 compactView
             }
         }
+        .sheet(isPresented: $creatingTrip) { newTripSheet }
         .focusedSceneValue(\.libraryKeyboardActions, keyboardActions)
         .environment(\.librarySearchFocused, librarySearchFocused)
         #if os(macOS)
@@ -408,7 +437,7 @@ struct LibraryView: View {
     var body: some View {
         @Bindable var bindable = library
         let voiceRecoveryPresented = recording?.recoveryMessage != nil
-        navigation
+        return navigation
         .disabled(voiceRecoveryPresented)
         .accessibilityHidden(voiceRecoveryPresented)
         #if os(iOS)
@@ -473,6 +502,9 @@ struct LibraryView: View {
             openExternalNoteIfReady()
         }
         .onChange(of: area) { _, area in
+            #if os(iOS)
+            if !isEditingLibrary { setFolderDrawer(open: false) }
+            #endif
             endSelection()
             if case .recent(let id) = area {
                 desktopSearch = ""
@@ -487,7 +519,12 @@ struct LibraryView: View {
         }
         .onChange(of: libraryPath) { _, _ in endSelection() }
         .onChange(of: desktopSearch) { _, _ in endSelection() }
-        .onChange(of: desktop) { _, _ in endSelection() }
+        .onChange(of: desktop) { _, isDesktop in
+            endSelection()
+            #if os(iOS)
+            if !isDesktop { folderDrawerOpen = false }
+            #endif
+        }
         .onChange(of: readyQuickCapture, initial: true) { _, target in
             guard let target else { return }
             QuickCaptureRouter.shared.pending = nil
@@ -700,7 +737,7 @@ struct LibraryView: View {
 
     private var visibleLibraryFolders: [Folder] {
         let folders = library.snapshot.folders
-        var hidden = hiddenFolders.subtracting(folders.filter(\.isInbox).map(\.id))
+        var hidden = hiddenFolders.subtracting(folders.filter { $0.isInbox || $0.isTrips }.map(\.id))
         guard !hidden.isEmpty else { return folders }
         let children = Dictionary(grouping: folders, by: \.parentID)
         var pending = Array(hidden)
@@ -767,12 +804,11 @@ struct LibraryView: View {
         LibrarySectionDrag(section: section, order: $sectionOrder, reorder: sectionReorder)
     }
 
-    @ViewBuilder private func desktopSection(_ section: LibrarySection) -> some View {
+    @ViewBuilder private func desktopSection(_ section: LibrarySection, selectedFolder: UUID?) -> some View {
         switch section {
         case .pinned:
             sidebarSection("Pinned", section: .pinned, expanded: $pinsExpanded) {
-                let pins = sort(for: .all).sorted(
-                    library.snapshot.notes.filter(NoteCollection.all.isPinned), locale: locale)
+                let pins = NoteCollection.all.pinnedNotes(in: library.snapshot.notes)
                 let folders = pinnedFolders
                 if pins.isEmpty && folders.isEmpty {
                     sectionPlaceholder("No pinned notes yet")
@@ -784,6 +820,7 @@ struct LibraryView: View {
                         .modifier(folderTransfer(folder, row: .pinnedSidebar))
                         #if os(iOS)
                         .modifier(FolderSwipeActions(folder: folder, requestDelete: { folderToDelete = $0 }))
+                        .modifier(IPadSidebarRowSelection(isSelected: area == .folder(folder.id)))
                         #endif
                         .tag(LibraryArea.folder(folder.id))
                 }
@@ -805,6 +842,7 @@ struct LibraryView: View {
                     .contextMenu { noteActions(note, collection: .all) }
                     #if os(iOS)
                     .modifier(noteSwipeActions(note, collection: .all, enabled: !isSelecting))
+                    .modifier(IPadSidebarRowSelection(isSelected: area == .recent(note.id)))
                     #endif
                     .tag(LibraryArea.recent(note.id))
                 }
@@ -822,6 +860,7 @@ struct LibraryView: View {
                             .contextMenu { noteActions(note, collection: .recent) }
                             #if os(iOS)
                             .modifier(noteSwipeActions(note, collection: .recent, enabled: !isSelecting))
+                            .modifier(IPadSidebarRowSelection(isSelected: area == .recent(note.id)))
                             #endif
                             .tag(LibraryArea.recent(note.id))
                     }
@@ -852,7 +891,8 @@ struct LibraryView: View {
                             }
                             .contextMenu { folderActions(folder) }
                             .modifier(folderTransfer(folder, row: .tree))
-                        }, move: moveFolders, requestDelete: { folderToDelete = $0 }, expanded: $expandedFolders)
+                        }, move: moveFolders, requestDelete: { folderToDelete = $0 },
+                        expanded: $expandedFolders, selectedFolder: selectedFolder)
                 }
             }
         case .tags:
@@ -861,15 +901,19 @@ struct LibraryView: View {
                     libraryTags
                         #if os(iOS)
                         .selectionDisabled()
+                        .modifier(IPadSidebarRowSelection(isSelected: false))
                         #endif
                 }
             }
         case .archive, .trash:
             let storage: StorageSection = section == .archive ? .archive : .trash
             Section {
-                Button { area = .stored(storage) } label: { storageLabel(storage) }
+                Button { chooseDesktopArea(.stored(storage)) } label: { storageLabel(storage) }
                     .buttonStyle(.plain)
                     .modifier(sectionDrag(section))
+                    #if os(iOS)
+                    .modifier(IPadSidebarRowSelection(isSelected: area == .stored(storage)))
+                    #endif
                     .tag(LibraryArea.stored(storage))
             }
         }
@@ -900,110 +944,227 @@ struct LibraryView: View {
         #endif
     }
 
-    private var desktopView: some View {
-        NavigationSplitView(columnVisibility: $splitVisibility) {
-            List(selection: $area) {
-                if isEditingLibrary {
-                    libraryVisibilitySections
-                } else {
-                    ForEach(LibrarySection.ordered(sectionOrder)) { section in
-                        desktopSection(section)
-                    }
+    private func desktopSidebar(selection: Binding<LibraryArea?>, asDrawer: Bool = false) -> some View {
+        #if os(iOS)
+        let selectedFolder: UUID? = if case .folder(let id) = area { id } else { nil }
+        #else
+        let selectedFolder: UUID? = nil
+        #endif
+        let list = List(selection: selection) {
+            if isEditingLibrary {
+                libraryVisibilitySections
+            } else {
+                ForEach(LibrarySection.ordered(sectionOrder)) { section in
+                    desktopSection(section, selectedFolder: selectedFolder)
                 }
             }
-            .listStyle(.sidebar)
-            .animation(placementAnimation, value: placementFeedback?.id)
-            #if os(iOS)
-            // Rebuild the sidebar rows when moving between navigation and visibility editing.
-            .id(isEditingLibrary)
-            #endif
-            .safeAreaInset(edge: .top, spacing: 0) {
-                if isEditingLibrary {
-                    finishLibraryEditingButton
-                        .frame(maxWidth: .infinity, alignment: .trailing)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 8)
-                }
-            }
-            #if os(iOS)
-            .environment(\.librarySwipeFrame, .sidebar)
-            .modifier(IPadCanvasColumn(enabled: usesUnifiedCanvas))
-            #endif
-            #if os(macOS)
-            .scrollContentBackground(.hidden)
-            .background {
-                if usesUnifiedCanvas { Color(nsColor: .windowBackgroundColor).ignoresSafeArea() }
-            }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                LibraryBrandMark()
-                    .frame(width: 24, height: 24)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.leading, 20)
-                    .padding(.vertical, 18)
-                    .background(Color(nsColor: .windowBackgroundColor))
-            }
-            #endif
-            .navigationTitle("")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            .navigationSplitViewColumnWidth(min: 208, ideal: 248, max: 320)
-            #else
-            .navigationSplitViewColumnWidth(min: 176, ideal: 208, max: 285)
-            #endif
-            #if os(iOS)
-            .toolbar {
-                ToolbarItem(placement: .principal) {
-                    LibraryWordmark(size: 22)
-                }
-                .sharedBackgroundVisibility(.hidden)
-                ToolbarItem {
-                    Button {
-                        folderEditor = Folder(name: "")
-                    } label: {
-                        Label("New Folder", systemImage: "folder.badge.plus")
-                    }
-                    .help("New Folder")
-                    .accessibilityIdentifier("new-folder")
-                }
-            }
-            #endif
-        } content: {
-            desktopNoteList
-                #if os(iOS)
-                .modifier(IPadCanvasColumn(enabled: usesUnifiedCanvas))
-                #endif
-                #if os(macOS)
-                .background(Color(nsColor: .windowBackgroundColor).ignoresSafeArea())
-                #endif
-        } detail: {
-            desktopDetail
-                #if os(macOS)
-                .toolbar {
-                    if !selectedNoteHasActions {
-                        ToolbarSpacer(.flexible, placement: .primaryAction)
-                        ToolbarItem(placement: .primaryAction) { macSearchControl }
-                    }
-                }
-                #else
-                .toolbar {
-                    ToolbarItem(placement: .topBarTrailing) { iPadLibrarySearch }
-                        .sharedBackgroundVisibility(.hidden)
-                }
-                #endif
         }
         #if os(iOS)
-        .navigationSplitViewStyle(.balanced)
-        .overlay {
-            if usesUnifiedCanvas { IPadCanvasSeams().ignoresSafeArea().allowsHitTesting(false) }
+        let sidebar = list.listStyle(.plain)
+        #else
+        let sidebar = list.listStyle(.sidebar)
+        #endif
+        return sidebar
+        .animation(placementAnimation, value: placementFeedback?.id)
+        #if os(iOS)
+        // Rebuild the sidebar rows when moving between navigation and visibility editing.
+        .id(isEditingLibrary)
+        #endif
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if isEditingLibrary {
+                finishLibraryEditingButton
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+            }
         }
+        #if os(iOS)
+        .environment(\.librarySwipeFrame, .sidebar)
+        .modifier(IPadCanvasColumn(enabled: (usesUnifiedCanvas || surfaces.isCustom) && !asDrawer))
         #endif
         #if os(macOS)
-        .toolbarBackgroundVisibility(usesUnifiedCanvas ? .hidden : .automatic, for: .windowToolbar)
-        .overlay {
-            if usesUnifiedCanvas { MacCanvasSeams().ignoresSafeArea().allowsHitTesting(false) }
+        .scrollContentBackground(.hidden)
+        .background {
+            if usesUnifiedCanvas || surfaces.isCustom { surfaces.workspace.ignoresSafeArea() }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            LibraryBrandMark()
+                .frame(width: 24, height: 24)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, 20)
+                .padding(.vertical, 18)
+                .background(surfaces.workspace)
+        }
+        #endif
+        .navigationTitle("")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationSplitViewColumnWidth(min: 208, ideal: 248, max: 320)
+        #else
+        .navigationSplitViewColumnWidth(min: 176, ideal: 208, max: 285)
+        #endif
+        #if os(iOS)
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                LibraryWordmark(size: 22)
+            }
+            .sharedBackgroundVisibility(.hidden)
+            ToolbarItem {
+                Button {
+                    folderEditor = Folder(name: "")
+                } label: {
+                    Label("New Folder", systemImage: "folder.badge.plus")
+                }
+                .help("New Folder")
+                .accessibilityIdentifier("new-folder")
+            }
+            if asDrawer {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { setFolderDrawer(open: false) } label: {
+                        Label("Close", systemImage: "sidebar.left")
+                    }
+                    .accessibilityIdentifier("hide-folder-drawer")
+                }
+            } else {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Hide Sidebar", systemImage: "sidebar.left") { splitVisibility = .doubleColumn }
+                }
+            }
         }
         #endif
     }
+
+    #if os(iOS)
+    private func setFolderDrawer(open: Bool) {
+        guard usesFolderDrawer, folderDrawerOpen != open else { return }
+        withAnimation(reduceMotion ? nil : .smooth(duration: 0.24)) {
+            if open {
+                librarySearchFocused = false
+                swipeGroup.active = nil
+            }
+            folderDrawerOpen = open
+        }
+    }
+
+    private var iPadSidebarSelection: Binding<LibraryArea?> {
+        Binding(get: { nil }, set: { destination in
+            guard let destination else { return }
+            chooseDesktopArea(destination)
+        })
+    }
+
+    private func folderDrawer(width: CGFloat) -> some View {
+        ZStack(alignment: .leading) {
+            Color.black.opacity(0.36)
+                .ignoresSafeArea()
+                .onTapGesture { setFolderDrawer(open: false) }
+                .accessibilityHidden(true)
+                .transition(.opacity)
+            NavigationStack {
+                desktopSidebar(selection: iPadSidebarSelection, asDrawer: true)
+                    .scrollContentBackground(.hidden)
+                    .background(surfaces.elevated.ignoresSafeArea())
+                    .toolbarBackgroundVisibility(.hidden, for: .navigationBar)
+            }
+            .background(surfaces.elevated.ignoresSafeArea(edges: .vertical))
+            .frame(width: width)
+            .overlay(alignment: .trailing) { Divider().ignoresSafeArea(edges: .vertical) }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("folder-drawer")
+            .accessibilityAction(.escape) { setFolderDrawer(open: false) }
+            .transition(.move(edge: .leading))
+        }
+    }
+    #endif
+
+    private var desktopView: some View {
+        #if os(iOS)
+        iPadWorkspace
+        #else
+        desktopSplit
+        #endif
+    }
+
+    #if os(iOS)
+    private static let folderDrawerThreshold: CGFloat = 1050
+    private static let folderSidebarWidth: CGFloat = 248
+
+    private var iPadWorkspace: some View {
+        GeometryReader { geometry in
+            let narrow = geometry.size.width < Self.folderDrawerThreshold
+            let showsSidebar = !narrow && splitVisibility == .all
+            let noteListWidth = narrow ? min(304, geometry.size.width * 0.38) : 276
+            HStack(spacing: 0) {
+                if showsSidebar {
+                    NavigationStack { desktopSidebar(selection: iPadSidebarSelection) }
+                        .frame(width: Self.folderSidebarWidth)
+                    Divider().padding(.vertical, 16)
+                }
+                NavigationStack {
+                    desktopNoteList
+                        .modifier(IPadCanvasColumn(enabled: usesUnifiedCanvas))
+                        .toolbar {
+                            if !showsSidebar {
+                                ToolbarItem(placement: .topBarLeading) {
+                                    if narrow {
+                                        Button("Folders", systemImage: "sidebar.left") { setFolderDrawer(open: true) }
+                                            .accessibilityIdentifier("show-folder-drawer")
+                                    } else {
+                                        Button("Show Sidebar", systemImage: "sidebar.left") { splitVisibility = .all }
+                                    }
+                                }
+                            }
+                        }
+                }
+                .frame(width: noteListWidth)
+                Divider().padding(.vertical, 16)
+                // Keep the editor mounted when the window crosses the drawer threshold.
+                NavigationStack { iPadNoteDetail }
+            }
+            .accessibilityHidden(folderDrawerOpen)
+            .overlay(alignment: .leading) {
+                if narrow && folderDrawerOpen {
+                    folderDrawer(width: min(Self.folderSidebarWidth, noteListWidth * 0.82))
+                }
+            }
+        }
+        .onGeometryChange(for: Bool.self) { $0.size.width < Self.folderDrawerThreshold } action: { narrow in
+            usesFolderDrawer = narrow
+            if !narrow { folderDrawerOpen = false }
+        }
+    }
+
+    private var iPadNoteDetail: some View {
+        desktopDetail.toolbar {
+            ToolbarItem(placement: .topBarTrailing) { iPadLibrarySearch }
+                .sharedBackgroundVisibility(.hidden)
+        }
+    }
+    #endif
+
+    #if os(macOS)
+    private var desktopSplit: some View {
+        NavigationSplitView(columnVisibility: $splitVisibility) {
+            desktopSidebar(selection: $area)
+        } content: {
+            desktopNoteList.background(surfaces.workspace.ignoresSafeArea())
+        } detail: {
+            desktopDetail.toolbar {
+                if !selectedNoteHasActions {
+                    ToolbarSpacer(.flexible, placement: .primaryAction)
+                    ToolbarItem(placement: .primaryAction) { macSearchControl }
+                }
+            }
+        }
+        .toolbarBackgroundVisibility(usesUnifiedCanvas ? .hidden : .automatic, for: .windowToolbar)
+        .overlay {
+            if usesUnifiedCanvas {
+                let fill = surfaces.isCustom ? NSColor(surfaces.workspace) : NSColor.windowBackgroundColor
+                MacCanvasSeams(fill: fill).ignoresSafeArea().allowsHitTesting(false)
+            }
+        }
+    }
+    #endif
 
     @ViewBuilder private var desktopDetail: some View {
         if let selected {
@@ -1013,6 +1174,10 @@ struct LibraryView: View {
                 Label("Select a Note", systemImage: "note.text")
             } description: {
                 Text("Open a note from the list or create a new one.")
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background {
+                if surfaces.isCustom { surfaces.workspace.ignoresSafeArea() }
             }
         }
     }
@@ -1131,7 +1296,7 @@ struct LibraryView: View {
         if notes.isEmpty && children.isEmpty && (collection != .all || pinnedFolders.isEmpty) {
             if let storage { emptyStorage(storage) }
             else {
-                emptyNotes(search: !desktopSearch.isEmpty)
+                emptyNotes(search: !desktopSearch.isEmpty, trips: collection == .folder(Folder.tripsID))
                     #if os(iOS)
                     .modifier(folderRowTheme(collection))
                     #endif
@@ -1231,13 +1396,12 @@ struct LibraryView: View {
     @ViewBuilder private func homeSection(_ section: LibrarySection) -> some View {
         switch section {
         case .pinned:
-            let pinSort = sort(for: .all)
-            let pinned = pinSort.sorted(library.snapshot.notes.filter(NoteCollection.all.isPinned), locale: locale)
+            let pinned = NoteCollection.all.pinnedNotes(in: library.snapshot.notes)
             let folders = pinnedFolders
             homeDisclosureSection("Pinned", section: .pinned,
                               expanded: $pinsExpanded, identifier: "library-pinned-section") {
                 pinnedRows(
-                    pinned, folders: folders, sort: pinSort, collection: .all, names: folderNames, selecting: false)
+                    pinned, folders: folders, sort: sort(for: .all), collection: .all, names: folderNames, selecting: false)
             }
         case .recent:
             homeDisclosureSection("Recents", section: .recent,
@@ -1298,7 +1462,7 @@ struct LibraryView: View {
                     let isSelected = desktop && area == .tag(key)
                     Button {
                         if desktop {
-                            area = .tag(key)
+                            chooseDesktopArea(.tag(key))
                         } else {
                             libraryPath.append(.tag(key))
                         }
@@ -1330,7 +1494,12 @@ struct LibraryView: View {
 
     @ViewBuilder private func homeCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
         if usesPhoneLibraryCards {
-            Section(content: content)
+            Section {
+                content()
+                    #if os(iOS)
+                    .modifier(PaletteGroupedRow())
+                    #endif
+            }
         } else {
             content()
         }
@@ -1341,7 +1510,12 @@ struct LibraryView: View {
         expanded: Binding<Bool>, identifier: String, @ViewBuilder content: () -> Content
     ) -> some View {
         Section {
-            if expanded.wrappedValue { content() }
+            if expanded.wrappedValue {
+                content()
+                    #if os(iOS)
+                    .modifier(PaletteGroupedRow(enabled: usesPhoneLibraryCards))
+                    #endif
+            }
         } header: {
             LibrarySectionHeader(title: title, section: section, expanded: expanded,
                                  order: $sectionOrder, reorder: sectionReorder)
@@ -1352,7 +1526,12 @@ struct LibraryView: View {
     }
 
     private func sectionPlaceholder(_ title: LocalizedStringKey) -> some View {
-        Text(title).font(.callout).foregroundStyle(.secondary)
+        Text(title)
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            #if os(iOS)
+            .modifier(IPadSidebarRowSelection(isSelected: false))
+            #endif
     }
 
     private var allNotesLabel: some View {
@@ -1361,7 +1540,7 @@ struct LibraryView: View {
 
     private var allNotesFolderRow: some View {
         Button {
-            if desktop { area = .all }
+            if desktop { chooseDesktopArea(.all) }
             else { libraryPath.append(.all) }
         } label: {
             allNotesLabel
@@ -1370,6 +1549,9 @@ struct LibraryView: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("library-section-all")
+        #if os(iOS)
+        .modifier(IPadSidebarRowSelection(isSelected: desktop && area == .all))
+        #endif
         .tag(LibraryArea.all)
     }
 
@@ -1389,7 +1571,7 @@ struct LibraryView: View {
                         .accessibilityIdentifier("library-edit-all-notes")
                     FolderTree(branches: FolderBranch.build(library.snapshot.folders), row: { folder in
                         Group {
-                            if folder.isInbox {
+                            if folder.isInbox || folder.isTrips {
                                 folderLabel(folder)
                             } else {
                                 libraryVisibilityToggle(isOn: folderVisibility(folder), id: "folder-\(folder.rowIdentifier)") {
@@ -1422,6 +1604,9 @@ struct LibraryView: View {
             else { toggle.toggleStyle(.switch) }
         }
         .selectionDisabled()
+        #if os(iOS)
+        .modifier(IPadSidebarRowSelection(isSelected: false))
+        #endif
         .accessibilityIdentifier("show-library-\(id)")
     }
 
@@ -1429,6 +1614,9 @@ struct LibraryView: View {
         librarySearchFocused = false
         isEditingLibrary = true
         if desktop { splitVisibility = .all }
+        #if os(iOS)
+        setFolderDrawer(open: true)
+        #endif
     }
 
     private var finishLibraryEditingButton: some View {
@@ -1498,7 +1686,7 @@ struct LibraryView: View {
                 .modifier(PersonalizedBackground(background: background))
         } else {
             list.listStyle(.insetGrouped)
-                .scrollContentBackground(background == nil ? .automatic : .hidden)
+                .scrollContentBackground(background == nil && !surfaces.isCustom ? .automatic : .hidden)
                 .modifier(PersonalizedBackground(background: background))
         }
         #else
@@ -1541,9 +1729,8 @@ struct LibraryView: View {
         _ notes: [Note], collection: NoteCollection, selecting: Bool, children: [Folder] = []
     ) -> some View {
         let sort = sort(for: collection)
-        let sorted = sort.sorted(notes, locale: locale)
-        let pinned = sorted.filter(collection.isPinned)
-        let remaining = sorted.filter { !collection.isPinned($0) }
+        let pinned = collection.pinnedNotes(in: notes)
+        let remaining = sort.sorted(notes.filter { !collection.isPinned($0) }, locale: locale)
         let folders = collection == .all && !selecting ? pinnedFolders : []
         let names = collection.showsFolder ? folderNames : [:]
         let expanded = selecting || !collapsedPins.contains(collection)
@@ -1568,7 +1755,7 @@ struct LibraryView: View {
                 ForEach(children) { folder in
                     contentFolderRow(folder, collection: collection)
                         .modifier(folderRowTheme(collection))
-                        .moveDisabled(folder.isInbox)
+                        .moveDisabled(folder.isInbox || folder.isTrips)
                 }
                 .onMove { moveFolders(children, from: $0, to: $1) }
             } header: {
@@ -1691,7 +1878,7 @@ struct LibraryView: View {
         let isOpen = selected == note.id
         let canSwipe = note.trashedAt == nil
         let insets = canSwipe ? EdgeInsets() : EdgeInsets(top: 5, leading: 18, bottom: 5, trailing: 18)
-        let accent = Palette.color(library.appearance.accent) ?? .accentColor
+        let accent = Palette.color(library.appearance.accent) ?? surfaces.tint ?? .accentColor
         return Button {
             selected = note.id
         } label: {
@@ -1751,6 +1938,7 @@ struct LibraryView: View {
             )
         #else
         folderLink(folder, identifier: identifier)
+            .modifier(PaletteGroupedRow(enabled: usesPhoneLibraryCards))
         #endif
     }
 
@@ -1798,6 +1986,7 @@ struct LibraryView: View {
                 .listRowSeparator(.hidden)
         } else {
             content()
+                .modifier(PaletteGroupedRow(enabled: usesPhoneLibraryCards))
         }
         #endif
     }
@@ -1823,15 +2012,15 @@ struct LibraryView: View {
     private var macListGutterColor: Color {
         if let background = collectionBackground(desktopCollection),
            background.style != .system && background.style != .image {
-            return Palette.color(background.color) ?? Color(nsColor: .windowBackgroundColor)
+            return Palette.color(background.color) ?? surfaces.workspace
         }
-        return Color(nsColor: .windowBackgroundColor)
+        return surfaces.workspace
     }
     #endif
 
     private func moveFolders(_ folders: [Folder], from offsets: IndexSet, to destination: Int) {
         guard !offsets.isEmpty, destination >= 0, destination <= folders.count else { return }
-        let movable = folders.enumerated().filter { !$0.element.isInbox }
+        let movable = folders.enumerated().filter { !$0.element.isInbox && !$0.element.isTrips }
         let moving = movable.filter { offsets.contains($0.offset) }.map(\.element)
         let remaining = movable.filter { !offsets.contains($0.offset) }
         let insertion = remaining.count { $0.offset < destination }
@@ -1846,10 +2035,23 @@ struct LibraryView: View {
         }
     }
 
+    private func chooseDesktopArea(_ destination: LibraryArea) {
+        if area == destination, case .recent(let id) = destination {
+            endSelection()
+            desktopSearch = ""
+            selected = id
+        } else {
+            area = destination
+        }
+        #if os(iOS)
+        setFolderDrawer(open: false)
+        #endif
+    }
+
     private func selectFolderInSplitView(_ folder: Folder) {
         librarySearchFocused = false
         desktopSearch = ""
-        area = .folder(folder.id)
+        chooseDesktopArea(.folder(folder.id))
     }
 
     private func folderLink(_ item: Folder, identifier: String, asCard: Bool = false) -> some View {
@@ -1886,8 +2088,8 @@ struct LibraryView: View {
     }
 
     private func folderTransfer(_ folder: Folder, row: FolderDropRow) -> LibraryRowTransfer {
-        LibraryRowTransfer(source: folder.isInbox ? nil : .folder(folder.id),
-                           destination: dropDestination(for: folder.id, row: row),
+        LibraryRowTransfer(source: folder.isInbox || folder.isTrips ? nil : .folder(folder.id),
+                           destination: folder.isTrips ? nil : dropDestination(for: folder.id, row: row),
                            highlightsDrop: placementFeedback?.placement == .folderDrop(folder.id, row: row))
     }
 
@@ -1917,9 +2119,9 @@ struct LibraryView: View {
     }
 
     private func canMoveFolder(_ id: UUID, to parent: UUID?) -> Bool {
-        guard let source = folder(id), !source.isInbox, source.parentID != parent else { return false }
+        guard let source = folder(id), !source.isInbox, !source.isTrips, source.parentID != parent else { return false }
         guard let parent else { return true }
-        guard folder(parent)?.isInbox != true else { return false }
+        guard folder(parent)?.isInbox != true, parent != Folder.tripsID else { return false }
         let path = library.snapshot.folderPath(to: parent)
         return !path.isEmpty && !path.contains { $0.id == id }
     }
@@ -1961,7 +2163,7 @@ struct LibraryView: View {
             if notes.isEmpty && children.isEmpty && (collection != .all || pinnedFolders.isEmpty) {
                 if let storage { emptyStorage(storage) }
                 else {
-                    emptyNotes(search: !term.isEmpty)
+                    emptyNotes(search: !term.isEmpty, trips: collection == .folder(Folder.tripsID))
                         .modifier(folderRowTheme(collection))
                 }
             }
@@ -2027,11 +2229,13 @@ struct LibraryView: View {
     }
     #endif
 
-    private func emptyNotes(search: Bool) -> some View {
+    private func emptyNotes(search: Bool, trips: Bool = false) -> some View {
         ContentUnavailableView(
-            search ? "No Results" : "Nothing Here Yet",
-            systemImage: search ? "magnifyingglass" : "note.text",
-            description: Text(search ? "Search looks through note text, tags, and attachments." : "New notes will appear in this list.")
+            search ? "No Results" : trips ? "No Trips Yet" : "Nothing Here Yet",
+            systemImage: search ? "magnifyingglass" : trips ? "suitcase.rolling" : "note.text",
+            description: Text(search
+                ? "Search looks through note text, tags, and attachments."
+                : trips ? "Create a trip to start planning." : "New notes will appear in this list.")
         )
         .listRowSeparator(.hidden)
     }
@@ -2112,9 +2316,12 @@ struct LibraryView: View {
                 .accessibilityIdentifier("batch-unarchive")
             batchTrashButton(ids)
         case nil:
-            Button("Move", systemImage: "folder") { noteMove = NoteMove(ids: ids, fromSelection: true) }
-                .disabled(ids.isEmpty || library.snapshot.folders.isEmpty)
-                .accessibilityIdentifier("batch-move")
+            if targetFolder != Folder.tripsID {
+                let movableIDs = ids.filter { library.record($0)?.folderID != Folder.tripsID }
+                Button("Move", systemImage: "folder") { noteMove = NoteMove(ids: movableIDs, fromSelection: true) }
+                    .disabled(movableIDs.isEmpty || library.snapshot.folders.isEmpty)
+                    .accessibilityIdentifier("batch-move")
+            }
             Button("Move to Archive", systemImage: "archivebox") { performBatch(.lifecycle(.archive), ids: ids) }
                 .disabled(ids.isEmpty)
                 .accessibilityIdentifier("batch-archive")
@@ -2205,7 +2412,7 @@ struct LibraryView: View {
         Button("New Folder", systemImage: "folder.badge.plus") { folderEditor = Folder(name: "") }
             .accessibilityIdentifier("new-folder")
         #else
-        if !desktop, targetFolder.flatMap(folder)?.isInbox != true {
+        if !desktop, targetFolder.flatMap(folder)?.isInbox != true, targetFolder != Folder.tripsID {
             Button("New Folder", systemImage: "folder.badge.plus") { folderEditor = Folder(name: "", parentID: targetFolder) }
                 .accessibilityIdentifier("new-folder")
         }
@@ -2214,7 +2421,7 @@ struct LibraryView: View {
             Button("Edit Library", systemImage: "slider.horizontal.3", action: startLibraryEditing)
                 .accessibilityIdentifier("edit-library")
         }
-        if canImport {
+        if canImport && targetFolder != Folder.tripsID {
             Button("Import Markdown", systemImage: "square.and.arrow.down") { importing = true }
                 .accessibilityIdentifier("import-markdown")
         }
@@ -2230,21 +2437,27 @@ struct LibraryView: View {
     }
 
     @ViewBuilder private var captureButtons: some View {
-        if showVoiceCapture {
-            Button {
-                AppHaptics.play(.selection)
-                recording = VoiceCaptureSession(library: library, folder: currentVoiceNote.flatMap { library.record($0)?.folderID } ?? targetFolder,
-                                            note: currentVoiceNote)
-            } label: { Label("Voice Input", systemImage: "mic") }
+        if targetFolder == Folder.tripsID {
+            Button("New Trip", systemImage: "plus", action: makeNote)
+                .accessibilityIdentifier("new-trip")
+        } else {
+            if showVoiceCapture {
+                Button {
+                    AppHaptics.play(.selection)
+                    let note = currentVoiceNote
+                    let folder = note.flatMap { library.record($0)?.folderID } ?? targetFolder
+                    recording = VoiceCaptureSession(library: library, folder: folder, note: note)
+                } label: { Label("Voice Input", systemImage: "mic") }
                 .accessibilityIdentifier("capture-voice")
                 .disabled(recording != nil)
+            }
+            Button { makeNote() } label: { Label("New Note", systemImage: "square.and.pencil") }
+                .disabled(recording != nil)
         }
-        Button { makeNote() } label: { Label("New Note", systemImage: "square.and.pencil") }
-            .disabled(recording != nil)
     }
 
     private var currentVoiceNote: UUID? {
-        if desktop { return selected }
+        if desktop { return selected.flatMap { library.record($0)?.trip == nil ? $0 : nil } }
         if case .note(let id) = libraryPath.last { return id }
         return nil
     }
@@ -2270,7 +2483,7 @@ struct LibraryView: View {
     }
 
     @ViewBuilder private func folderActions(_ folder: Folder) -> some View {
-        if !folder.isInbox {
+        if !folder.isInbox && !folder.isTrips {
             Button(folder.isPinned ? "Unpin Across Library" : "Pin Across Library",
                    systemImage: folder.isPinned ? "pin.slash" : "pin") {
                 if library.setFolderPinned(!folder.isPinned, id: folder.id) { AppHaptics.play(.lightImpact) }
@@ -2301,9 +2514,11 @@ struct LibraryView: View {
             }
             .accessibilityIdentifier("note-context-restore")
         } else {
-            Button("Move", systemImage: "folder") { noteMove = NoteMove(ids: [note.id]) }
-                .disabled(library.snapshot.folders.isEmpty)
-                .accessibilityIdentifier("note-context-move")
+            if note.folderID != Folder.tripsID {
+                Button("Move", systemImage: "folder") { noteMove = NoteMove(ids: [note.id]) }
+                    .disabled(library.snapshot.folders.isEmpty)
+                    .accessibilityIdentifier("note-context-move")
+            }
             if note.archivedAt != nil {
                 Button("Unarchive", systemImage: "arrow.uturn.backward") {
                     changeLifecycle(note.id, action: .unarchive)
@@ -2428,6 +2643,10 @@ struct LibraryView: View {
     }
 
     private func makeNote() {
+        if targetFolder == Folder.tripsID {
+            creatingTrip = true
+            return
+        }
         let tag = tagFilter.map(tagName)
         withAnimation(reduceMotion ? nil : .smooth(duration: 0.26)) {
             if let id = library.newNote(folder: targetFolder, tags: tag.map { [$0] } ?? []) {
@@ -2437,12 +2656,21 @@ struct LibraryView: View {
         }
     }
 
+    private var newTripSheet: some View {
+        TripDatesEditor { title, trip in
+            let id = try library.createTrip(title: title, trip: trip)
+            AppHaptics.play(.success)
+            open(id)
+        }
+    }
+
     private func focusLibrarySearch() {
         #if os(macOS)
         macSearchPresented = true
         macSearchFocusRequested = true
         if splitVisibility == .detailOnly { splitVisibility = .doubleColumn }
         #else
+        setFolderDrawer(open: false)
         if !desktop, case .note = libraryPath.last { libraryPath.removeLast() }
         librarySearchFocused = true
         #endif
@@ -2500,10 +2728,16 @@ struct LibraryView: View {
     }
 
     private func open(_ id: UUID) {
+        #if os(iOS)
+        setFolderDrawer(open: false)
+        #endif
         endSelection()
         withAnimation(reduceMotion ? nil : .smooth(duration: 0.23)) {
             if desktop {
-                if !desktopNotes.contains(where: { $0.id == id }) { area = .all; desktopSearch = "" }
+                if !desktopNotes.contains(where: { $0.id == id }) {
+                    area = library.record(id)?.trip == nil ? .all : .folder(Folder.tripsID)
+                    desktopSearch = ""
+                }
                 selected = id
             } else {
                 libraryPath.append(.note(id))
@@ -2523,7 +2757,7 @@ private struct NoteRow: View {
     let highlightsPin: Bool
 
     var body: some View {
-        row.modifier(LibraryRowTransfer(source: canDrag ? .note(note.id) : nil))
+        row.modifier(LibraryRowTransfer(source: canDrag && note.folderID != Folder.tripsID ? .note(note.id) : nil))
     }
 
     private var row: some View {
@@ -2549,10 +2783,14 @@ private struct NoteRow: View {
                     .font(.body.weight(.semibold))
                     .lineLimit(1)
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(date, format: calendar.isDateInToday(date) ? .dateTime.hour().minute() : .dateTime.day().month().year())
-                        .fixedSize()
-                    let text = previewText(preview)
-                    if !text.isEmpty { Text(text) }
+                    if let trip = note.trip {
+                        Text(TripDatePresentation.range(trip, locale: locale))
+                    } else {
+                        Text(date, format: calendar.isDateInToday(date) ? .dateTime.hour().minute() : .dateTime.day().month().year())
+                            .fixedSize()
+                        let text = previewText(preview)
+                        if !text.isEmpty { Text(text) }
+                    }
                 }
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
@@ -2597,6 +2835,7 @@ private struct NoteRow: View {
 
     private var symbol: String? {
         if note.sealed != nil { return "lock" }
+        if note.trip != nil { return "suitcase.rolling" }
         if note.board != nil { return "rectangle.split.3x1" }
         if note.voice != nil { return "waveform" }
         return nil
@@ -2607,10 +2846,16 @@ private struct NoteRow: View {
 // Replace native split seams with faint inset hairlines, preserving
 // native resizing, column visibility, navigation and toolbar ownership.
 private struct MacCanvasSeams: NSViewRepresentable {
+    let fill: NSColor
+
     func makeNSView(context: Context) -> SeamView { SeamView() }
-    func updateNSView(_ view: SeamView, context: Context) { view.needsDisplay = true }
+    func updateNSView(_ view: SeamView, context: Context) {
+        view.fill = fill
+        view.needsDisplay = true
+    }
 
     final class SeamView: NSView {
+        var fill = NSColor.windowBackgroundColor
         override init(frame: NSRect) {
             super.init(frame: frame)
             NotificationCenter.default.addObserver(self, selector: #selector(splitResized),
@@ -2627,7 +2872,7 @@ private struct MacCanvasSeams: NSViewRepresentable {
                     let edges = panes.map { convert($0.bounds, from: $0).maxX }
                     let last = edges.max() ?? 0
                     for edge in edges where edge < last - 1 {
-                        NSColor.windowBackgroundColor.setFill()
+                        fill.setFill()
                         NSRect(x: edge - 1, y: bounds.minY, width: 3, height: bounds.height).fill()
                         // One physical pixel; leave air above and below the divider.
                         let pixel = 1 / (window?.backingScaleFactor ?? 2)
@@ -2646,86 +2891,29 @@ private struct MacCanvasSeams: NSViewRepresentable {
 #endif
 
 #if os(iOS)
+private struct PaletteGroupedRow: ViewModifier {
+    @Environment(\.appSurfacePalette) private var surfaces
+    var enabled = true
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if enabled && surfaces.isCustom { content.listRowBackground(surfaces.groupedRow) }
+        else { content }
+    }
+}
+
 private struct IPadCanvasColumn: ViewModifier {
+    @Environment(\.appSurfacePalette) private var surfaces
     let enabled: Bool
     @ViewBuilder func body(content: Content) -> some View {
         if enabled {
             content
                 .scrollContentBackground(.hidden)
-                .background(Color(uiColor: .systemBackground).ignoresSafeArea())
-                .containerBackground(Color(uiColor: .systemBackground), for: .navigation)
-                .containerBackground(Color(uiColor: .systemBackground), for: .navigationSplitView)
+                .background(surfaces.workspace.ignoresSafeArea())
+                .containerBackground(surfaces.workspace, for: .navigation)
+                .containerBackground(surfaces.workspace, for: .navigationSplitView)
                 .toolbarBackgroundVisibility(.hidden, for: .navigationBar)
         } else {
             content
-        }
-    }
-}
-
-// Match the Mac canvas while preserving native split navigation.
-private struct IPadCanvasSeams: UIViewRepresentable {
-    func makeUIView(context: Context) -> SeamView { SeamView() }
-    func updateUIView(_ view: SeamView, context: Context) { view.configure(); view.setNeedsDisplay() }
-    static func dismantleUIView(_ view: SeamView, coordinator: ()) { view.restoreBackground() }
-    final class SeamView: UIView {
-        private weak var configuredSplit: UISplitViewController?
-        private var originalBackground: UISplitViewController.BackgroundStyle?
-        override init(frame: CGRect) {
-            super.init(frame: frame)
-            isOpaque = false
-            backgroundColor = .clear
-            isUserInteractionEnabled = false
-            contentMode = .redraw
-            registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (view: SeamView, _: UITraitCollection) in
-                view.setNeedsDisplay()
-            }
-        }
-        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-        override func layoutSubviews() {
-            super.layoutSubviews()
-            configure()
-            setNeedsDisplay()
-        }
-        func configure() {
-            guard let root = window?.rootViewController else { return }
-            func firstSplit(_ controller: UIViewController) -> UISplitViewController? {
-                if let split = controller as? UISplitViewController { return split }
-                return controller.children.lazy.compactMap { firstSplit($0) }.first
-            }
-            guard let split = firstSplit(root) else { return }
-            if configuredSplit !== split {
-                restoreBackground()
-                configuredSplit = split
-                originalBackground = split.primaryBackgroundStyle
-            }
-            if split.primaryBackgroundStyle != .none { split.primaryBackgroundStyle = .none }
-        }
-        func restoreBackground() {
-            if let split = configuredSplit, let originalBackground {
-                split.primaryBackgroundStyle = originalBackground
-            }
-            configuredSplit = nil
-            originalBackground = nil
-        }
-        override func draw(_ rect: CGRect) {
-            guard let root = window?.rootViewController, let context = UIGraphicsGetCurrentContext() else { return }
-            func seams(in controller: UIViewController) {
-                if let split = controller as? UISplitViewController, !split.isCollapsed {
-                    let panes = split.viewControllers.compactMap { $0.viewIfLoaded }
-                        .filter { $0.window != nil && !$0.isHidden && $0.bounds.width > 1 }
-                    let edges = panes.map { convert($0.bounds, from: $0).maxX }
-                    let last = edges.max() ?? 0
-                    for edge in edges where edge > 1 && edge < last - 1 {
-                        context.setFillColor(UIColor.systemBackground.cgColor)
-                        context.fill(CGRect(x: edge - 1, y: 0, width: 3, height: bounds.height))
-                        context.setFillColor(UIColor.label.withAlphaComponent(0.14).cgColor)
-                        let pixel = 1 / traitCollection.displayScale
-                        context.fill(CGRect(x: edge, y: 86, width: pixel, height: max(0, bounds.height - 108)))
-                    }
-                }
-                for child in controller.children { seams(in: child) }
-            }
-            seams(in: root)
         }
     }
 }

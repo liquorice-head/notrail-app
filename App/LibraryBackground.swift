@@ -28,13 +28,14 @@ extension LibraryBackground {
 
 struct LibraryBackgroundSurface: View {
     @Environment(LibraryModel.self) private var library
+    @Environment(\.appSurfacePalette) private var surfaces
     let background: LibraryBackground?
     @State private var image: CGImage?
 
     var body: some View {
         GeometryReader { geometry in
             ZStack {
-                Color(.windowBackground)
+                surfaces.workspace
                 if let background, background.style != .system {
                     if background.style == .image {
                         if let image {
@@ -50,7 +51,7 @@ struct LibraryBackgroundSurface: View {
                             }
                         }
                     } else {
-                        (Palette.color(background.color) ?? Color(.windowBackground))
+                        (Palette.color(background.color) ?? surfaces.workspace)
                         pattern(background.style)
                     }
                 }
@@ -93,18 +94,6 @@ struct LibraryBackgroundSurface: View {
                 context.stroke(path, with: .color(.primary.opacity(0.12)), lineWidth: 0.5)
             }
         }
-    }
-}
-
-private extension Color {
-    // Keep a native system background when personalization is reset.
-    enum LibrarySystemColor { case windowBackground }
-    init(_ value: LibrarySystemColor) {
-        #if os(macOS)
-        self.init(nsColor: .windowBackgroundColor)
-        #else
-        self.init(uiColor: .systemBackground)
-        #endif
     }
 }
 

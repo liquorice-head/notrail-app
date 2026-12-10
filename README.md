@@ -22,7 +22,11 @@ For offline transcription, choose **On Device** in **Voice Notes** settings and 
 
 The Mac app includes a local Model Context Protocol (MCP) server. Connect it to Codex or Claude and ask, “Find my Coastal weekend note and summarize the plan for Saturday.” The assistant can search your library and read the Markdown of unprotected notes. With write access enabled, you can also ask it to save that summary as a new note or update an existing draft.
 
-Open **Settings → Notrail MCP → Connect…** for Claude Desktop, Codex, Claude Code, or a configuration you can copy into another MCP client. The default connection is read-only. To enable editing, add `--allow-writes` to the server arguments in your client.
+Ask for tomorrow’s itinerary in a trip or for the details of a reservation. With write access enabled, the assistant can also create trips, add plans, and update checklists and bookings.
+
+Open **Settings → Notrail MCP → Connect…** to register with an installed Codex or Claude Code CLI, open the Claude Desktop extension installer, or copy a configuration for another MCP client. After setup, copy the example prompt from the same section.
+
+Write access is off by default. Turn on **Allow Write Access** in Notrail to let clients edit unprotected notes and manage folders on this Mac. Turning it off blocks new writes in running sessions. If your client caches the tool list, reconnect it after enabling writes. Claude Desktop installations that still use an older copy of the server need the extension from the updated Notrail app.
 
 ## Sketch and mark up images
 

@@ -14,6 +14,7 @@ private typealias PlatformNoteTextEditor = IOSNoteTextEditor
 private enum CanvasAnchor: Hashable { case insertionEnd, drawing(UUID), image(UUID) }
 
 struct EntryDetail: View {
+    @Environment(\.appSurfacePalette) private var surfaces
     private static let quickInlineStyles: [NoteInlineStyle] = [.bold, .italic, .underline]
     #if os(iOS)
     // An unattached view returns UIKit's default tint.
@@ -140,6 +141,10 @@ struct EntryDetail: View {
             }
     }
 
+    private var appearanceAccent: Color? {
+        Palette.color(library.appearance.accent) ?? surfaces.tint
+    }
+
     private var editorContent: some View {
         Group {
             if let note = library.editableNote(id) {
@@ -147,6 +152,9 @@ struct EntryDetail: View {
                     trashedView(note, expiry: expiry)
                 } else if note.sealed != nil {
                     protectedView.toolbar { options(for: note) }
+                } else if let trip = note.trip {
+                    TripDetail(note: note, trip: trip, onTag: onTag)
+                        .modifier(PersonalizedBackground(background: note.background ?? library.appearance.noteBackground))
                 } else if note.board != nil {
                     KanbanView(id: id) {
                         inlineTags(note)
@@ -166,6 +174,9 @@ struct EntryDetail: View {
             } else {
                 ContentUnavailableView("Note Unavailable", systemImage: "note.text")
             }
+        }
+        .background {
+            if surfaces.isCustom { surfaces.workspace.ignoresSafeArea() }
         }
         .environment(\.openURL, OpenURLAction { url in
             guard let target = NoteInternalLink.noteID(in: url) else { return .systemAction(url) }
@@ -1156,7 +1167,7 @@ struct EntryDetail: View {
             PlatformNoteTextEditor(markdown: note.body, request: macEditorRequest, typingEdit: canvasEdit,
                               typingAttributes: canvasEdit.map { selection.typingAttributes(in: $0.text) },
                               tableEditing: NoteTableEditing(noteID: note.id, session: tableSession, locale: locale,
-                                                            accent: Palette.color(library.appearance.accent),
+                                                            accent: appearanceAccent,
                                                             history: keyboardHistory, changeCell: changeTableCell)) { body in
                 canvasEdit = nil
                 updateText(field: .markdown) { $0.body = body }
@@ -1230,7 +1241,7 @@ struct EntryDetail: View {
             .headingFolding(excludingBodyTitle: note.titleInBody == true)
             .hidingCompletedChecklistItems(completedChecklistItemsHidden)
             #if os(macOS)
-            .checklistAccent(Palette.color(library.appearance.accent))
+            .checklistAccent(appearanceAccent)
             #endif
             .bodyTitleMetadata(gap: usesBodyTitleMetadata(note) ? titleMetadataHeight + 12 : 0) { bottom in
                 bodyTitleBottom = bottom

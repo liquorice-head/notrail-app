@@ -13,7 +13,7 @@ public struct NoteSearchDocument: Sendable {
         fields = [note.title, MarkdownPlainText.searchableDocument(note.body),
                   note.tags.joined(separator: " "), note.voice?.transcript ?? ""] +
             note.attachments.flatMap { [$0.name, $0.recognizedText ?? ""] } +
-            (note.board?.cards.flatMap { [$0.title, $0.details] } ?? [])
+            (note.board?.cards.flatMap { [$0.title, $0.details] } ?? []) + (note.trip?.searchableFields ?? [])
     }
 
     public func matches(_ query: String) -> Bool {
@@ -35,7 +35,7 @@ public struct NoteSearchIndex: Sendable {
             body = note.body
             fields = [note.title, note.tags.joined(separator: " "), note.voice?.transcript ?? ""] +
                 note.attachments.flatMap { [$0.name, $0.recognizedText ?? ""] } +
-                (note.board?.cards.flatMap { [$0.title, $0.details] } ?? [])
+                (note.board?.cards.flatMap { [$0.title, $0.details] } ?? []) + (note.trip?.searchableFields ?? [])
         }
 
         static func == (lhs: Self, rhs: Self) -> Bool {

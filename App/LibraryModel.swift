@@ -185,6 +185,7 @@ final class LibraryModel {
     }
 
     private nonisolated static func readLibrary(_ disk: LibraryDisk, inbox: ShareInbox?) throws -> (LibrarySnapshot, String?) {
+        _ = try disk.ensureTripsFolder()
         var shareError: String?
         do { try inbox?.drain(into: disk) }
         catch { shareError = AppLocalization.message(for: error) }
@@ -200,7 +201,8 @@ final class LibraryModel {
 
     private func publishShareFolders() {
         guard let shareInbox else { return }
-        let catalog = ShareInbox.Catalog(folders: snapshot.folders, defaultFolderID: snapshot.defaultSaveFolderID)
+        let catalog = ShareInbox.Catalog(folders: snapshot.folders.filter { !$0.isTrips },
+                                         defaultFolderID: snapshot.defaultSaveFolderID)
         guard publishedShareCatalog != catalog else { return }
         do {
             try shareInbox.writeCatalog(catalog)
@@ -234,6 +236,41 @@ final class LibraryModel {
     func editableNote(_ id: UUID) -> Note? { openNotes[id]?.note ?? record(id) }
     func isUnlocked(_ id: UUID) -> Bool { openNotes[id] != nil }
     func hasBiometricsKey(_ id: UUID) -> Bool { KeychainVault.exists(id) }
+
+    func createTrip(title: String, trip: Trip) throws -> UUID {
+        let saved = try disk.createTrip(id: UUID(), title: title, trip: trip)
+        recordTripSave(saved)
+        return saved.id
+    }
+
+    func updateTrip(_ id: UUID, revision: Int, title: String? = nil, _ change: (inout Trip) throws -> Void) throws {
+        do {
+            recordTripSave(try disk.updateTrip(id, revision: revision, title: title, change))
+        } catch LibraryDisk.Failure.conflict(let current) {
+            recordTripSave(current)
+            throw LibraryDisk.Failure.conflict(current)
+        }
+    }
+
+    func attachToTrip(_ id: UUID, revision: Int, attachment: Attachment, file: URL,
+                      change: @escaping @Sendable (inout Trip) throws -> Void) async throws {
+        let disk = disk
+        do {
+            let saved = try await Task.detached(priority: .userInitiated) {
+                try disk.attachToTrip(id, revision: revision, attachment: attachment, file: file, change)
+            }.value
+            recordTripSave(saved)
+        } catch LibraryDisk.Failure.conflict(let current) {
+            recordTripSave(current)
+            throw LibraryDisk.Failure.conflict(current)
+        }
+    }
+
+    private func recordTripSave(_ note: Note) {
+        guard record(note.id).map({ $0.revision <= note.revision }) ?? true else { return }
+        put(note)
+        indexNote(note)
+    }
 
     @discardableResult
     func newNote(folder: UUID?, tags: [String] = [], recording: Attachment? = nil, language: String? = nil) -> UUID? {

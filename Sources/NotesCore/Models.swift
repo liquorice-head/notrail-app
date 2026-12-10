@@ -22,10 +22,14 @@ public struct Folder: Codable, Identifiable, Equatable, Sendable {
     public var isPinned: Bool { pinned == true }
     public var isDeleted: Bool { deletedAt != nil }
     public var isInbox: Bool { systemInbox == true }
+    public static let tripsID = UUID(uuidString: "A6E4AB95-BA82-46F4-9CF5-D40261FBA4C4")!
+    public var isTrips: Bool { id == Self.tripsID }
+    public var isSystemFolder: Bool { isInbox || isTrips }
     var isRetiredInbox: Bool { isInbox && parentID != nil }
 
     public static func orderedBefore(_ lhs: Self, _ rhs: Self) -> Bool {
         if lhs.isInbox != rhs.isInbox { return lhs.isInbox }
+        if lhs.isTrips != rhs.isTrips { return lhs.isTrips }
         if lhs.sortOrder != rhs.sortOrder {
             return (lhs.sortOrder ?? .max) < (rhs.sortOrder ?? .max)
         }
@@ -39,6 +43,12 @@ public struct Folder: Codable, Identifiable, Equatable, Sendable {
         self.parentID = parentID
         self.icon = icon
         self.tint = tint
+    }
+
+    static var trips: Self {
+        var folder = Self(name: "Trips", icon: "suitcase.rolling")
+        folder.id = tripsID
+        return folder
     }
 
     static func inbox(in parentID: UUID?) -> Self {
@@ -154,10 +164,13 @@ public struct Note: Codable, Identifiable, Equatable, Sendable {
     public var background: LibraryBackground?
     public var drawings: [NoteDrawing]?
     public var board: Board?
+    public var trip: Trip?
     public var voice: VoiceDraft?
     public var sealed: Vault.Envelope?
     public var pinned = false
     public var folderPinID: UUID?
+    public internal(set) var pinnedAt: Date?
+    public internal(set) var folderPinnedAt: Date?
     public var modified = Date()
     public internal(set) var createdAt: Date?
     public var lastOpened: Date?
@@ -165,11 +178,12 @@ public struct Note: Codable, Identifiable, Equatable, Sendable {
     public private(set) var trashedAt: Date?
     public var revision = 0
 
-    public init(title: String = "", body: String = "", folderID: UUID? = nil, board: Board? = nil) {
+    public init(title: String = "", body: String = "", folderID: UUID? = nil, board: Board? = nil, trip: Trip? = nil) {
         self.title = title
         self.body = body
-        self.folderID = folderID
+        self.folderID = trip == nil ? folderID : Folder.tripsID
         self.board = board
+        self.trip = trip
         self.moveCompletedChecklistItems = true
         self.createdAt = modified
     }
@@ -222,6 +236,24 @@ public struct Note: Codable, Identifiable, Equatable, Sendable {
 
     public var creationDate: Date { createdAt ?? modified }
 
+    public static func orderedByPinDate(_ notes: [Note], inFolder: Bool) -> [Note] {
+        notes.sorted { lhs, rhs in
+            // Older records only stored the pin flag. Their creation dates
+            // provide a stable fallback independent of later activity.
+            let left = (inFolder ? lhs.folderPinnedAt : lhs.pinnedAt) ?? lhs.creationDate
+            let right = (inFolder ? rhs.folderPinnedAt : rhs.pinnedAt) ?? rhs.creationDate
+            if left != right { return left > right }
+            return lhs.id.uuidString < rhs.id.uuidString
+        }
+    }
+
+    mutating func updatePinDates(after previous: Note?, at date: Date) {
+        pinnedAt = pinned ? (previous?.pinned == true ? previous?.pinnedAt : date) : nil
+        folderPinnedAt = folderPinID.map { id in
+            previous?.folderPinID == id ? previous?.folderPinnedAt : date
+        } ?? nil
+    }
+
     public var displayTitle: String {
         displayTitle(untitled: "Untitled", locked: "Locked Note")
     }
@@ -246,6 +278,7 @@ public struct Note: Codable, Identifiable, Equatable, Sendable {
     public func preview(locked: @autoclosure () -> String, voiceDraft: @autoclosure () -> String) -> String {
         if sealed != nil { return locked() }
         if let board { return "Kanban · \(board.cards.count)" }
+        if let trip { return trip.destination }
         if voice?.stage == .recorded { return voiceDraft() }
         let prose = MarkdownFrontMatter.body(in: body)
         let lines = prose.split(whereSeparator: \.isNewline).filter { $0.trimmingCharacters(in: .whitespaces) != "***" }

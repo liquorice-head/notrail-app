@@ -1,11 +1,11 @@
 import Foundation
 import NotesCore
 
-let arguments = CommandLine.arguments
-let root = arguments.firstIndex(of: "--library").flatMap { arguments.dropFirst($0 + 1).first }
-    .map { URL(filePath: $0, directoryHint: .isDirectory) } ?? LibraryDisk.defaultRoot()
-let disk = LibraryDisk(root: root)
-let allowWrites = arguments.contains("--allow-writes")
+let arguments = Array(CommandLine.arguments.dropFirst())
+let defaultRoot = LibraryDisk.defaultRoot()
+let customRoot = arguments.firstIndex(of: "--library").flatMap { arguments.dropFirst($0 + 1).first }
+    .flatMap { $0.hasPrefix("--") ? nil : URL(filePath: $0, directoryHint: .isDirectory) }
+let disk = LibraryDisk(root: customRoot ?? defaultRoot)
 let versions = ["2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
 let server = ["name": "notrail-mcp", "title": "Notrail MCP", "version": "0.1.0"]
 let capabilities: [String: Any] = ["tools": ["listChanged": false]]
@@ -20,13 +20,14 @@ func tool(_ name: String, _ description: String, properties: [String: Any], requ
 
 let string: [String: String] = ["type": "string"]
 let integer: [String: Any] = ["type": "integer", "minimum": 0]
-let tools = [
+let readTools = [
     tool("search_notes", "Search unprotected text notes on this Mac. Empty query lists recent edits. Use offset and limit to page through all notes.", properties: ["query": string, "offset": integer, "limit": ["type": "integer", "minimum": 1, "maximum": 1000]]),
     tool("read_note", "Read a text note and its current revision. Protected notes are unavailable.", properties: ["id": string], required: ["id"]),
     tool("list_folders", "List library folders and their parent IDs.", properties: [:]),
-    tool("list_note_locations", "List note IDs, revisions and folder IDs, including boards and protected notes, without exposing their contents.", properties: [:]),
-] + (allowWrites ? [
-    tool("move_note", "Move a note to a folder, or to the library root when folder_id is null. Requires its current revision and preserves content and attachments.", properties: ["id": string, "revision": ["type": "integer", "minimum": 1], "folder_id": ["type": ["string", "null"]]], required: ["id", "revision", "folder_id"], writes: true),
+    tool("list_note_locations", "List unprotected note and board IDs, revisions and folder IDs.", properties: [:]),
+]
+let writeTools = [
+    tool("move_note", "Move an unprotected note or board to a folder, or to the library root when folder_id is null. Requires its current revision and preserves content and attachments.", properties: ["id": string, "revision": ["type": "integer", "minimum": 1], "folder_id": ["type": ["string", "null"]]], required: ["id", "revision", "folder_id"], writes: true),
     tool("delete_empty_folder", "Remove an empty folder from all synchronized devices. Refuses folders containing notes or subfolders.", properties: ["id": string], required: ["id"], writes: true, destructive: true),
     tool("create_folder", "Create a folder with a stable UUID for safe import retries.", properties: ["id": string, "name": string, "parent_id": string, "icon": string, "tint": string], required: ["id", "name"], writes: true),
     tool("import_note", "Import a note with stable UUIDs, original dates, folder, tags and local attachments. Retries do not overwrite an existing note unless its current revision is supplied explicitly. Dates use ISO 8601.", properties: [
@@ -42,13 +43,29 @@ let tools = [
         "inline_attachment_ids": ["type": "array", "items": string, "uniqueItems": true],
         "title_in_body": ["type": "boolean"],
     ], required: ["id", "revision", "markdown"], writes: true),
-] : [])
+]
+
+func allowsWrites() -> Bool {
+    // Keep the import CLI working with explicit, standalone libraries.
+    // The app library and any alias of it always follow the setting in Notrail.
+    var legacyOptIn = false
+    if let customRoot, arguments.contains("--allow-writes") {
+        let keys: Set<URLResourceKey> = [.fileResourceIdentifierKey]
+        let customID = (try? customRoot.resourceValues(forKeys: keys).fileResourceIdentifier) as? NSObject
+        let defaultID = (try? defaultRoot.resourceValues(forKeys: keys).fileResourceIdentifier) as? NSObject
+        let customPath = customRoot.standardizedFileURL.resolvingSymlinksInPath().path
+        let defaultPath = defaultRoot.standardizedFileURL.resolvingSymlinksInPath().path
+        legacyOptIn = customPath != defaultPath && (customID == nil || customID != defaultID)
+    }
+    return disk.allowsMCPWrites(whenUnset: legacyOptIn)
+}
 
 enum ToolFailure: LocalizedError {
-    case invalidArguments, unavailable, conflict
+    case invalidArguments, invalidPDF, unavailable, conflict
     var errorDescription: String? {
         switch self {
         case .invalidArguments: "The tool arguments are invalid."
+        case .invalidPDF: "The attachment must be a readable local PDF file."
         case .unavailable: "The note or operation is unavailable."
         case .conflict: "The note changed. Read it again before updating."
         }
@@ -73,14 +90,21 @@ func serialize(_ note: Note) -> [String: Any] {
 
 func call(_ params: [String: Any]) throws -> [String: Any] {
     let args = params["arguments"] as? [String: Any] ?? [:]
+    let allowWrites = allowsWrites()
+    let name = params["name"] as? String
+    if let name, let tripTool = TripTool(rawValue: name) {
+        return try tripTool.call(args, disk: disk, allowWrites: allowWrites)
+    }
     func read() throws -> Note {
         guard let value = args["id"] as? String, let id = UUID(uuidString: value) else { throw ToolFailure.invalidArguments }
-        guard let note = try? disk.note(id), note.isActive, note.sealed == nil, note.board == nil else { throw ToolFailure.unavailable }
+        guard let note = try? disk.note(id), note.isActive, note.sealed == nil, note.board == nil, note.trip == nil else {
+            throw ToolFailure.unavailable
+        }
         return note
     }
-    switch params["name"] as? String {
+    switch name {
     case "list_note_locations":
-        return try result(disk.snapshot().notes.map { ["id": $0.id.uuidString, "revision": $0.revision,
+        return try result(disk.snapshot().notes.filter { $0.sealed == nil && $0.trip == nil }.map { ["id": $0.id.uuidString, "revision": $0.revision,
             "folder_id": $0.folderID?.uuidString as Any? ?? NSNull()] as [String: Any] })
     case "move_note" where allowWrites:
         guard let value = args["id"] as? String, let id = UUID(uuidString: value),
@@ -89,7 +113,7 @@ func call(_ params: [String: Any]) throws -> [String: Any] {
         if rawFolder is NSNull { folderID = nil }
         else if let string = rawFolder as? String, let uuid = UUID(uuidString: string) { folderID = uuid }
         else { throw ToolFailure.invalidArguments }
-        let moved = try disk.moveNote(id, to: folderID, revision: revision)
+        let moved = try disk.moveNote(id, to: folderID, revision: revision, includingProtected: false)
         return try result(["id": moved.id.uuidString, "revision": moved.revision,
             "folder_id": moved.folderID?.uuidString as Any? ?? NSNull()])
     case "delete_empty_folder" where allowWrites:
@@ -145,7 +169,7 @@ func call(_ params: [String: Any]) throws -> [String: Any] {
         return try result(serialize(disk.importNote(note, files: files, replacingRevision: revision)))
     case "search_notes":
         let query = args["query"] as? String ?? ""
-        let matches = try disk.snapshot().notes.filter { $0.board == nil && $0.matches(query) }
+        let matches = try disk.snapshot().notes.filter { $0.board == nil && $0.trip == nil && $0.matches(query) }
         let offset = args["offset"] as? Int ?? 0, limit = args["limit"] as? Int ?? 40
         guard offset >= 0, (1...1000).contains(limit) else { throw ToolFailure.invalidArguments }
         return try result(matches.dropFirst(offset).prefix(limit).map { ["id": $0.id.uuidString, "title": $0.displayTitle, "preview": $0.preview] })
@@ -214,7 +238,9 @@ while let line = readLine() {
     case "ping" where !modern:
         reply["result"] = [:] as [String: Any]
     case "tools/list":
-        reply["result"] = ["tools": tools]
+        let availableReadTools = readTools + TripTool.readTools
+        let availableWriteTools = writeTools + TripTool.writeTools
+        reply["result"] = ["tools": allowsWrites() ? availableReadTools + availableWriteTools : availableReadTools]
     case "tools/call":
         do { reply["result"] = try call(params) }
         catch { reply["result"] = ["isError": true, "content": [["type": "text", "text": error.localizedDescription]]] }

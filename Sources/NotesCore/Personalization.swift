@@ -36,8 +36,22 @@ public struct SpeechHighlightPreference: Codable, Equatable, Sendable {
     }
 }
 
+public struct AppearanceStylePreference: Codable, Equatable, Sendable {
+    public let style: String?
+    public let modified: Date
+
+    public init(style: String?, modified: Date) {
+        self.style = style
+        self.modified = modified
+    }
+}
+
 public struct LibraryAppearance: Codable, Equatable, Sendable {
     public var theme = "system"
+    public var darkAppearance: String?
+    var darkAppearanceModified: Date?
+    public var lightAppearance: String?
+    var lightAppearanceModified: Date?
     public var accent = "system"
     public var speechHighlight: String?
     var speechHighlightModified: Date?
@@ -47,4 +61,17 @@ public struct LibraryAppearance: Codable, Equatable, Sendable {
 
     public init() {}
     public var assets: [Attachment] { (noteBackground?.assets ?? []) + (folderBackground?.assets ?? []) }
+
+    var darkAppearancePreference: AppearanceStylePreference? {
+        appearancePreference(darkAppearance, modified: darkAppearanceModified)
+    }
+
+    var lightAppearancePreference: AppearanceStylePreference? {
+        appearancePreference(lightAppearance, modified: lightAppearanceModified)
+    }
+
+    private func appearancePreference(_ style: String?, modified styleModified: Date?) -> AppearanceStylePreference? {
+        guard let date = styleModified ?? (style == nil ? nil : modified) else { return nil }
+        return AppearanceStylePreference(style: style, modified: date)
+    }
 }

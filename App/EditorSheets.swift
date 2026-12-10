@@ -229,7 +229,7 @@ struct MoveSheet: View {
 
     private var destinations: [Destination] {
         let movingFolder = self.movingFolder
-        let allFolders = library.snapshot.folders
+        let allFolders = library.snapshot.folders.filter { !$0.isTrips }
         let excludedInboxes = movingFolder == nil ? [] : allFolders.filter(\.isInbox)
         let inboxParents = Dictionary(uniqueKeysWithValues: excludedInboxes.map { ($0.id, $0.parentID) })
         let folders = allFolders.filter { inboxParents[$0.id] == nil }

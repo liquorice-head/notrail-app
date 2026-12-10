@@ -72,7 +72,7 @@ public struct VoiceCommand: Codable, Equatable, Sendable {
                 board.cards.append(Board.Card(title: title, details: body, laneID: laneID))
                 note.board = board
             } else {
-                guard note.board == nil, laneID == nil else { throw Failure.invalidTarget }
+                guard note.board == nil, note.trip == nil, laneID == nil else { throw Failure.invalidTarget }
                 guard !body.isEmpty else { throw Failure.missingContent }
                 note.body += (note.body.isEmpty ? "" : "\n\n") + body
             }

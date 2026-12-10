@@ -23,7 +23,7 @@ public enum Vault {
     public static func create(_ note: Note, password: String) throws -> (Envelope, Data) {
         guard password.count >= 8 else { throw Failure.weakPassword }
         guard note.attachments.isEmpty, note.background?.assets.isEmpty != false,
-              note.board == nil, note.voice == nil else { throw Failure.attachmentsUnsupported }
+              note.board == nil, note.trip == nil, note.voice == nil else { throw Failure.attachmentsUnsupported }
         var salt = Data(count: 16)
         let result = salt.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, $0.count, $0.baseAddress!) }
         guard result == errSecSuccess else { throw Failure.randomUnavailable }
@@ -98,6 +98,8 @@ public enum Vault {
         payload.lastOpened = note.lastOpened
         payload.pinned = note.pinned
         payload.folderPinID = note.folderPinID
+        payload.pinnedAt = note.pinnedAt
+        payload.folderPinnedAt = note.folderPinnedAt
         payload.copyLifecycle(from: note)
         return payload
     }
@@ -120,6 +122,7 @@ public enum Vault {
         record.background = nil
         record.drawings = nil
         record.board = nil
+        record.trip = nil
         record.voice = nil
         record.sealed = envelope
         return record

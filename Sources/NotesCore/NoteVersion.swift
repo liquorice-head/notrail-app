@@ -87,7 +87,7 @@ extension Note {
     /// Add one checkpoint per distinct closed editor state.
     @discardableResult
     public mutating func checkpoint(at date: Date = .now) -> Bool {
-        guard sealed == nil, board == nil, voice == nil else { return false }
+        guard sealed == nil, board == nil, trip == nil, voice == nil else { return false }
         if versions?.last?.sameText(as: self) == true { return false }
         versions = (versions ?? []) + [NoteVersion(capturedAt: date, note: self)]
         return true
@@ -96,7 +96,8 @@ extension Note {
     /// Merge history by stable IDs while keeping the current body chosen by the
     /// existing last-writer rule. Both displaced offline bodies stay recoverable.
     public mutating func mergeVersions(from other: Note, includeCurrentBodies: Bool) {
-        guard sealed == nil, other.sealed == nil, board == nil, other.board == nil else { return }
+        guard sealed == nil, other.sealed == nil, board == nil, other.board == nil,
+              trip == nil, other.trip == nil else { return }
         var entries = versions ?? []
         let known = Set(entries.map(\.id))
         entries += (other.versions ?? []).filter { !known.contains($0.id) }

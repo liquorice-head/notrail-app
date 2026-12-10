@@ -6,13 +6,20 @@ public enum CloudLibraryItem: Codable, Sendable {
     case note(Note)
     case deletedNote(id: UUID, modified: Date)
     case appearance(LibraryAppearance)
+    case darkAppearance(AppearanceStylePreference)
+    case lightAppearance(AppearanceStylePreference)
     case speechHighlight(SpeechHighlightPreference)
 
+    public static let darkAppearanceRecordName = "dark-appearance"
+    public static let lightAppearanceRecordName = "light-appearance"
     public static let speechHighlightRecordName = "speech-highlight"
 
     public var usesPresentationZone: Bool {
-        if case .speechHighlight = self { return true }
-        return false
+        Self.isPresentationRecord(named: recordName)
+    }
+
+    public static func isPresentationRecord(named name: String) -> Bool {
+        name == darkAppearanceRecordName || name == lightAppearanceRecordName || name == speechHighlightRecordName
     }
 
     public var recordName: String {
@@ -21,6 +28,8 @@ public enum CloudLibraryItem: Codable, Sendable {
         case .note(let note): "note-\(note.id.uuidString)"
         case .deletedNote(let id, _): "note-\(id.uuidString)"
         case .appearance: "appearance"
+        case .darkAppearance: Self.darkAppearanceRecordName
+        case .lightAppearance: Self.lightAppearanceRecordName
         case .speechHighlight: Self.speechHighlightRecordName
         }
     }
@@ -31,6 +40,7 @@ public enum CloudLibraryItem: Codable, Sendable {
         case .note(let note): note.modified
         case .deletedNote(_, let modified): modified
         case .appearance(let appearance): appearance.modified
+        case .darkAppearance(let preference), .lightAppearance(let preference): preference.modified
         case .speechHighlight(let preference): preference.modified
         }
     }
@@ -40,7 +50,7 @@ public enum CloudLibraryItem: Codable, Sendable {
         case .note(let note): note.attachments + (note.background?.assets ?? [])
         case .folder(let folder): folder.background?.assets ?? []
         case .appearance(let appearance): appearance.assets
-        case .deletedNote, .speechHighlight: []
+        case .deletedNote, .darkAppearance, .lightAppearance, .speechHighlight: []
         }
     }
 
@@ -59,10 +69,14 @@ public enum CloudLibraryItem: Codable, Sendable {
             folder.systemInbox = nil
             return try encoder.encode(Self.folder(folder))
         case .appearance(var appearance):
+            appearance.darkAppearance = nil
+            appearance.darkAppearanceModified = nil
+            appearance.lightAppearance = nil
+            appearance.lightAppearanceModified = nil
             appearance.speechHighlight = nil
             appearance.speechHighlightModified = nil
             return try encoder.encode(Self.appearance(appearance))
-        case .deletedNote, .speechHighlight:
+        case .deletedNote, .darkAppearance, .lightAppearance, .speechHighlight:
             return try encoder.encode(self)
         }
     }

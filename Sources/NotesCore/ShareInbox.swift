@@ -14,7 +14,7 @@ public struct ShareInbox: Sendable {
         public let defaultFolderID: UUID?
 
         public init(folders: [Folder] = [], defaultFolderID: UUID? = nil) {
-            self.folders = folders.filter { !$0.isDeleted }.sorted(by: Folder.orderedBefore).map {
+            self.folders = folders.filter { !$0.isDeleted && !$0.isTrips }.sorted(by: Folder.orderedBefore).map {
                 FolderOption(id: $0.id, name: $0.name, parentID: $0.parentID, isInbox: $0.isInbox ? true : nil)
             }
             self.defaultFolderID = defaultFolderID

@@ -49,11 +49,20 @@ enum Palette {
 }
 
 struct AppearanceSettings: View {
+    @Environment(\.appSurfacePalette) private var surfaces
     @Environment(LibraryModel.self) private var library
     @Environment(\.locale) private var locale
     private var theme: Binding<AppTheme> { Binding(
         get: { AppTheme(rawValue: library.appearance.theme) ?? .system },
         set: { value in library.updateAppearance { $0.theme = value.rawValue } }
+    ) }
+    private var darkAppearance: Binding<DarkAppearance> { Binding(
+        get: { DarkAppearance(storedValue: library.appearance.darkAppearance) },
+        set: { value in library.updateAppearance { $0.darkAppearance = value.rawValue } }
+    ) }
+    private var lightAppearance: Binding<LightAppearance> { Binding(
+        get: { LightAppearance(storedValue: library.appearance.lightAppearance) },
+        set: { value in library.updateAppearance { $0.lightAppearance = value.rawValue } }
     ) }
     private var accent: Binding<String> { Binding(
         get: { library.appearance.accent },
@@ -107,17 +116,36 @@ struct AppearanceSettings: View {
                     ForEach(AppTheme.allCases) { Text($0.title).tag($0) }
                 }
                 .pickerStyle(.menu)
+                .accessibilityValue(Text(theme.wrappedValue.title))
                 .accessibilityIdentifier("app-theme")
+                if theme.wrappedValue != .dark {
+                    Picker("Light Appearance", selection: lightAppearance) {
+                        ForEach(LightAppearance.allCases) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.menu)
+                    .accessibilityValue(Text(lightAppearance.wrappedValue.title))
+                    .accessibilityIdentifier("light-appearance")
+                }
+                if theme.wrappedValue != .light {
+                    Picker("Dark Appearance", selection: darkAppearance) {
+                        ForEach(DarkAppearance.allCases) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.menu)
+                    .accessibilityValue(Text(darkAppearance.wrappedValue.title))
+                    .accessibilityIdentifier("dark-appearance")
+                }
                 Picker("Accent Color", selection: accent) {
                     ForEach(Palette.presets, id: \.0) { key, name in
-                        accentOption(name, value: key).tag(key)
+                        accentOption(key == "system" && surfaces.tint != nil ? "Theme Default" : name, value: key)
+                            .tag(key)
                     }
                     if accent.wrappedValue.hasPrefix("#") {
                         accentOption("Custom Color", value: accent.wrappedValue).tag(accent.wrappedValue)
                     }
                 }
+                .accessibilityIdentifier("app-accent")
                 ColorPicker("Custom Tint", selection: Binding(
-                    get: { Palette.color(accent.wrappedValue) ?? .accentColor },
+                    get: { Palette.color(accent.wrappedValue) ?? surfaces.tint ?? .accentColor },
                     set: { accent.wrappedValue = Palette.hex($0) }
                 ), supportsOpacity: false)
                 BackgroundSettingsLink(title: "Note Backgrounds", background: Binding(
@@ -149,6 +177,10 @@ struct AppearanceSettings: View {
             }
         }
         .formStyle(.grouped)
+        .scrollContentBackground(surfaces.isCustom ? .hidden : .automatic)
+        .background {
+            if surfaces.isCustom { surfaces.workspace.ignoresSafeArea() }
+        }
         .navigationTitle("Settings")
         .sheet(isPresented: $saveFolderPickerShown) {
             MoveSheet(defaultSaveFolderID: library.defaultSaveFolderID) { id in
@@ -161,7 +193,7 @@ struct AppearanceSettings: View {
         Label {
             Text(name)
         } icon: {
-            if let color = Palette.color(value) {
+            if let color = Palette.color(value) ?? (value == "system" ? surfaces.tint : nil) {
                 Image(size: CGSize(width: 16, height: 16)) { context in
                     context.fill(Path(ellipseIn: CGRect(x: 1, y: 1, width: 14, height: 14)), with: .color(color))
                 }
@@ -211,7 +243,9 @@ struct SettingsActionRow: View {
 
 extension Folder {
     func displayName(in locale: Locale) -> String {
-        isInbox ? locale.localized("Inbox") : name
+        if isInbox { return locale.localized("Inbox") }
+        if isTrips { return locale.localized("Trips") }
+        return name
     }
 }
 

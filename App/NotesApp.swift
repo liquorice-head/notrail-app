@@ -14,6 +14,14 @@ struct NotesPrototypeApp: App {
     private var accent: String { library.appearance.accent }
     private var theme: AppTheme { AppTheme(rawValue: library.appearance.theme) ?? .system }
 
+    private var darkAppearance: DarkAppearance {
+        DarkAppearance(storedValue: library.appearance.darkAppearance)
+    }
+
+    private var lightAppearance: LightAppearance {
+        LightAppearance(storedValue: library.appearance.lightAppearance)
+    }
+
     init() {
         #if os(macOS)
         appDelegate.library = Self.sharedLibrary
@@ -31,10 +39,13 @@ struct NotesPrototypeApp: App {
             Group {
                 LibraryView()
             }
+                #if os(macOS)
+                .background { MacWindowTitleBar() }
+                #endif
                 .environment(library)
                 .environment(\.locale, AppLocalization.locale)
-                .appTheme(theme)
-                .tint(Palette.color(accent))
+                .appTheme(theme, darkAppearance: darkAppearance, lightAppearance: lightAppearance,
+                          accent: Palette.color(accent))
                 .onContinueUserActivity(CSSearchableItemActionType) { activity in
                     if let id = activity.userInfo?[CSSearchableItemActivityIdentifier] as? String {
                         library.spotlightNote = UUID(uuidString: id)
@@ -56,8 +67,8 @@ struct NotesPrototypeApp: App {
             AppearanceSettings()
                 .environment(library)
                 .environment(\.locale, AppLocalization.locale)
-                .appTheme(theme)
-                .tint(Palette.color(accent))
+                .appTheme(theme, darkAppearance: darkAppearance, lightAppearance: lightAppearance,
+                          accent: Palette.color(accent))
                 .frame(width: 470)
         }
         #else

@@ -567,6 +567,7 @@ struct IOSNoteTextEditor: UIViewRepresentable {
                     display.addAttribute(.foregroundColor, value: UIColor.clear, range: presentation?.displayRange(range) ?? range)
                 }
             }
+            updateCapitalization(in: view, at: selected.location)
             view.attributedText = display
             let displayed = presentation?.displayRange(selected) ?? selected
             let start = min(max(0, displayed.location), view.text.utf16.count)
@@ -694,11 +695,37 @@ struct IOSNoteTextEditor: UIViewRepresentable {
         }
         func reportSelection(_ view: TextView, userInitiated: Bool = false) {
             let range = sourceSelection(view)
+            updateCapitalization(in: view, at: range.location)
             if userInitiated, lastSelection != range { owner.onBoundary() }
             lastSelection = range
             owner.onDocumentSelection(range)
             if let selected = document.selection(range) { owner.onSelection(selected.block, selected.text, selected.range) }
             else { owner.onSelection(nil, nil, range) }
+        }
+        func updateCapitalization(in view: TextView, at location: Int? = nil) {
+            guard view.markedTextRange == nil, compositionSelection == nil else { return }
+            let part = document.part(at: location ?? sourceSelection(view).location)
+            let kind = if part == nil || part?.placeholder == true,
+                          let intent = owner.typingEdit, intent.savedBody.utf8.elementsEqual(document.source.utf8) {
+                intent.kind
+            } else {
+                part?.block.kind ?? .paragraph
+            }
+            let capitalization: UITextAutocapitalizationType = if case .checklist = kind { .none } else { .sentences }
+            guard view.autocapitalizationType != capitalization else { return }
+            view.autocapitalizationType = capitalization
+            guard view.isFirstResponder else { return }
+            // Reloading input views can lay out SwiftUI again while it is
+            // updating this text view, for example after a hardware Undo.
+            DispatchQueue.main.async { [weak view] in
+                guard let view, view.isFirstResponder, view.autocapitalizationType == capitalization,
+                      view.markedTextRange == nil else { return }
+                view.reloadInputViews()
+                // The caret can stay put when formatting an empty paragraph.
+                // Refresh the keyboard's context even in that case.
+                view.inputDelegate?.selectionWillChange(view)
+                view.inputDelegate?.selectionDidChange(view)
+            }
         }
         func paste(_ fragment: String, in view: TextView) -> Bool {
             let selected = sourceSelection(view)
@@ -930,6 +957,7 @@ struct IOSNoteTextEditor: UIViewRepresentable {
             coordinator.updating = true
             view.selectedRange = displayedRange
             coordinator.updating = false
+            coordinator.updateCapitalization(in: view)
             view.requestFocus(request.focus, id: request.id)
             if request.focus {
                 // Restoring a caret after Undo/Redo suppresses native selection
@@ -941,6 +969,7 @@ struct IOSNoteTextEditor: UIViewRepresentable {
                 }
             }
         }
+        coordinator.updateCapitalization(in: view)
     }
     static func dismantleUIView(_ editor: EditorView, coordinator: Coordinator) {
         let view = editor.textView

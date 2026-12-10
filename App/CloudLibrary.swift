@@ -15,6 +15,7 @@ actor CloudLibrary: CKSyncEngineDelegate {
         var account: String?
         var engine: CKSyncEngine.State.Serialization?
         var tracksPresentationZone: Bool?
+        var tracksAppearanceStyles: Bool?
         var receipts: [String: Receipt] = [:]
         var failedDownloads: Set<String> = []
     }
@@ -34,6 +35,7 @@ actor CloudLibrary: CKSyncEngineDelegate {
     private var state = State()
     private var engine: CKSyncEngine?
     private var starting = false
+    private var fetchAfterStart = false
     private var retryingDownloads = false
     private var localItems: [String: CloudLibraryItem] = [:]
     private var sendTask: Task<Void, Never>?
@@ -73,10 +75,14 @@ actor CloudLibrary: CKSyncEngineDelegate {
             sendTask?.cancel()
             sendTask = nil
             fetching = false
+            fetchAfterStart = false
             await previous?.cancelOperations()
             return
         }
-        guard !starting else { return }
+        if starting {
+            if fetch { fetchAfterStart = true }
+            return
+        }
         if engine == nil {
             starting = true
             defer { starting = false }
@@ -92,12 +98,13 @@ actor CloudLibrary: CKSyncEngineDelegate {
                 // Keep the offline library tied to its first iCloud account.
                 guard state.account == nil || state.account == account else { return }
                 state.account = account
-                if state.tracksPresentationZone != true {
-                    // Earlier clients can advance past records in zones they ignore.
+                if state.tracksPresentationZone != true || state.tracksAppearanceStyles != true {
+                    // Earlier clients can advance past records they ignore.
                     // Replay the database once. Local records and receipts survive,
                     // so pending saves are rebuilt without rewriting unchanged items.
                     state.engine = nil
                     state.tracksPresentationZone = true
+                    state.tracksAppearanceStyles = true
                 }
                 // A newly enabled client must fetch the real library, not create
                 // random demo records and upload them before its first fetch.
@@ -120,8 +127,10 @@ actor CloudLibrary: CKSyncEngineDelegate {
             }
         }
         guard let engine else { return }
+        let shouldFetch = fetch || fetchAfterStart
+        fetchAfterStart = false
         await retryDownloads(using: engine)
-        if fetch, self.engine === engine, defaults.bool(forKey: Self.preference) {
+        if shouldFetch, self.engine === engine, defaults.bool(forKey: Self.preference) {
             guard !fetching else { return }
             fetching = true
             defer { if self.engine === engine { fetching = false } }
@@ -429,7 +438,7 @@ actor CloudLibrary: CKSyncEngineDelegate {
     }
 
     private func recordID(_ name: String) -> CKRecord.ID {
-        CKRecord.ID(recordName: name, zoneID: name == CloudLibraryItem.speechHighlightRecordName ? presentationZone.zoneID : zone.zoneID)
+        CKRecord.ID(recordName: name, zoneID: CloudLibraryItem.isPresentationRecord(named: name) ? presentationZone.zoneID : zone.zoneID)
     }
 
     private func persist() throws {
