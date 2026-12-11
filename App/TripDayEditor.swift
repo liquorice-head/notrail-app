@@ -36,7 +36,27 @@ final class TripDayDraft {
         return day
     }
 
-    var isEdited: Bool { !source.utf8.elementsEqual(base.markdownSource.utf8) }
+    var isEdited: Bool { !source.utf8.elementsEqual(base.markdownSource.utf8) || day != base }
+
+    @discardableResult
+    func apply(_ change: TripItemEditor.Change, to item: UUID? = nil, adding kind: TripItemEditor.NewItem = .checklist) throws -> Trip.Day {
+        var updated = day
+        let success = item.map { change.apply(to: &updated, item: $0) } ?? change.append(to: &updated, as: kind)
+        guard success else { throw TripItemEditError.itemUnavailable }
+        files.append(contentsOf: change.files)
+        return updated
+    }
+
+    func install(_ updated: Trip.Day) {
+        structuredDay = updated
+        source = updated.markdownSource
+    }
+}
+
+enum TripItemEditError: LocalizedError {
+    case itemUnavailable
+
+    var errorDescription: String? { AppLocalization.text("This item changed while you were editing.") }
 }
 
 struct TripDayEditor: View {
@@ -89,12 +109,14 @@ private struct TripDayWorkspace: View {
     private enum EditorSheet: Identifiable {
         case checklist
         case place
+        case item(UUID)
         case link(UUID?)
 
         var id: String {
             switch self {
             case .checklist: "checklist"
             case .place: "place"
+            case .item(let id): id.uuidString
             case .link: "link"
             }
         }
@@ -102,7 +124,14 @@ private struct TripDayWorkspace: View {
 
     private var busy: Bool { draft.isSaving || draft.isImporting }
 
+    private var bookingDocuments: [Trip.BookingDocumentItem] {
+        guard case .day(let date) = draft.id.location else { return [] }
+        return library.record(note.id)?.trip?.bookingDocuments(on: date, authoredDay: draft.day) ?? []
+    }
+
     var body: some View {
+        let documents = bookingDocuments
+        let attachments = library.record(note.id)?.attachments ?? note.attachments
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 title
@@ -110,13 +139,13 @@ private struct TripDayWorkspace: View {
                     .accessibilityAddTraits(.isHeader)
                 if markdown {
                     sourceEditor
-                } else if draft.source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                } else if draft.source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && documents.isEmpty {
                     Text("No plans yet").foregroundStyle(.secondary)
                 } else {
-                    TripTimeline(source: draft.source, attachments: note.attachments + draft.files.map(\.attachment),
+                    TripTimeline(source: draft.source, attachments: attachments + draft.files.map(\.attachment),
                                  accent: accent, toggle: toggle, openAttachment: openAttachment,
-                                 editTask: editTask, addLink: { sheet = .link(taskID(for: $0)) },
-                                 addFile: { chooseFile(for: taskID(for: $0)) }, showsConnector: false)
+                                 editTask: editTask, showsConnector: false, bookingDocuments: documents,
+                                 toggleBookingDocument: { library.toggleTripBookingDocument($0, tripID: note.id) })
                 }
             }
             .padding(20)
@@ -145,11 +174,15 @@ private struct TripDayWorkspace: View {
         .sheet(item: $sheet) { sheet in
             switch sheet {
             case .checklist:
-                TripChecklistItemEditor { title in
-                    changeDay { $0.appendChecklistItem(Trip.ChecklistItem(title: title)) }
-                }
+                TripItemEditor(adding: .checklist) { try applyItemEdit($0, adding: .checklist) }
             case .place:
-                TripPlaceEditor { place in changeDay { $0.appendPlace(place) } }
+                TripItemEditor(adding: .place) { try applyItemEdit($0, adding: .place) }
+            case .item(let id):
+                if let item = draft.day.markdownChecklistItems.first(where: { $0.id == id }) {
+                    TripItemEditor(item: item, day: draft.day, attachments: note.attachments + draft.files.map(\.attachment)) {
+                        try applyItemEdit($0, to: id)
+                    }
+                }
             case .link(let task):
                 TripLinkEditor { title, url in
                     insert(Trip.markdownLink(title, url: url), at: task)
@@ -208,8 +241,10 @@ private struct TripDayWorkspace: View {
                 Button("Add Link", systemImage: "link") { sheet = .link(selectedTask) }
                 Button("Attach File", systemImage: "paperclip") { chooseFile(for: selectedTask) }
             } label: {
-                Label("Insert", systemImage: "plus")
-                    .frame(width: 44, height: 44)
+                Label(markdown ? "Insert" : "Add Item", systemImage: "plus")
+                    .labelStyle(.titleAndIcon)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 44)
                     .contentShape(.rect)
             }
             .menuIndicator(.hidden)
@@ -244,15 +279,19 @@ private struct TripDayWorkspace: View {
 
     private func endTyping() { history.endTyping() }
 
-    private func snapshot(_ source: String, selection: NSRange) -> NoteEditHistory.State {
-        NoteEditHistory.State(text: .init(Note(title: "", body: source)), canvas: nil, markdownSelection: selection)
+    private func snapshot(_ source: String, structuredDay: Trip.Day, selection: NSRange) -> NoteEditHistory.State {
+        NoteEditHistory.State(text: .init(Note(title: "", body: source)), canvas: nil,
+                              markdownSelection: selection, tripDay: structuredDay)
     }
 
-    private func record(_ updated: String, before: NSRange, after: NSRange, field: NoteEditorFocus? = nil) {
-        guard !draft.source.utf8.elementsEqual(updated.utf8) else { return }
-        let initial = snapshot(draft.source, selection: before)
-        let final = snapshot(updated, selection: after)
+    private func record(_ updated: String, before: NSRange, after: NSRange,
+                        field: NoteEditorFocus? = nil, structuredDay: Trip.Day? = nil) {
+        let nextDay = structuredDay ?? draft.structuredDay
+        guard !draft.source.utf8.elementsEqual(updated.utf8) || nextDay != draft.structuredDay else { return }
+        let initial = snapshot(draft.source, structuredDay: draft.structuredDay, selection: before)
+        let final = snapshot(updated, structuredDay: nextDay, selection: after)
         history.record(.init(before: initial, after: final), field: field)
+        draft.structuredDay = nextDay
         draft.source = updated
     }
 
@@ -265,8 +304,10 @@ private struct TripDayWorkspace: View {
     }
 
     private func step(_ direction: NoteEditHistory.Direction) {
-        let initial = snapshot(draft.source, selection: selection)
-        guard let change = history.step(direction, from: initial.text) else { return }
+        let initial = snapshot(draft.source, structuredDay: draft.structuredDay, selection: selection)
+        guard let change = history.step(direction, from: initial.text, tripDay: initial.tripDay),
+              let structuredDay = change.target.tripDay else { return }
+        draft.structuredDay = structuredDay
         draft.source = change.target.text.body
         if let range = change.target.markdownSelection {
             selection = range
@@ -277,8 +318,12 @@ private struct TripDayWorkspace: View {
     private func changeDay(_ edit: (inout Trip.Day) -> Void) {
         var day = draft.day
         edit(&day)
-        draft.structuredDay = day
-        record(day.markdownSource, before: selection, after: selection)
+        record(day)
+    }
+
+    private func record(_ day: Trip.Day) {
+        guard day != draft.day || !day.markdownSource.utf8.elementsEqual(draft.source.utf8) else { return }
+        record(day.markdownSource, before: selection, after: selection, structuredDay: day)
     }
 
     private func toggle(_ task: MarkdownBlock) {
@@ -287,9 +332,14 @@ private struct TripDayWorkspace: View {
     }
 
     private func editTask(_ task: MarkdownBlock) {
-        let location = sourceOffset(at: task.id) + task.raw.utf16.count
-        editorRequest = MacNoteEditorRequest(row: nil, range: NSRange(location: location, length: 0), focus: true)
-        markdown = true
+        guard let id = taskID(for: task) else { return }
+        sheet = .item(id)
+    }
+
+    private func applyItemEdit(_ edit: TripItemEditor.Change, to item: UUID? = nil,
+                               adding kind: TripItemEditor.NewItem = .checklist) throws {
+        let updated = try draft.apply(edit, to: item, adding: kind)
+        record(updated)
     }
 
     private func sourceOffset(at line: Int) -> Int {
@@ -302,7 +352,7 @@ private struct TripDayWorkspace: View {
 
     private var selectedTask: UUID? {
         let items = draft.day.markdownChecklistItems
-        if !markdown { return items.last?.id }
+        guard markdown else { return nil }
         return items.last { sourceOffset(at: $0.line) <= selection.location }?.id
     }
 

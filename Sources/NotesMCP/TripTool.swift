@@ -495,7 +495,9 @@ enum TripTool: String, CaseIterable {
             flightNumber: value("flight_number", preserving: existing?.flightNumber), attachmentID: attachmentID ?? existing?.attachmentID,
             categoryAssignment: existing?.categoryAssignment, serviceNumber: value("service_number", preserving: existing?.serviceNumber),
             startTimeZoneIdentifier: value("start_time_zone", preserving: existing?.startTimeZoneIdentifier),
-            endTimeZoneIdentifier: value("end_time_zone", preserving: existing?.endTimeZoneIdentifier)
+            endTimeZoneIdentifier: value("end_time_zone", preserving: existing?.endTimeZoneIdentifier),
+            seat: existing?.seat,
+            completedDocumentAttachmentID: existing?.completedDocumentAttachmentID
         )
         guard revised.isValid else { throw ToolFailure.invalidArguments }
         return revised

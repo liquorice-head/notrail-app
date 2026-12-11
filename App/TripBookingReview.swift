@@ -63,6 +63,7 @@ struct TripBookingReview: View {
                                 TripBookingCategoryOptions(categories: categories)
                             }
                             .accessibilityIdentifier("trip-review-booking-category")
+                            field("Seat", value: $draft.seat, identifier: "trip-booking-seat")
                         }
                         switch draft.kind {
                         case .flight: transportFields($draft, isTrain: false)
@@ -285,12 +286,14 @@ struct TripBookingReview: View {
     }
 
     private func field(_ title: LocalizedStringKey, value: Binding<String>,
-                       placeholder: LocalizedStringKey = "Enter value") -> some View {
+                       placeholder: LocalizedStringKey = "Enter value", identifier: String? = nil) -> some View {
         LabeledContent {
-            TextField("", text: value, prompt: Text(placeholder))
+            let input = TextField("", text: value, prompt: Text(placeholder))
                 .textFieldStyle(.plain)
                 .multilineTextAlignment(.trailing)
                 .accessibilityLabel(Text(title))
+            if let identifier { input.accessibilityIdentifier(identifier) }
+            else { input }
         } label: {
             Text(title).accessibilityHidden(true)
         }
@@ -343,8 +346,10 @@ extension TripBookingDraft {
             serviceNumber: booking.serviceNumber ?? "",
             address: booking.address ?? "",
             reference: booking.reference ?? "",
+            seat: booking.seat ?? "",
             categoryAssignment: booking.categoryAssignment,
-            originalTimeZones: .init(booking: booking)
+            originalTimeZones: .init(booking: booking),
+            completedDocumentAttachmentID: booking.completedDocumentAttachmentID
         )
     }
 }

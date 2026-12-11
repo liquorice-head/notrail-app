@@ -134,11 +134,19 @@ public struct Trip: Codable, Equatable, Sendable {
         public var address: String?
         public var reference: String?
         public var flightNumber: String?
-        public var attachmentID: UUID?
+        public var attachmentID: UUID? {
+            didSet {
+                if attachmentID != completedDocumentAttachmentID { completedDocumentAttachmentID = nil }
+            }
+        }
+        public internal(set) var completedDocumentAttachmentID: UUID?
         public var categoryAssignment: CategoryAssignment?
         public var serviceNumber: String?
         public var startTimeZoneIdentifier: String?
         public var endTimeZoneIdentifier: String?
+        public var seat: String? {
+            didSet { seat = Self.normalizedSeat(seat) }
+        }
 
         public init(id: UUID = UUID(), kind: Kind, title: String,
                     startDate: String? = nil, endDate: String? = nil,
@@ -146,7 +154,8 @@ public struct Trip: Codable, Equatable, Sendable {
                     origin: String? = nil, destination: String? = nil, address: String? = nil,
                     reference: String? = nil, flightNumber: String? = nil, attachmentID: UUID? = nil,
                     categoryAssignment: CategoryAssignment? = nil, serviceNumber: String? = nil,
-                    startTimeZoneIdentifier: String? = nil, endTimeZoneIdentifier: String? = nil) {
+                    startTimeZoneIdentifier: String? = nil, endTimeZoneIdentifier: String? = nil,
+                    seat: String? = nil, completedDocumentAttachmentID: UUID? = nil) {
             self.id = id
             self.kind = kind
             self.title = title
@@ -160,10 +169,17 @@ public struct Trip: Codable, Equatable, Sendable {
             self.reference = reference
             self.flightNumber = flightNumber
             self.attachmentID = attachmentID
+            self.completedDocumentAttachmentID = completedDocumentAttachmentID == attachmentID ? completedDocumentAttachmentID : nil
             self.categoryAssignment = categoryAssignment
             self.serviceNumber = serviceNumber
             self.startTimeZoneIdentifier = startTimeZoneIdentifier
             self.endTimeZoneIdentifier = endTimeZoneIdentifier
+            self.seat = Self.normalizedSeat(seat)
+        }
+
+        private static func normalizedSeat(_ seat: String?) -> String? {
+            guard let seat = seat?.trimmingCharacters(in: .whitespacesAndNewlines), !seat.isEmpty else { return nil }
+            return seat
         }
 
         public var isValid: Bool {
@@ -177,6 +193,16 @@ public struct Trip: Codable, Equatable, Sendable {
             if (kind == .hotel || kind == .carRental), let startDate, let endDate { return startDate <= endDate }
             return true
         }
+    }
+
+    public struct BookingDocumentItem: Identifiable, Equatable, Sendable {
+        public let bookingID: UUID
+        public let attachmentID: UUID
+        public let title: String
+        public let time: String?
+        public let isCompleted: Bool
+
+        public var id: UUID { bookingID }
     }
 
     public struct Cover: Codable, Equatable, Sendable {
@@ -310,6 +336,34 @@ public struct Trip: Codable, Equatable, Sendable {
         return (startDate...endDate).contains(today) ? today : startDate
     }
 
+    public func bookingDocuments(on date: String, authoredDay: Day? = nil) -> [BookingDocumentItem] {
+        let documents = bookings.compactMap { booking -> BookingDocumentItem? in
+            guard let attachmentID = booking.attachmentID, (booking.startDate ?? booking.endDate) == date else { return nil }
+            return BookingDocumentItem(bookingID: booking.id, attachmentID: attachmentID, title: booking.title,
+                                       time: booking.startDate == nil ? booking.endTime : booking.startTime,
+                                       isCompleted: booking.completedDocumentAttachmentID == attachmentID)
+        }
+        guard !documents.isEmpty else { return [] }
+        let authoredAttachments = (authoredDay ?? days[date])?.markdownChecklistItems.reduce(into: Set<UUID>()) {
+            $0.formUnion($1.attachmentIDs)
+        } ?? []
+        let counts = Dictionary(grouping: documents, by: \.attachmentID)
+        return documents.filter { item in
+            !authoredAttachments.contains(item.attachmentID) || counts[item.attachmentID]?.count != 1
+        }
+        .sorted { ($0.time ?? "24:00") < ($1.time ?? "24:00") }
+    }
+
+    /// A stale row cannot complete a different document attached to the same booking.
+    @discardableResult
+    public mutating func setBookingDocumentCompleted(_ id: UUID, attachmentID expectedAttachmentID: UUID? = nil,
+                                                     isCompleted: Bool) -> Bool {
+        guard let index = bookings.firstIndex(where: { $0.id == id }), let attachmentID = bookings[index].attachmentID,
+              expectedAttachmentID == nil || expectedAttachmentID == attachmentID else { return false }
+        bookings[index].completedDocumentAttachmentID = isCompleted ? attachmentID : nil
+        return true
+    }
+
     /// Convert using Gregorian date components while respecting the caller's time zone.
     public static func dateKey(for date: Date, calendar: Calendar = .current) -> String {
         var gregorian = utcCalendar
@@ -362,7 +416,7 @@ public struct Trip: Codable, Equatable, Sendable {
         }
         let reservations = bookings.flatMap { booking in
             [booking.title, booking.origin, booking.destination, booking.address,
-             booking.reference, booking.flightNumber, booking.serviceNumber]
+             booking.reference, booking.flightNumber, booking.serviceNumber, booking.seat]
                 .compactMap { $0 }
         }
         return [destination] + plan + reservations

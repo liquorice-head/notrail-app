@@ -275,6 +275,20 @@ final class LibraryModel {
         }
     }
 
+    func toggleTripBookingDocument(_ item: Trip.BookingDocumentItem, tripID: UUID) {
+        guard let note = record(tripID), note.isActive else { return }
+        do {
+            try updateTrip(tripID, revision: note.revision) { trip in
+                guard trip.setBookingDocumentCompleted(item.id, attachmentID: item.attachmentID,
+                                                       isCompleted: !item.isCompleted) else {
+                    throw TripItemEditError.itemUnavailable
+                }
+            }
+        } catch {
+            self.error = AppLocalization.message(for: error)
+        }
+    }
+
     func saveTripDay(_ draft: TripDayDraft) async throws {
         let id = draft.id
         let day = draft.day

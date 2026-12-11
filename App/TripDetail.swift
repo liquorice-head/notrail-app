@@ -45,6 +45,8 @@ struct TripDetail: View {
     @State private var addingBookmark = false
     @State private var reorderingDay = false
     @State private var dayPickerPosition = ScrollPosition(idType: String.self)
+    @State private var didRevealInitialDay = false
+    @State private var visibleDays: [String] = []
     @State private var dayAttachmentPreview: URL?
     @State private var selectedDay: String?
     @State private var dateScrollEdges = DateScrollEdges()
@@ -92,6 +94,10 @@ struct TripDetail: View {
         return trip.preferredDay(on: Date(), calendar: calendar)
     }
 
+    private var sectionAnimation: Animation? {
+        reduceMotion ? nil : .easeInOut(duration: 0.22)
+    }
+
     var body: some View {
         Group {
             if let editingLocation, note.isActive {
@@ -122,17 +128,12 @@ struct TripDetail: View {
                     }
                     tripHeading
                     tabBar
-                    switch tab {
-                    case .itinerary:
-                        dayPicker { selectedDay = $0; reorderingDay = false }
-                        if let day = activeDay { dayCard(day) }
-                    case .bookings:
-                        bookings
-                    case .bookmarks:
-                        bookmarkedPlaces
-                    case .preparation:
-                        preparation
+                    ZStack(alignment: .topLeading) {
+                        tabContent
+                            .id(tab)
+                            .transition(.opacity)
                     }
+                    .animation(sectionAnimation, value: tab)
                 }
                 .padding(.horizontal, compact ? 17 : 31)
                 .padding(.top, compact ? 10 : 24)
@@ -163,9 +164,13 @@ struct TripDetail: View {
         }
         .quickLookPreview($dayAttachmentPreview)
         .sheet(isPresented: $addingBookmark) {
-            TripPlaceEditor { place in
-                mutateTrip { trip in _ = trip.bookmarks.appendPlace(place) }
+            TripItemEditor(adding: .place) { change in
+                let draft = TripDayDraft(id: .init(trip: note.id, location: .bookmarks), day: trip.bookmarks)
+                let updated = try draft.apply(change, adding: .place)
+                draft.install(updated)
+                try await library.saveTripDay(draft)
             }
+            .tint(accent)
         }
         .sheet(item: $itemToMove) { request in
             TripMovePicker(request: request, dates: trip.dateKeys) { destination in
@@ -362,18 +367,17 @@ struct TripDetail: View {
                     showingAddBookingActions = false
                     showingTripActions = false
                     reorderingDay = false
-                    withAnimation(reduceMotion ? nil : .smooth(duration: 0.20)) { tab = option }
+                    tab = option
                 } label: {
                     tabLabel(option)
                         .font((compact ? Font.caption : .subheadline).weight(.semibold))
                         .foregroundStyle(tab == option ? accent : Color.secondary)
                         .frame(maxWidth: .infinity, minHeight: compact ? 48 : 42)
                         .background {
-                            if tab == option {
-                                RoundedRectangle(cornerRadius: AppLayout.cornerRadius)
-                                    .fill(Color.primary.opacity(0.085))
-                            }
+                            RoundedRectangle(cornerRadius: AppLayout.cornerRadius)
+                                .fill(Color.primary.opacity(tab == option ? 0.085 : 0))
                         }
+                        .animation(sectionAnimation, value: tab)
                         .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
@@ -404,15 +408,38 @@ struct TripDetail: View {
         }
     }
 
-    private func dayPicker(onSelect: @escaping (String) -> Void) -> some View {
-        let activeDay = activeDay
-        return ScrollView(.horizontal, showsIndicators: false) {
+    @ViewBuilder private var tabContent: some View {
+        switch tab {
+        case .itinerary:
+            VStack(alignment: .leading, spacing: 20) {
+                dayPicker
+                ZStack(alignment: .topLeading) {
+                    if let day = activeDay {
+                        dayCard(day)
+                            .id(day)
+                            .transition(.opacity)
+                    }
+                }
+                .animation(sectionAnimation, value: activeDay)
+            }
+        case .bookings:
+            bookings
+        case .bookmarks:
+            bookmarkedPlaces
+        case .preparation:
+            preparation
+        }
+    }
+
+    private var dayPicker: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
             LazyHStack(spacing: 8) {
                 ForEach(trip.dateKeys, id: \.self) { key in
                     if let date = Trip.calendarDate(key) {
                         let isSelected = activeDay == key
                         Button {
-                            onSelect(key)
+                            selectedDay = key
+                            reorderingDay = false
                         } label: {
                             VStack(spacing: 2) {
                                 Text(date, format: .dateTime.weekday(.abbreviated))
@@ -424,6 +451,7 @@ struct TripDetail: View {
                             .frame(minWidth: compact ? 58 : 66, minHeight: 53)
                             .background(isSelected ? accent : cardSurface,
                                         in: RoundedRectangle(cornerRadius: AppLayout.cornerRadius))
+                            .animation(sectionAnimation, value: isSelected)
                         }
                         .buttonStyle(.plain)
                         .accessibilityAddTraits(isSelected ? .isSelected : [])
@@ -435,9 +463,12 @@ struct TripDetail: View {
             .scrollTargetLayout()
         }
         .scrollPosition($dayPickerPosition, anchor: .center)
-        .onChange(of: activeDay, initial: true) { _, day in
-            if let day { dayPickerPosition.scrollTo(id: day, anchor: .center) }
+        .onAppear {
+            guard !didRevealInitialDay, let activeDay else { return }
+            didRevealInitialDay = true
+            dayPickerPosition.scrollTo(id: activeDay, anchor: .center)
         }
+        .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.8) { visibleDays = $0 }
         .scrollIndicators(.never, axes: .horizontal)
         .onScrollGeometryChange(for: DateScrollEdges.self) { geometry in
             DateScrollEdges(leading: geometry.visibleRect.minX > 1,
@@ -453,6 +484,7 @@ struct TripDetail: View {
             }
         }
         .accessibilityLabel("Trip Days")
+        .accessibilityIdentifier("trip-day-picker")
     }
 
     private struct DateScrollEdges: Equatable {
@@ -464,6 +496,7 @@ struct TripDetail: View {
         let location = Trip.ItemLocation.day(key)
         let day = trip.day(at: location) ?? Trip.Day()
         let source = day.markdownSource
+        let bookingDocuments = trip.bookingDocuments(on: key)
         let topLevelTaskCount = MarkdownBlock.parse(source).filter {
             if case .checklist = $0.kind { return $0.raw.first?.isWhitespace != true }
             return false
@@ -511,7 +544,7 @@ struct TripDetail: View {
                 ForEach(arrivals) { bookingRow($0, context: .start) }
                 ForEach(checkouts) { bookingRow($0, context: .end) }
             }
-            if !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !bookingDocuments.isEmpty {
                 Divider()
                 TripTimeline(source: source, attachments: note.attachments, accent: accent,
                              toggle: note.isActive && !reorderingDay ? { toggle($0, at: location) } : nil,
@@ -520,7 +553,11 @@ struct TripDetail: View {
                              openTask: { chooseOpen($0, in: location) },
                              reordering: reorderingDay ? .init(scope: "\(note.id)-\(note.revision)-\(key)", place: {
                     reorder(from: $0, to: $1, at: location)
-                }) : nil)
+                }) : nil,
+                             bookingDocuments: bookingDocuments,
+                             toggleBookingDocument: note.isActive && !reorderingDay ? {
+                    library.toggleTripBookingDocument($0, tripID: note.id)
+                } : nil)
                     .padding(.top, 12)
             } else if arrivals.isEmpty && checkouts.isEmpty {
                 Text("No plans yet").font(.subheadline).foregroundStyle(.secondary)
@@ -702,6 +739,11 @@ struct TripDetail: View {
         switch location {
         case .day(let date):
             selectedDay = date
+            if trip.dateKeys.contains(date), !visibleDays.contains(date) {
+                withAnimation(sectionAnimation) {
+                    dayPickerPosition.scrollTo(id: date, anchor: .center)
+                }
+            }
             tab = .itinerary
         case .bookmarks:
             tab = .bookmarks
@@ -864,7 +906,7 @@ struct TripDetail: View {
                 Button {
                     selectedBooking = booking
                 } label: {
-                    eventRow(icon: icon, title: title, caption: caption, trailingIcon: "chevron.right")
+                    eventRow(icon: icon, title: title, caption: caption, seat: booking.seat, trailingIcon: "chevron.right")
                 }
                 .buttonStyle(.plain)
                 .contextMenu {
@@ -881,18 +923,18 @@ struct TripDetail: View {
                 Button {
                     openAttachment(attachmentID)
                 } label: {
-                    eventRow(time: time, icon: icon, title: title, caption: caption,
+                    eventRow(time: time, icon: icon, title: title, caption: caption, seat: booking.seat,
                              trailingIcon: "doc", alignedToTimeline: context != .list)
                 }
                 .buttonStyle(.plain)
                 .accessibilityHint("Open original document")
             } else {
-                eventRow(time: time, icon: icon, title: title, caption: caption, alignedToTimeline: context != .list)
+                eventRow(time: time, icon: icon, title: title, caption: caption, seat: booking.seat, alignedToTimeline: context != .list)
             }
         }
     }
 
-    private func eventRow(time: String? = nil, icon: String, title: String, caption: String?,
+    private func eventRow(time: String? = nil, icon: String, title: String, caption: String?, seat: String? = nil,
                           trailingIcon: String? = nil, alignedToTimeline: Bool = false) -> some View {
         HStack(spacing: 10) {
             if alignedToTimeline {
@@ -912,6 +954,22 @@ struct TripDetail: View {
                 Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
                 if let caption, !caption.isEmpty {
                     Text(caption).font(.caption).foregroundStyle(.secondary)
+                }
+                if let seat, !seat.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Label {
+                        Text(seat)
+                    } icon: {
+                        Image(systemName: "chair")
+                    }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(accent.opacity(colorScheme == .dark ? 0.26 : 0.14),
+                                    in: RoundedRectangle(cornerRadius: AppLayout.cornerRadius))
+                        .padding(.top, 2)
+                        .accessibilityLabel(Text("Seat \(seat)"))
+                        .accessibilityIdentifier("trip-booking-seat-chip")
                 }
             }
             Spacer(minLength: 0)
@@ -1085,6 +1143,9 @@ private struct TripBookingDetails: View {
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("trip-booking-open-pdf")
                     }
+                }
+                if let seat = booking.seat, !seat.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Section { field("Seat", seat) }
                 }
                 if booking.kind == .flight || booking.kind == .train {
                     Section("Route") {

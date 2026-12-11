@@ -334,12 +334,19 @@ private struct ShareCaptureView: View {
             return
         }
         let captureID = tripCaptureID
+        let links = content.tripLinks
         saving = true
         error = nil
         do {
+            let coordinate: Trip.Coordinate?
+            if let shortMap = links.first(where: TripMapShareLink.isShortURL) {
+                coordinate = await TripMapShareLink.coordinate(from: shortMap)
+            } else {
+                coordinate = nil
+            }
             try await Task.detached(priority: .userInitiated) {
-                try inbox.enqueueTrip(id: captureID, title: title, text: content.tripText, links: content.tripLinks,
-                                      destination: destination, files: content.files)
+                try inbox.enqueueTrip(id: captureID, title: title, text: content.tripText, links: links,
+                                      destination: destination, files: content.files, resolvedCoordinate: coordinate)
             }.value
             removeTemporary()
             finish()

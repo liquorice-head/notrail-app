@@ -110,6 +110,8 @@ extension Trip.Booking {
         result.serviceNumber = nil
         result.startTimeZoneIdentifier = nil
         result.endTimeZoneIdentifier = nil
+        result.seat = nil
+        result.completedDocumentAttachmentID = nil
         return result
     }
 
@@ -120,6 +122,9 @@ extension Trip.Booking {
         updated.serviceNumber = serviceNumber
         updated.startTimeZoneIdentifier = startTimeZoneIdentifier
         updated.endTimeZoneIdentifier = endTimeZoneIdentifier
+        updated.seat = seat
+        updated.completedDocumentAttachmentID = updated.attachmentID == completedDocumentAttachmentID
+            ? completedDocumentAttachmentID : nil
         return updated
     }
 }

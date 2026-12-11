@@ -46,6 +46,11 @@ struct NoteEditHistory {
         var nativeSelection: NSRange? = nil
         // Source offsets include Markdown syntax; visual offsets do not.
         var markdownSelection: NSRange? = nil
+        var tripDay: Trip.Day? = nil
+
+        func hasSameContent(as other: Self) -> Bool {
+            text == other.text && tripDay == other.tripDay
+        }
     }
 
     struct AttachmentEdit {
@@ -82,19 +87,20 @@ struct NoteEditHistory {
 
     mutating func endTyping() { typing = nil }
 
-    mutating func synchronize(with text: Text?) {
-        if let current = past.last?.after.text ?? future.last?.before.text, current != text {
+    mutating func synchronize(with text: Text?, tripDay: Trip.Day? = nil) {
+        if let current = past.last?.after ?? future.last?.before,
+           current.text != text || current.tripDay != tripDay {
             self = Self()
         }
     }
 
     mutating func record(_ change: Change, field: NoteEditorFocus?) {
-        guard change.before.text != change.after.text || change.attachmentEdit != nil else { return }
-        synchronize(with: change.before.text)
+        guard !change.before.hasSameContent(as: change.after) || change.attachmentEdit != nil else { return }
+        synchronize(with: change.before.text, tripDay: change.before.tripDay)
         let now = ContinuousClock.now
         if change.attachmentEdit == nil, let field, let typing, field == typing.field, future.isEmpty, !past.isEmpty,
            typing.at.duration(to: now) < .seconds(1) {
-            if past.last?.before.text == change.after.text {
+            if past.last?.before.hasSameContent(as: change.after) == true {
                 past.removeLast()
                 endTyping()
                 return
@@ -108,8 +114,9 @@ struct NoteEditHistory {
         typing = field.map { ($0, now) }
     }
 
-    mutating func step(_ direction: Direction, from text: Text) -> (source: State, target: State, attachmentEdit: AttachmentEdit?)? {
-        synchronize(with: text)
+    mutating func step(_ direction: Direction, from text: Text, tripDay: Trip.Day? = nil)
+        -> (source: State, target: State, attachmentEdit: AttachmentEdit?)? {
+        synchronize(with: text, tripDay: tripDay)
         endTyping()
         switch direction {
         case .undo:

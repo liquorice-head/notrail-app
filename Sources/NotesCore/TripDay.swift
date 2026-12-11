@@ -8,9 +8,11 @@ extension Trip {
         public let title: String
         public let isCompleted: Bool
         public let detailLines: [String]
+        let titleSource: String
 
         public var attachmentIDs: Set<UUID> {
-            Day.attachmentReferences(in: detailLines.joined(separator: "\n"))
+            Day.attachmentReferences(in: "- [ ] " + titleSource)
+                .union(Day.attachmentReferences(in: detailLines.joined(separator: "\n")))
         }
     }
 
@@ -45,7 +47,7 @@ extension Trip.Day {
             return Trip.MarkdownChecklistItem(
                 id: identity?.id ?? Self.stableID(title: block.text, occurrence: occurrence),
                 line: block.id, title: MarkdownPlainText.inline(block.text), isCompleted: completed,
-                detailLines: details
+                detailLines: details, titleSource: block.text
             )
         }
     }
@@ -309,6 +311,109 @@ extension Trip.Day {
         lines.insert(contentsOf: [""] + detailLines.map { $0.isEmpty ? "" : indent + $0 }, at: start)
         markdown = lines.joined(separator: "\n")
         return true
+    }
+
+    /// Returns paragraph lines owned by the item for inspection as standalone resources.
+    public func editableChecklistResourceLines(for id: UUID) -> [Int: String] {
+        checklistResourceLayout(for: id)?.paragraphs ?? [:]
+    }
+
+    /// Replaces or removes individual resource lines while retaining the surrounding plan and item IDs.
+    @discardableResult
+    public mutating func editChecklistItem(_ id: UUID, title: String, resourceChanges: [Int: String],
+                                           appendedDetails: [String]) -> Bool {
+        guard let layout = checklistResourceLayout(for: id),
+              resourceChanges.keys.allSatisfy({ layout.paragraphs[$0] != nil }),
+              let item = markdownChecklistItems.first(where: { $0.id == id }) else { return false }
+        let label = Self.normalizedLines(title).components(separatedBy: "\n").joined(separator: " ")
+            .trimmingCharacters(in: .whitespaces)
+        guard !label.isEmpty || label == item.title else { return false }
+        guard resourceChanges.values.allSatisfy({ !$0.contains(where: \.isNewline) }),
+              appendedDetails.allSatisfy({ !$0.contains(where: \.isNewline) }) else { return false }
+
+        var lines = editableLines
+        let titleChanged = label != item.title
+        if titleChanged {
+            let original = lines[item.line].text
+            let plain = MarkdownParagraphLayout.split(original).text
+            guard let markerEnd = plain.firstIndex(of: "]") else { return false }
+            lines[item.line].text = String(plain[...markerEnd]) + " " + WebClipNote.markdownLiteral(label)
+                + String(original.dropFirst(plain.count))
+        }
+
+        var insertion = layout.insertion
+        for index in resourceChanges.keys.sorted(by: >) {
+            guard let replacement = resourceChanges[index]?.trimmingCharacters(in: .whitespaces),
+                  replacement != layout.paragraphs[index] else { continue }
+            if replacement.isEmpty {
+                lines.remove(at: index)
+                if index < insertion { insertion -= 1 }
+            } else {
+                let original = lines[index].text
+                let plain = MarkdownParagraphLayout.split(original).text
+                lines[index].text = String(Self.indentation(of: original)) + replacement
+                    + String(original.dropFirst(plain.count))
+            }
+        }
+
+        let indent = String(Self.indentation(of: lines[item.line].text)) + "  "
+        let details = appendedDetails.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        if !details.isEmpty {
+            lines.insert(contentsOf: details.map { EditableLine(text: indent + $0, id: nil) }, at: insertion)
+        }
+
+        guard !lines.map(\.text).joined(separator: "\n").utf8.elementsEqual(markdownSource.utf8) else { return true }
+        guard install(lines, retaining: explicitItemIDs) else { return false }
+        if let placeIndex = places.firstIndex(where: { $0.id == id }) {
+            if titleChanged { places[placeIndex].title = label }
+            let previous = Self.resourceURLs(in: layout.paragraphs)
+            let current = Self.resourceURLs(in: editableChecklistResourceLines(for: id))
+            let previousLinks = previous.filter { $0.scheme?.lowercased() != "geo" }
+            let links = current.filter { $0.scheme?.lowercased() != "geo" }
+            if previousLinks != links, !links.contains(where: { $0 == places[placeIndex].url }) {
+                places[placeIndex].url = links.first
+            }
+            let previousCoordinates = previous.compactMap(Trip.Coordinate.init(geoURL:))
+            let coordinates = current.compactMap(Trip.Coordinate.init(geoURL:))
+            if previousCoordinates != coordinates, !coordinates.contains(where: { $0 == places[placeIndex].coordinate }) {
+                places[placeIndex].coordinate = coordinates.first
+            }
+        }
+        return true
+    }
+
+    private func checklistResourceLayout(for id: UUID) -> (paragraphs: [Int: String], insertion: Int)? {
+        guard let item = markdownChecklistItems.first(where: { $0.id == id }) else { return nil }
+        let source = markdownSource
+        let blocks = MarkdownBlock.parse(source)
+        guard let owner = blocks.first(where: { $0.id == item.line }) else { return nil }
+        let lines = source.components(separatedBy: "\n")
+        let end = Self.detailEnd(after: owner, lines: lines)
+        var paragraphs: [Int: String] = [:]
+        var insertion = end
+        var nestedEnd = owner.lines.upperBound
+        for block in blocks where block.id > owner.id && block.id < end && block.id >= nestedEnd {
+            if case .checklist = block.kind {
+                insertion = min(insertion, block.id)
+                nestedEnd = Self.detailEnd(after: block, lines: lines)
+            } else if block.kind == .paragraph {
+                for index in block.lines where index < end {
+                    let line = MarkdownParagraphLayout.split(lines[index]).text.trimmingCharacters(in: .whitespaces)
+                    paragraphs[index] = line
+                }
+            }
+        }
+        return (paragraphs, insertion)
+    }
+
+    private static func resourceURLs(in paragraphs: [Int: String]) -> [URL] {
+        paragraphs.sorted(by: { $0.key < $1.key }).compactMap { _, line in
+            guard let rendered = try? AttributedString(markdown: line,
+                options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)),
+                  rendered.runs.count == 1, let url = rendered.runs.first?.link,
+                  let scheme = url.scheme?.lowercased(), ["http", "https", "tel", "mailto", "geo"].contains(scheme) else { return nil }
+            return url
+        }
     }
 
     mutating func reconcileMarkdownItemIDs(previous: String?) {

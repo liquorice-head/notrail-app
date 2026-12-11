@@ -53,6 +53,7 @@ extension ShareInbox {
         let text: String
         let links: [URL]
         let attachments: [Attachment]
+        let resolvedCoordinate: Trip.Coordinate?
 
         var tripID: UUID {
             switch destination {
@@ -69,7 +70,7 @@ extension ShareInbox {
             for link in links where Self.isWebLink(link) && !webLinks.contains(link) {
                 webLinks.append(link)
             }
-            let coordinate = links.lazy.compactMap(Self.mapCoordinate(in:)).first
+            let coordinate = links.lazy.compactMap(Self.mapCoordinate(in:)).first ?? resolvedCoordinate
             if coordinate != nil {
                 let place = Trip.Place(id: id, title: caption, url: webLinks.first, coordinate: coordinate)
                 guard bookmark.appendPlace(place) else { throw Failure() }

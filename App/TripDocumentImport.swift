@@ -40,9 +40,11 @@ struct TripBookingDraft: Identifiable, Sendable {
     var serviceNumber = ""
     var address = ""
     var reference = ""
+    var seat = ""
     var documentLanguage: String?
     var categoryAssignment: Trip.CategoryAssignment?
     var originalTimeZones: TimeZones?
+    var completedDocumentAttachmentID: UUID?
 
     var hasDetails: Bool { bookingTitle != nil }
 
@@ -95,7 +97,9 @@ struct TripBookingDraft: Identifiable, Sendable {
             categoryAssignment: categoryAssignment,
             serviceNumber: kind == .train || kind == .carRental ? serviceNumber.tripBookingValue : nil,
             startTimeZoneIdentifier: startZone?.identifier,
-            endTimeZoneIdentifier: endZone?.identifier
+            endTimeZoneIdentifier: endZone?.identifier,
+            seat: seat.tripBookingValue,
+            completedDocumentAttachmentID: completedDocumentAttachmentID
         )
     }
 
@@ -184,7 +188,7 @@ struct TripBookingDraft: Identifiable, Sendable {
 
     fileprivate var identifyingFields: [String] {
         [kind.rawValue, title, origin, destination, startDate, endDate, startTime, endTime,
-         flightNumber, serviceNumber, address, reference].map { $0.lowercased().tripBookingValue ?? "" }
+         flightNumber, serviceNumber, address, reference, seat].map { $0.lowercased().tripBookingValue ?? "" }
     }
 }
 
@@ -362,6 +366,7 @@ enum TripDocumentImport {
         service number when shown. For a hotel, use its name and address. For a ticket, use the actual
         event or attraction and its venue. Copy the departure and arrival, check-in and check-out,
         pickup and return, or event dates and times as appropriate.
+        Copy the seat designation only when it is explicitly assigned for that booking.
         Every value except kind must be an exact fragment of the source. Use the local values stated
         for each location. Do not translate, convert, infer missing values, reuse a date for another
         field, or copy passenger names, payment details, or loyalty numbers. Only copy a reference
@@ -386,6 +391,7 @@ enum TripDocumentImport {
                     flightNumber: kind == .flight ? booking.serviceNumber ?? "" : "",
                     serviceNumber: kind == .train || kind == .carRental ? booking.serviceNumber ?? "" : "",
                     address: booking.address ?? "", reference: booking.bookingReference ?? "",
+                    seat: booking.seat ?? "",
                     documentLanguage: language
                 )
             }
@@ -408,6 +414,7 @@ enum TripDocumentImport {
         var serviceNumber: String?
         var address: String?
         var bookingReference: String?
+        var seat: String?
     }
 
     private static func grounded(_ candidate: TripBookingDraft, in source: String) -> TripBookingDraft? {
@@ -415,7 +422,7 @@ enum TripDocumentImport {
         var draft = candidate
         let fields: [WritableKeyPath<TripBookingDraft, String>] = [
             \.title, \.origin, \.destination, \.startDate, \.endDate, \.startTime, \.endTime,
-            \.flightNumber, \.serviceNumber, \.address, \.reference,
+            \.flightNumber, \.serviceNumber, \.address, \.reference, \.seat,
         ]
         for field in fields {
             let value = draft[keyPath: field].split(whereSeparator: \.isWhitespace).joined(separator: " ")
@@ -539,6 +546,9 @@ enum TripDocumentImport {
                 reference: reference,
                 documentLanguage: language
             ))
+        }
+        if drafts.count == 1 {
+            drafts[0].seat = value("seat", "seat number", "seat no", "siège", "numéro de siège", "место", "номер места")
         }
         return drafts
     }

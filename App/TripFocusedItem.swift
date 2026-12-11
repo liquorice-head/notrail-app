@@ -7,6 +7,14 @@ struct TripFocusedItem: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.locale) private var locale
     @State private var preview: URL?
+    @State private var editing: EditingItem?
+
+    private struct EditingItem: Identifiable {
+        let day: Trip.Day
+        let item: Trip.MarkdownChecklistItem
+        let attachments: [Attachment]
+        var id: UUID { item.id }
+    }
     let note: Note
     let request: TripItemMove
     let accent: Color
@@ -15,16 +23,20 @@ struct TripFocusedItem: View {
     var body: some View {
         let current = library.record(note.id) ?? note
         let day = current.trip?.day(at: request.source)
+        let item = day?.markdownChecklistItems.first { $0.id == request.id }
         NavigationStack {
             ScrollView {
-                if let day,
-                   let item = day.markdownChecklistItems.first(where: { $0.id == request.id }),
-                   let task = MarkdownBlock.parse(day.markdownSource).first(where: { $0.id == item.line }) {
+                let blocks = day.map { MarkdownBlock.parse($0.markdownSource) } ?? []
+                if let item, let task = blocks.first(where: { $0.id == item.line }) {
                     let title = task.raw.trimmingCharacters(in: .whitespaces)
                     let source = ([title] + item.detailLines.map { $0.isEmpty ? "" : "  " + $0 }).joined(separator: "\n")
                     TripTimeline(source: source, attachments: current.attachments, accent: accent,
-                                 toggle: current.isActive ? { _ in toggle(task) } : nil,
-                                 openAttachment: openAttachment, showsConnector: false)
+                                 toggle: current.isActive ? { tapped in
+                        if let original = blocks.first(where: { $0.id == task.id + tapped.id }), case .checklist = original.kind {
+                            toggle(original)
+                        }
+                    } : nil,
+                                 openAttachment: openAttachment, dismissBeforeOpeningNote: { dismiss() }, showsConnector: false)
                         .padding(20)
                 } else {
                     ContentUnavailableView("Item Unavailable", systemImage: "checklist")
@@ -37,6 +49,23 @@ struct TripFocusedItem: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+                if current.isActive, let day, let item {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button("Edit Item", systemImage: "pencil") {
+                            editing = .init(day: day, item: item, attachments: current.attachments)
+                        }
+                        .accessibilityIdentifier("trip-edit-item")
+                    }
+                }
+            }
+            .sheet(item: $editing) { editing in
+                TripItemEditor(item: editing.item, day: editing.day, attachments: editing.attachments) { change in
+                    let draft = TripDayDraft(id: .init(trip: note.id, location: request.source), day: editing.day)
+                    let updated = try draft.apply(change, to: editing.item.id)
+                    draft.install(updated)
+                    if draft.isEdited { try await library.saveTripDay(draft) }
+                }
+                .tint(accent)
             }
             .quickLookPreview($preview)
         }

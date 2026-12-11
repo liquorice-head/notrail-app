@@ -8,8 +8,7 @@ struct TripTimeline: View {
     let toggle: ((MarkdownBlock) -> Void)?
     let openAttachment: (Attachment) -> Void
     var editTask: ((MarkdownBlock) -> Void)? = nil
-    var addLink: ((MarkdownBlock) -> Void)? = nil
-    var addFile: ((MarkdownBlock) -> Void)? = nil
+    var dismissBeforeOpeningNote: (() -> Void)? = nil
     var showsConnector = true
     var bookmarksMode = false
     var move: ((MarkdownBlock) -> Void)?
@@ -19,14 +18,39 @@ struct TripTimeline: View {
         let place: (Int, Int) -> Bool
     }
     var reordering: Reordering?
+    var bookingDocuments: [Trip.BookingDocumentItem] = []
+    var toggleBookingDocument: ((Trip.BookingDocumentItem) -> Void)? = nil
     @State private var dropTarget: Int?
     @State private var coordinates: Trip.Coordinate?
+    @Environment(LibraryModel.self) private var library
     @Environment(\.openURL) private var openURL
     @Environment(\.locale) private var locale
 
     private enum Section {
         case prose([MarkdownBlock])
-        case checklist([Item])
+        case checklist([Row])
+    }
+
+    private enum Row: Identifiable {
+        case task(Item)
+        case bookingDocument(Trip.BookingDocumentItem)
+
+        enum ID: Hashable {
+            case task(Int)
+            case bookingDocument(UUID)
+        }
+
+        var id: ID {
+            switch self {
+            case .task(let item): .task(item.id)
+            case .bookingDocument(let document): .bookingDocument(document.id)
+            }
+        }
+
+        var topLevelTask: Item? {
+            guard case .task(let item) = self, item.task.raw.first?.isWhitespace != true else { return nil }
+            return item
+        }
     }
 
     private enum Detail {
@@ -40,21 +64,57 @@ struct TripTimeline: View {
         for block in MarkdownBlock.parse(source) {
             if case .checklist(let done) = block.kind {
                 let item = Item(task: block, done: done)
-                if case .checklist(let items) = result.last {
-                    result[result.count - 1] = .checklist(items + [item])
+                if case .checklist(let rows) = result.last {
+                    result[result.count - 1] = .checklist(rows + [.task(item)])
                 } else {
-                    result.append(.checklist([item]))
+                    result.append(.checklist([.task(item)]))
                 }
-            } else if block.raw.first?.isWhitespace == true, case .checklist(var items) = result.last {
-                items[items.count - 1].details.append(block)
-                result[result.count - 1] = .checklist(items)
+            } else if block.raw.first?.isWhitespace == true, case .checklist(var rows) = result.last,
+                      case .task(var item) = rows.last {
+                item.details.append(block)
+                rows[rows.count - 1] = .task(item)
+                result[result.count - 1] = .checklist(rows)
             } else if case .prose(let blocks) = result.last {
                 result[result.count - 1] = .prose(blocks + [block])
             } else {
                 result.append(.prose([block]))
             }
         }
+        return mergingBookingDocuments(into: result)
+    }
+
+    private func mergingBookingDocuments(into sections: [Section]) -> [Section] {
+        guard !bookingDocuments.isEmpty else { return sections }
+        var pending = bookingDocuments[...]
+        var result = sections.map { section -> Section in
+            guard reordering == nil, case .checklist(let rows) = section else { return section }
+            var merged: [Row] = []
+            for row in rows {
+                if let item = row.topLevelTask, let time = leadingTime(in: item) {
+                    while let document = pending.first, let documentTime = document.time, documentTime < time {
+                        merged.append(.bookingDocument(document))
+                        pending.removeFirst()
+                    }
+                }
+                merged.append(row)
+            }
+            return .checklist(merged)
+        }
+        if !pending.isEmpty {
+            let rows = pending.map(Row.bookingDocument)
+            if case .checklist(let lastRows) = result.last {
+                result[result.count - 1] = .checklist(lastRows + rows)
+            } else {
+                result.append(.checklist(rows))
+            }
+        }
         return result
+    }
+
+    private func leadingTime(in item: Item) -> String? {
+        let title = String(inlineMarkdown(item.task.text).characters).trimmingCharacters(in: .whitespaces)
+        guard let clock = title.prefixMatch(of: #/(?:[01][0-9]|2[0-3]):[0-5][0-9](?![0-9])/#) else { return nil }
+        return String(title[clock.range])
     }
 
     var body: some View {
@@ -63,15 +123,21 @@ struct TripTimeline: View {
                 switch section {
                 case .prose(let blocks):
                     details(blocks)
-                case .checklist(let items):
+                case .checklist(let rows):
                     VStack(alignment: .leading, spacing: 0) {
-                        ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                            if let reordering, item.task.raw.first?.isWhitespace != true {
-                                let siblings = items.filter { $0.task.raw.first?.isWhitespace != true }
-                                sortableRow(item, first: index == 0, last: index == items.count - 1,
-                                            siblings: siblings, reordering: reordering)
-                            } else {
-                                taskRow(item, first: index == 0, last: index == items.count - 1)
+                        ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                            let first = index == 0
+                            let last = index == rows.count - 1
+                            switch row {
+                            case .task(let item):
+                                if let reordering, row.topLevelTask != nil {
+                                    let siblings = rows.compactMap(\.topLevelTask)
+                                    sortableRow(item, first: first, last: last, siblings: siblings, reordering: reordering)
+                                } else {
+                                    taskRow(item, first: first, last: last)
+                                }
+                            case .bookingDocument(let document):
+                                bookingDocumentRow(document, first: first, last: last)
                             }
                         }
                     }
@@ -86,6 +152,15 @@ struct TripTimeline: View {
             }
         }
         .environment(\.openURL, OpenURLAction { url in
+            if let id = NoteInternalLink.noteID(in: url) {
+                guard let note = library.record(id), note.isActive else {
+                    library.error = locale.localized("Note Unavailable")
+                    return .handled
+                }
+                dismissBeforeOpeningNote?()
+                library.spotlightNote = id
+                return .handled
+            }
             if let point = Trip.Coordinate(geoURL: url) {
                 coordinates = point
                 return .handled
@@ -102,11 +177,11 @@ struct TripTimeline: View {
     private func taskRow(_ item: Item, first: Bool, last: Bool) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .top, spacing: 6) {
-                if reordering == nil, let openTask {
+                if reordering == nil, let open = editTask ?? openTask {
                     HStack(alignment: .top, spacing: 0) {
                         if let toggle {
                             Button { toggle(item.task) } label: {
-                                taskSymbol(item)
+                                taskSymbol(item.done)
                                     .frame(width: 44, height: 40, alignment: .leading)
                                     .contentShape(.rect)
                             }
@@ -116,13 +191,21 @@ struct TripTimeline: View {
                             .accessibilityAddTraits(item.done ? .isSelected : [])
                             .accessibilityIdentifier("trip-timeline-checkbox-\(item.id)")
                         } else {
-                            taskSymbol(item).frame(width: 44, height: 40, alignment: .leading)
+                            taskSymbol(item.done).frame(width: 44, height: 40, alignment: .leading)
                         }
-                        Button { openTask(item.task) } label: {
-                            taskTitle(item, height: 40)
+                        Button { open(item.task) } label: {
+                            HStack {
+                                taskTitle(item, height: 40)
+                                if editTask != nil {
+                                    Image(systemName: "pencil")
+                                        .foregroundStyle(.secondary)
+                                        .accessibilityHidden(true)
+                                }
+                            }
+                            .contentShape(.rect)
                         }
                         .buttonStyle(.plain)
-                        .accessibilityIdentifier("trip-open-item-\(item.id)")
+                        .accessibilityIdentifier(editTask == nil ? "trip-open-item-\(item.id)" : "trip-edit-item-\(item.id)")
                     }
                 } else if let toggle {
                     Button {
@@ -134,11 +217,6 @@ struct TripTimeline: View {
                     .accessibilityAddTraits(item.done ? .isSelected : [])
                     .accessibilityIdentifier("trip-timeline-checkbox-\(item.id)")
                     .contextMenu {
-                        if let editTask {
-                            Button("Edit in Markdown", systemImage: "chevron.left.forwardslash.chevron.right") { editTask(item.task) }
-                        }
-                        if let addLink { Button("Add Link", systemImage: "link") { addLink(item.task) } }
-                        if let addFile { Button("Attach File", systemImage: "paperclip") { addFile(item.task) } }
                         if let move { Button("Move Item", systemImage: "arrow.turn.down.right") { move(item.task) } }
                     }
                 } else {
@@ -166,43 +244,87 @@ struct TripTimeline: View {
 
             if !item.details.isEmpty {
                 details(item.details)
-                    .padding(.leading, reordering == nil && openTask != nil ? 44 : 36)
+                    .padding(.leading, reordering == nil && (openTask != nil || editTask != nil) ? 44 : 36)
             }
         }
         .padding(.bottom, last ? 0 : 21)
-        .background {
-            if showsConnector {
-                GeometryReader { geometry in
-                    Path { path in
-                        if !first {
-                            path.move(to: CGPoint(x: 12.5, y: 0))
-                            path.addLine(to: CGPoint(x: 12.5, y: 3))
-                        }
-                        if !last {
-                            path.move(to: CGPoint(x: 12.5, y: 26))
-                            path.addLine(to: CGPoint(x: 12.5, y: geometry.size.height))
-                        }
-                    }
-                    .stroke(accent.opacity(0.36), lineWidth: 1.5)
+        .background { rowConnector(first: first, last: last) }
+    }
+
+    private func bookingDocumentRow(_ document: Trip.BookingDocumentItem, first: Bool, last: Bool) -> some View {
+        HStack(alignment: .top, spacing: 0) {
+            if let toggleBookingDocument, reordering == nil {
+                Button { toggleBookingDocument(document) } label: {
+                    taskSymbol(document.isCompleted)
+                        .frame(width: 44, height: 40, alignment: .leading)
+                        .contentShape(.rect)
                 }
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text(verbatim: document.title))
+                .accessibilityHint(document.isCompleted ? "Mark Incomplete" : "Mark Complete")
+                .accessibilityAddTraits(document.isCompleted ? .isSelected : [])
+                .accessibilityIdentifier("trip-booking-document-check-\(document.id.uuidString)")
+            } else {
+                taskSymbol(document.isCompleted).frame(width: 44, height: 40, alignment: .leading)
             }
+
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    if let time = document.time {
+                        Text(verbatim: time)
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    Text(verbatim: document.title)
+                        .font(showsConnector ? .headline : .body)
+                        .foregroundStyle(document.isCompleted && showsConnector ? .secondary : .primary)
+                        .accessibilityAddTraits(document.isCompleted && (toggleBookingDocument == nil || reordering != nil)
+                                                ? .isSelected : [])
+                }
+                .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+                if let attachment = attachments.first(where: { $0.id == document.attachmentID }) {
+                    resourceControl(.file(attachment.name, attachment))
+                }
+            }
+        }
+        .padding(.bottom, last ? 0 : 21)
+        .background { rowConnector(first: first, last: last) }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("trip-booking-document-\(document.id.uuidString)")
+    }
+
+    @ViewBuilder private func rowConnector(first: Bool, last: Bool) -> some View {
+        if showsConnector {
+            GeometryReader { geometry in
+                Path { path in
+                    if !first {
+                        path.move(to: CGPoint(x: 12.5, y: 0))
+                        path.addLine(to: CGPoint(x: 12.5, y: 3))
+                    }
+                    if !last {
+                        path.move(to: CGPoint(x: 12.5, y: 26))
+                        path.addLine(to: CGPoint(x: 12.5, y: geometry.size.height))
+                    }
+                }
+                .stroke(accent.opacity(0.36), lineWidth: 1.5)
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
         }
     }
 
     private func taskLabel(_ item: Item) -> some View {
         HStack(alignment: .top, spacing: 11) {
-            taskSymbol(item)
+            taskSymbol(item.done)
             taskTitle(item, height: 29)
         }
         .contentShape(.rect)
     }
 
-    private func taskSymbol(_ item: Item) -> some View {
-        Image(systemName: bookmarksMode ? "bookmark" : item.done ? "checkmark.circle.fill" : "circle")
+    private func taskSymbol(_ done: Bool) -> some View {
+        Image(systemName: bookmarksMode ? "bookmark" : done ? "checkmark.circle.fill" : "circle")
             .font(.system(size: showsConnector ? 21 : 16, weight: .medium))
-            .foregroundStyle(item.done ? accent : Color.secondary)
+            .foregroundStyle(done ? accent : Color.secondary)
             .frame(width: 25, height: 29)
             .accessibilityHidden(true)
     }
@@ -320,8 +442,15 @@ struct TripTimeline: View {
             .buttonStyle(.plain)
             .accessibilityHint("Open attachment")
         case .link(let title, let url):
-            Link(destination: url) { chip(title, icon: "arrow.up.right") }
-                .buttonStyle(.plain)
+            if let id = NoteInternalLink.noteID(in: url) {
+                let name = library.record(id)?.displayTitle(in: locale) ?? title
+                Link(destination: url) { chip(name, icon: "note.text") }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("trip-linked-note-\(id.uuidString)")
+            } else {
+                Link(destination: url) { chip(title, icon: "arrow.up.right") }
+                    .buttonStyle(.plain)
+            }
         case .coordinates(let title, let point):
             Menu {
                 ForEach(point.mapLinks, id: \.title) { map in

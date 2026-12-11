@@ -103,9 +103,11 @@ public struct ShareInbox: Sendable {
     }
 
     public func enqueueTrip(id: UUID = UUID(), title: String, text: String, links: [URL],
-                            destination: TripDestination, files: [File]) throws {
+                            destination: TripDestination, files: [File],
+                            resolvedCoordinate: Trip.Coordinate? = nil) throws {
         let capture = TripCapture(id: id, destination: destination, title: title, text: text,
-                                  links: links, attachments: files.map(\.attachment))
+                                  links: links, attachments: files.map(\.attachment),
+                                  resolvedCoordinate: resolvedCoordinate)
         try enqueue(id: id, files: files, manifestName: "Trip.json", payload: capture)
     }
 
