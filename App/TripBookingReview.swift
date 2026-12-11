@@ -15,15 +15,17 @@ struct TripBookingReview: View {
     let documentURL: URL?
     let documentType: UTType?
     let categories: [Trip.Category]
+    let suggestedDate: String?
     let onConfirm: @MainActor ([TripBookingDraft]) async throws -> Void
     private let isEditing: Bool
 
     init(documentURL: URL?, documentType: UTType? = nil, bookings: [Trip.Booking]? = nil,
-         categories: [Trip.Category] = Trip.Category.defaults,
+         categories: [Trip.Category] = Trip.Category.defaults, suggestedDate: String? = nil,
          onConfirm: @escaping @MainActor ([TripBookingDraft]) async throws -> Void) {
         self.documentURL = documentURL
         self.documentType = documentURL.flatMap { TripDocumentImport.contentType(of: $0, declaredType: documentType) }
         self.categories = categories
+        self.suggestedDate = suggestedDate
         self.onConfirm = onConfirm
         self.isEditing = bookings != nil
         _isReading = State(initialValue: bookings == nil && documentURL != nil)
@@ -52,18 +54,11 @@ struct TripBookingReview: View {
                     }
                     ForEach($drafts) { $draft in
                         Section {
-                            if manualEntry || draft.kind == .other || drafts.count > 1 {
-                                Picker("Booking Type", selection: bookingKindSelection(for: $draft)) {
-                                    ForEach(Trip.Booking.Kind.allCases, id: \.self) { type in
-                                        Text(type.bookingTypeTitle).tag(type)
-                                    }
+                            Picker("Booking Type", selection: bookingKindSelection(for: $draft)) {
+                                ForEach(Trip.Booking.Kind.allCases, id: \.self) { type in
+                                    Text(type.bookingTypeTitle).tag(type)
                                 }
                             }
-                            Picker("Category", selection: categorySelection(for: $draft)) {
-                                TripBookingCategoryOptions(categories: categories)
-                            }
-                            .accessibilityIdentifier("trip-review-booking-category")
-                            field("Seat", value: $draft.seat, identifier: "trip-booking-seat")
                         }
                         switch draft.kind {
                         case .flight: transportFields($draft, isTrain: false)
@@ -72,6 +67,13 @@ struct TripBookingReview: View {
                         case .carRental: carRentalFields($draft)
                         case .ticket: ticketFields($draft)
                         case .other: otherFields($draft)
+                        }
+                        Section {
+                            field("Seat", value: $draft.seat, identifier: "trip-booking-seat")
+                            Picker("Category", selection: categorySelection(for: $draft)) {
+                                TripBookingCategoryOptions(categories: categories)
+                            }
+                            .accessibilityIdentifier("trip-review-booking-category")
                         }
                         if drafts.count > 1 {
                             Section {
@@ -201,10 +203,10 @@ struct TripBookingReview: View {
             } else {
                 field("Flight", value: draft.flightNumber)
             }
-            field("Date", value: draft.startDate, placeholder: "YYYY-MM-DD")
-            field("Departure", value: draft.startTime, placeholder: "HH:MM")
-            field("Arrival Date", value: draft.endDate, placeholder: "YYYY-MM-DD")
-            field("Arrival", value: draft.endTime, placeholder: "HH:MM")
+            scheduleField("Date", value: draft.startDate, component: .date)
+            scheduleField("Departure", value: draft.startTime, component: .time)
+            scheduleField("Arrival Date", value: draft.endDate, component: .date)
+            scheduleField("Arrival", value: draft.endTime, component: .time)
             field("Booking Reference", value: draft.reference)
         } header: {
             Text(isTrain ? "Train Details" : "Flight Details")
@@ -217,10 +219,10 @@ struct TripBookingReview: View {
         Section("Hotel Details") {
             field("Hotel", value: draft.title)
             field("Address", value: draft.address)
-            field("Check-In Date", value: draft.startDate, placeholder: "YYYY-MM-DD")
-            field("Check-In Time", value: draft.startTime, placeholder: "HH:MM")
-            field("Check-Out Date", value: draft.endDate, placeholder: "YYYY-MM-DD")
-            field("Check-Out Time", value: draft.endTime, placeholder: "HH:MM")
+            scheduleField("Check-In Date", value: draft.startDate, component: .date)
+            scheduleField("Check-In Time", value: draft.startTime, component: .time)
+            scheduleField("Check-Out Date", value: draft.endDate, component: .date)
+            scheduleField("Check-Out Time", value: draft.endTime, component: .time)
             field("Booking Reference", value: draft.reference)
         }
     }
@@ -230,11 +232,11 @@ struct TripBookingReview: View {
             field("Rental Company", value: draft.title)
             field("Vehicle Class", value: draft.serviceNumber)
             field("Pickup Location", value: draft.origin)
-            field("Pickup Date", value: draft.startDate, placeholder: "YYYY-MM-DD")
-            field("Pickup Time", value: draft.startTime, placeholder: "HH:MM")
+            scheduleField("Pickup Date", value: draft.startDate, component: .date)
+            scheduleField("Pickup Time", value: draft.startTime, component: .time)
             field("Return Location", value: draft.destination)
-            field("Return Date", value: draft.endDate, placeholder: "YYYY-MM-DD")
-            field("Return Time", value: draft.endTime, placeholder: "HH:MM")
+            scheduleField("Return Date", value: draft.endDate, component: .date)
+            scheduleField("Return Time", value: draft.endTime, component: .time)
             field("Address", value: draft.address)
             field("Booking Reference", value: draft.reference)
         }
@@ -244,8 +246,8 @@ struct TripBookingReview: View {
         Section("Ticket Details") {
             field("Event or Attraction", value: draft.title)
             field("Venue or Address", value: draft.address)
-            field("Date", value: draft.startDate, placeholder: "YYYY-MM-DD")
-            field("Time", value: draft.startTime, placeholder: "HH:MM")
+            scheduleField("Date", value: draft.startDate, component: .date)
+            scheduleField("Time", value: draft.startTime, component: .time)
             field("Booking Reference", value: draft.reference)
         }
     }
@@ -254,10 +256,15 @@ struct TripBookingReview: View {
         Section("Booking Details") {
             field("Title", value: draft.title)
             field("Address", value: draft.address)
-            field("Date", value: draft.startDate, placeholder: "YYYY-MM-DD")
-            field("Time", value: draft.startTime, placeholder: "HH:MM")
+            scheduleField("Date", value: draft.startDate, component: .date)
+            scheduleField("Time", value: draft.startTime, component: .time)
             field("Booking Reference", value: draft.reference)
         }
+    }
+
+    private func scheduleField(_ title: LocalizedStringKey, value: Binding<String>,
+                               component: BookingScheduleField.Component) -> some View {
+        BookingScheduleField(title: title, value: value, component: component, suggestedDate: suggestedDate)
     }
 
     private func bookingKindSelection(for draft: Binding<TripBookingDraft>) -> Binding<Trip.Booking.Kind> {
@@ -326,6 +333,113 @@ struct TripBookingReview: View {
             dismiss()
         } catch {
             errorMessage = AppLocalization.message(for: error)
+        }
+    }
+}
+
+private struct BookingScheduleField: View {
+    enum Component {
+        case date
+        case time
+    }
+
+    let title: LocalizedStringKey
+    @Binding var value: String
+    let component: Component
+    let suggestedDate: String?
+    @State private var picking = false
+    @State private var selection = Date.now
+
+    private var calendar: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        return calendar
+    }
+
+    private var current: Date? {
+        switch component {
+        case .date:
+            return Trip.calendarDate(value, calendar: calendar)
+        case .time:
+            let fields = value.split(separator: ":")
+            guard fields.count == 2, let hour = Int(fields[0]), (0...23).contains(hour),
+                  let minute = Int(fields[1]), (0...59).contains(minute) else { return nil }
+            return calendar.date(from: DateComponents(year: 2001, month: 1, day: 1, hour: hour, minute: minute))
+        }
+    }
+
+    private var initialSelection: Date {
+        if let current { return current }
+        if component == .date, let suggestedDate, let date = Trip.calendarDate(suggestedDate, calendar: calendar) {
+            return date
+        }
+        return .now
+    }
+
+    var body: some View {
+        Button {
+            selection = initialSelection
+            picking = true
+        } label: {
+            HStack {
+                Text(title).foregroundStyle(.primary)
+                Spacer(minLength: 8)
+                if let current {
+                    if component == .date {
+                        Text(current, format: Date.FormatStyle(date: .abbreviated, time: .omitted, timeZone: calendar.timeZone))
+                    } else {
+                        Text(current, format: Date.FormatStyle(date: .omitted, time: .shortened, timeZone: calendar.timeZone))
+                    }
+                } else if !value.isEmpty {
+                    Text(verbatim: value)
+                } else {
+                    Text(component == .date ? "Set Date" : "Set Time")
+                }
+            }
+            .frame(minHeight: 36)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .environment(\.timeZone, calendar.timeZone)
+        .popover(isPresented: $picking) {
+            VStack(alignment: .leading, spacing: 14) {
+                Text(title).font(.headline)
+                if component == .date {
+                    DatePicker(title, selection: $selection, displayedComponents: .date)
+                        .datePickerStyle(.graphical)
+                        .labelsHidden()
+                } else {
+                    DatePicker(title, selection: $selection, displayedComponents: .hourAndMinute)
+                        .labelsHidden()
+                }
+                HStack {
+                    if !value.isEmpty {
+                        Button("Clear") {
+                            value = ""
+                            picking = false
+                        }
+                    }
+                    Spacer()
+                    Button("Done") {
+                        switch component {
+                        case .date:
+                            value = Trip.dateKey(for: selection, calendar: calendar)
+                        case .time:
+                            let parts = calendar.dateComponents([.hour, .minute], from: selection)
+                            value = String(format: "%02d:%02d", parts.hour ?? 0, parts.minute ?? 0)
+                        }
+                        picking = false
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+            }
+            .padding(16)
+            .frame(minWidth: 265, idealWidth: 310)
+            .environment(\.calendar, calendar)
+            .environment(\.timeZone, calendar.timeZone)
+            #if os(iOS)
+            .presentationCompactAdaptation(.popover)
+            #endif
         }
     }
 }

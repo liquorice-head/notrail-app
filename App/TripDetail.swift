@@ -32,6 +32,8 @@ struct TripDetail: View {
     @Environment(\.calendar) private var calendar
     @Environment(\.locale) private var locale
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.self) private var environment
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     #if os(iOS)
@@ -42,7 +44,8 @@ struct TripDetail: View {
     @State private var itemToMove: TripItemMove?
     @State private var pendingMoveUndo: PendingMoveUndo?
     @State private var focusedItem: TripItemMove?
-    @State private var addingBookmark = false
+    @State private var itemEditor: ItemEditorRoute?
+    @State private var showingDayMap = false
     @State private var reorderingDay = false
     @State private var dayPickerPosition = ScrollPosition(idType: String.self)
     @State private var didRevealInitialDay = false
@@ -64,8 +67,15 @@ struct TripDetail: View {
     @State private var bookingEdit: TripBookingEdit?
     @State private var bookingToRemove: Trip.Booking?
     @State private var bookingCategoriesShown = false
+    @State private var showingOfflineReadiness = false
     @State private var choosingCover = false
     @State private var removingCover = false
+
+    private struct ItemEditorRoute: Identifiable {
+        let id = UUID()
+        let location: Trip.ItemLocation
+        var itemID: UUID?
+    }
 
     let note: Note
     let trip: Trip
@@ -73,6 +83,11 @@ struct TripDetail: View {
 
     private var accent: Color { Palette.color(library.appearance.accent) ?? .accentColor }
     private var accentWash: Color { accent.opacity(colorScheme == .dark ? 0.17 : 0.12) }
+    private var selectedDayForeground: Color {
+        let rgb = accent.resolve(in: environment)
+        let lightness = 0.2126 * rgb.linearRed + 0.7152 * rgb.linearGreen + 0.0722 * rgb.linearBlue
+        return lightness > 0.179 ? .black : .white
+    }
     private var cardSurface: Color { colorScheme == .dark ? .white.opacity(0.065) : .white }
     private var compact: Bool {
         #if os(iOS)
@@ -120,20 +135,24 @@ struct TripDetail: View {
     private var tripContent: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 20) {
+                LazyVStack(alignment: .leading, spacing: 20, pinnedViews: .sectionHeaders) {
                     if let cover = trip.cover {
                         TripCoverHeader(cover: cover, file: coverFile(cover), compact: compact,
                                         change: note.isActive ? { choosingCover = true } : nil)
                             .id(cover.attachmentID)
                     }
                     tripHeading
-                    tabBar
-                    ZStack(alignment: .topLeading) {
+                    Section {
                         tabContent
                             .id(tab)
-                            .transition(.opacity)
+                            .transition(.asymmetric(insertion: .opacity, removal: .identity))
+                            .animation(sectionAnimation, value: tab)
+                    } header: {
+                        tabBar
+                            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: AppLayout.cornerRadius))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, 4)
                     }
-                    .animation(sectionAnimation, value: tab)
                 }
                 .padding(.horizontal, compact ? 17 : 31)
                 .padding(.top, compact ? 10 : 24)
@@ -163,14 +182,30 @@ struct TripDetail: View {
             }
         }
         .quickLookPreview($dayAttachmentPreview)
-        .sheet(isPresented: $addingBookmark) {
-            TripItemEditor(adding: .place) { change in
-                let draft = TripDayDraft(id: .init(trip: note.id, location: .bookmarks), day: trip.bookmarks)
-                let updated = try draft.apply(change, adding: .place)
-                draft.install(updated)
-                try await library.saveTripDay(draft)
+        .sheet(item: $itemEditor) { route in
+            if let latest = library.record(note.id) {
+                let plan = latest.trip?.day(at: route.location) ?? Trip.Day()
+                if let id = route.itemID, let item = plan.markdownChecklistItems.first(where: { $0.id == id }) {
+                    TripItemEditor(item: item, day: plan, attachments: latest.attachments, remove: {
+                        let draft = TripDayDraft(id: .init(trip: latest.id, location: route.location), day: plan)
+                        var revised = plan
+                        guard revised.removeChecklistItem(id) else { throw TripItemEditError.itemUnavailable }
+                        draft.install(revised)
+                        try await library.saveTripDay(draft)
+                    }) { change in
+                        try await saveItem(change, editor: route, tripID: latest.id, day: plan)
+                    }
+                    .tint(accent)
+                } else if route.itemID == nil {
+                    TripItemEditor(adding: route.location == .bookmarks ? .place : .checklist) { change in
+                        try await saveItem(change, editor: route, tripID: latest.id, day: plan)
+                    }
+                    .tint(accent)
+                }
             }
-            .tint(accent)
+        }
+        .sheet(isPresented: $showingDayMap) {
+            if let activeDay { TripDayMap(title: activeDay, day: trip.day(at: .day(activeDay)) ?? .init()) }
         }
         .sheet(item: $itemToMove) { request in
             TripMovePicker(request: request, dates: trip.dateKeys) { destination in
@@ -208,12 +243,13 @@ struct TripDetail: View {
             if let photo { stageBookingPhoto(photo) }
         }
         .sheet(isPresented: $enteringBookingManually) {
-            TripBookingReview(documentURL: nil, categories: trip.categories) { drafts in
+            TripBookingReview(documentURL: nil, categories: trip.categories, suggestedDate: activeDay) { drafts in
                 try await saveBookings(drafts)
             }
         }
         .sheet(item: $reviewDocument) { document in
-            TripBookingReview(documentURL: document.url, documentType: document.type, categories: trip.categories) { drafts in
+            TripBookingReview(documentURL: document.url, documentType: document.type, categories: trip.categories,
+                              suggestedDate: activeDay) { drafts in
                 try await saveBookings(drafts, original: document)
             }
         }
@@ -221,19 +257,13 @@ struct TripDetail: View {
             TripDocumentSheet(document: document)
         }
         .sheet(item: $selectedBooking) { booking in
-            TripBookingDetails(booking: booking, document: booking.attachmentID.flatMap(attachment))
+            TripBookingDetails(tripID: note.id, originalBooking: booking)
         }
         .sheet(item: $bookingEdit) { edit in
-            let original = edit.booking.attachmentID.flatMap(attachment)
-            TripBookingReview(documentURL: original?.url, documentType: original?.type,
-                              bookings: [edit.booking], categories: trip.categories) { drafts in
-                let confirmed = try drafts.map { try $0.booking(attachmentID: edit.booking.attachmentID) }
-                try library.updateTrip(note.id, revision: edit.revision) { trip in
-                    if let index = trip.bookings.firstIndex(where: { $0.id == edit.booking.id }) {
-                        trip.bookings.replaceSubrange(index...index, with: confirmed)
-                    }
-                }
-            }
+            TripBookingEditSheet(tripID: note.id, edit: edit)
+        }
+        .sheet(isPresented: $showingOfflineReadiness) {
+            TripOfflineReadiness(tripID: note.id)
         }
         .confirmationDialog("Remove Booking", isPresented: Binding(
             get: { bookingToRemove != nil }, set: { if !$0 { bookingToRemove = nil } }
@@ -361,38 +391,55 @@ struct TripDetail: View {
     }
 
     private var tabBar: some View {
-        HStack(spacing: 0) {
-            ForEach(TripTab.allCases, id: \.self) { option in
-                Button {
-                    showingAddBookingActions = false
-                    showingTripActions = false
-                    reorderingDay = false
-                    tab = option
-                } label: {
-                    tabLabel(option)
-                        .font((compact ? Font.caption : .subheadline).weight(.semibold))
-                        .foregroundStyle(tab == option ? accent : Color.secondary)
-                        .frame(maxWidth: .infinity, minHeight: compact ? 48 : 42)
-                        .background {
-                            RoundedRectangle(cornerRadius: AppLayout.cornerRadius)
-                                .fill(Color.primary.opacity(tab == option ? 0.085 : 0))
-                        }
-                        .animation(sectionAnimation, value: tab)
-                        .contentShape(.rect)
+        Group {
+            if typeSize.isAccessibilitySize {
+                Grid(horizontalSpacing: 2, verticalSpacing: 2) {
+                    GridRow {
+                        tabButton(.itinerary)
+                        tabButton(.bookings)
+                    }
+                    GridRow {
+                        tabButton(.bookmarks)
+                        tabButton(.preparation)
+                    }
                 }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(tab == option ? .isSelected : [])
-                .accessibilityIdentifier("trip-tab-\(option.rawValue)")
+            } else {
+                HStack(spacing: 0) {
+                    ForEach(TripTab.allCases, id: \.self) { tabButton($0) }
+                }
             }
         }
         .glassEffect(.regular, in: .rect(cornerRadius: AppLayout.cornerRadius))
-        .frame(maxWidth: compact ? 400 : 480, alignment: .leading)
+        .frame(maxWidth: compact ? 410 : 540, alignment: .leading)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Trip View")
     }
 
+    private func tabButton(_ option: TripTab) -> some View {
+        Button {
+            showingAddBookingActions = false
+            showingTripActions = false
+            reorderingDay = false
+            tab = option
+        } label: {
+            tabLabel(option)
+                .font((compact ? Font.caption : .subheadline).weight(.semibold))
+                .foregroundStyle(tab == option ? accent : Color.secondary)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .padding(.vertical, 2)
+                .background {
+                    RoundedRectangle(cornerRadius: AppLayout.cornerRadius)
+                        .fill(Color.primary.opacity(tab == option ? 0.085 : 0))
+                }
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(tab == option ? .isSelected : [])
+        .accessibilityIdentifier("trip-tab-\(option.rawValue)")
+    }
+
     @ViewBuilder private func tabLabel(_ option: TripTab) -> some View {
-        if compact {
+        if compact && !typeSize.isAccessibilitySize {
             VStack(spacing: 4) {
                 Image(systemName: option.icon).accessibilityHidden(true)
                 Text(option.title).lineLimit(1).minimumScaleFactor(0.72)
@@ -401,7 +448,7 @@ struct TripDetail: View {
             .padding(.horizontal, 3)
         } else {
             Label {
-                Text(option.title).lineLimit(1).minimumScaleFactor(0.78)
+                Text(option.title).multilineTextAlignment(.center)
             } icon: {
                 Image(systemName: option.icon)
             }
@@ -412,12 +459,27 @@ struct TripDetail: View {
         switch tab {
         case .itinerary:
             VStack(alignment: .leading, spacing: 20) {
-                dayPicker
-                ZStack(alignment: .topLeading) {
+                HStack(spacing: 8) {
+                    let today = Trip.dateKey(for: .now, calendar: calendar)
+                    if trip.dateKeys.contains(today) {
+                        Button {
+                            reorderingDay = false
+                            show(.day(today))
+                        } label: {
+                            Text("Today")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(minWidth: 44, minHeight: 44)
+                        }
+                        .buttonStyle(.bordered)
+                        .accessibilityIdentifier("trip-today")
+                    }
+                    dayPicker
+                }
+                Group {
                     if let day = activeDay {
                         dayCard(day)
                             .id(day)
-                            .transition(.opacity)
+                            .transition(.asymmetric(insertion: .opacity, removal: .identity))
                     }
                 }
                 .animation(sectionAnimation, value: activeDay)
@@ -447,7 +509,7 @@ struct TripDetail: View {
                                 Text(date, format: .dateTime.day())
                                     .font(.title3.weight(.semibold).monospacedDigit())
                             }
-                            .foregroundStyle(isSelected ? (colorScheme == .dark ? .black : .white) : .primary)
+                            .foregroundStyle(isSelected ? selectedDayForeground : .primary)
                             .frame(minWidth: compact ? 58 : 66, minHeight: 53)
                             .background(isSelected ? accent : cardSurface,
                                         in: RoundedRectangle(cornerRadius: AppLayout.cornerRadius))
@@ -462,6 +524,8 @@ struct TripDetail: View {
             }
             .scrollTargetLayout()
         }
+        // Keep the strip at the chips’ intrinsic height as the day card changes size.
+        .fixedSize(horizontal: false, vertical: true)
         .scrollPosition($dayPickerPosition, anchor: .center)
         .onAppear {
             guard !didRevealInitialDay, let activeDay else { return }
@@ -505,37 +569,50 @@ struct TripDetail: View {
             .sorted { ($0.startTime ?? "99") < ($1.startTime ?? "99") }
         let checkouts = trip.bookings.filter { $0.kind == .hotel && $0.endDate == key && $0.startDate != key }
         return VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 12) {
+            let headerLayout = typeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
+                : AnyLayout(HStackLayout(spacing: 8))
+            headerLayout {
                 if let date = Trip.calendarDate(key, calendar: calendar) {
                     Text(date, format: .dateTime.weekday(.wide).month(.abbreviated).day())
                         .font(.title3.weight(.semibold))
                         .accessibilityAddTraits(.isHeader)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                Spacer()
-                if note.isActive, topLevelTaskCount >= 2 {
+                if note.isActive {
                     Button {
-                        reorderingDay.toggle()
+                        if reorderingDay { reorderingDay = false }
+                        else { itemEditor = .init(location: location) }
                     } label: {
-                        if compact && !reorderingDay {
-                            Image(systemName: "arrow.up.arrow.down")
-                                .frame(minWidth: 34, minHeight: 34)
-                                .contentShape(.rect)
-                        } else {
-                            Label(reorderingDay ? "Done" : "Reorder",
-                                  systemImage: reorderingDay ? "checkmark" : "arrow.up.arrow.down")
+                        Label(reorderingDay ? "Done" : "Add Item", systemImage: reorderingDay ? "checkmark" : "plus")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(minWidth: 88, minHeight: 36)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier(reorderingDay ? "trip-reorder-done" : "trip-add-day-item")
+                }
+                Menu {
+                    if note.isActive {
+                        Button("Edit Day", systemImage: "pencil") { editingLocation = location }
+                            .accessibilityIdentifier("trip-edit-day")
+                        if topLevelTaskCount >= 2 {
+                            Button("Reorder Items", systemImage: "arrow.up.arrow.down") { reorderingDay = true }
+                                .accessibilityIdentifier("trip-reorder")
                         }
                     }
-                    .font(.subheadline.weight(.semibold))
-                    .buttonStyle(.borderless)
-                    .accessibilityLabel(reorderingDay ? "Done" : "Reorder")
-                    .accessibilityIdentifier("trip-reorder")
+                    Button("Day Map", systemImage: "map") { showingDayMap = true }
+                        .accessibilityIdentifier("trip-day-map")
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.body.weight(.semibold))
+                        .frame(width: 44, height: 44)
+                        .contentShape(.rect)
                 }
-                if note.isActive && !reorderingDay {
-                    Button("Edit Day", systemImage: "pencil") { editingLocation = location }
-                        .font(.subheadline.weight(.semibold))
-                        .buttonStyle(.borderless)
-                        .accessibilityIdentifier("trip-edit-day")
-                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .accessibilityLabel("Day Actions")
+                .accessibilityIdentifier("trip-day-actions")
+                .disabled(reorderingDay)
             }
             .padding(.bottom, 12)
 
@@ -581,7 +658,7 @@ struct TripDetail: View {
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 8)
                 if note.isActive {
-                    Button("Add Place", systemImage: "plus") { addingBookmark = true }
+                    Button("Add Place", systemImage: "plus") { itemEditor = .init(location: .bookmarks) }
                         .buttonStyle(.borderedProminent)
                         .accessibilityIdentifier("trip-add-bookmark")
                 }
@@ -604,10 +681,18 @@ struct TripDetail: View {
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 8)
                 if note.isActive {
-                    Button("Edit Checklist", systemImage: "pencil") { editingLocation = .preparation }
-                        .font(.subheadline.weight(.semibold))
-                        .buttonStyle(.borderless)
-                        .accessibilityIdentifier("trip-edit-preparation")
+                    Button("Add Item", systemImage: "plus") { itemEditor = .init(location: .preparation) }
+                        .buttonStyle(.borderedProminent)
+                        .accessibilityIdentifier("trip-add-preparation-item")
+                    Menu {
+                        Button("Edit Checklist", systemImage: "pencil") { editingLocation = .preparation }
+                            .accessibilityIdentifier("trip-edit-preparation")
+                    } label: {
+                        Image(systemName: "ellipsis").frame(width: 44, height: 44).contentShape(.rect)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .accessibilityLabel("Preparation Actions")
                 }
             }
             if trip.preparation.markdownSource.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -646,7 +731,21 @@ struct TripDetail: View {
     }
 
     private func chooseOpen(_ task: MarkdownBlock, in location: Trip.ItemLocation) {
-        focusedItem = itemRequest(task, in: location)
+        guard let request = itemRequest(task, in: location) else { return }
+        if note.isActive {
+            itemEditor = .init(location: location, itemID: request.id)
+        } else {
+            focusedItem = request
+        }
+    }
+
+    private func saveItem(_ change: TripItemEditor.Change, editor: ItemEditorRoute, tripID: UUID,
+                          day: Trip.Day) async throws {
+        let draft = TripDayDraft(id: .init(trip: tripID, location: editor.location), day: day)
+        let updated = try draft.apply(change, to: editor.itemID,
+                                      adding: editor.location == .bookmarks ? .place : .checklist)
+        draft.install(updated)
+        if draft.isEdited { try await library.saveTripDay(draft) }
     }
 
     private func itemRequest(_ task: MarkdownBlock, in location: Trip.ItemLocation) -> TripItemMove? {
@@ -811,17 +910,24 @@ struct TripDetail: View {
         VStack(alignment: .leading, spacing: 16) {
             if note.isActive {
                 HStack {
-                    Button("Edit Categories", systemImage: "line.3.horizontal.decrease") {
+                    bookingAddButton
+                    Spacer()
+                    Button {
                         showingAddBookingActions = false
                         bookingCategoriesShown = true
+                    } label: {
+                        Label("Edit Categories", systemImage: "line.3.horizontal.decrease")
+                            .labelStyle(.iconOnly)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(.rect)
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.plain)
+                    .help("Edit Categories")
                     .accessibilityIdentifier("trip-edit-booking-categories")
-                    Spacer()
-                    bookingAddButton
                 }
                 .zIndex(showingAddBookingActions ? 1 : 0)
             }
+            if !trip.bookings.isEmpty { offlineReadinessButton }
             if stagingDocument { ProgressView("Opening file…") }
             TripBookingCategories(trip: trip, isEditable: note.isActive, editCategories: $bookingCategoriesShown,
                                   onUpdate: { edit in
@@ -835,23 +941,68 @@ struct TripDetail: View {
         }
     }
 
+    private var offlineReadinessButton: some View {
+        let documents = trip.bookings.filter { $0.attachmentID != nil }
+        let available = documents.filter { $0.attachmentID.flatMap(attachment) != nil }.count
+        let needsReview = trip.bookings.contains { booking in
+            guard let date = booking.startDate else { return true }
+            return date < trip.startDate || date > trip.endDate
+        }
+        return Button {
+            showingOfflineReadiness = true
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "arrow.down.circle")
+                    .font(.title3)
+                    .foregroundStyle(accent)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Offline Readiness").font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+                    if documents.isEmpty {
+                        Text("No Files Attached")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    } else {
+                        Text("\(available) of \(documents.count) files available offline")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+                Spacer(minLength: 0)
+                if needsReview {
+                    Image(systemName: "exclamationmark.circle")
+                        .foregroundStyle(.orange)
+                        .accessibilityLabel("Booking dates need review")
+                }
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
+            }
+            .padding(12)
+            .frame(minHeight: 44)
+            .background(cardSurface, in: RoundedRectangle(cornerRadius: AppLayout.cornerRadius))
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("trip-offline-readiness")
+    }
+
     private var bookingAddButton: some View {
         Button {
             showingTripActions = false
             showingAddBookingActions.toggle()
         } label: {
-            Label("Add Booking", systemImage: "plus").labelStyle(.iconOnly)
+            Label("Add Booking", systemImage: "plus").frame(minHeight: 44)
         }
         .buttonStyle(.borderedProminent)
         .disabled(stagingDocument)
         .accessibilityIdentifier("trip-add-booking")
         #if os(macOS)
-        .overlay(alignment: .topTrailing) {
+        .overlay(alignment: .topLeading) {
             if showingAddBookingActions {
                 bookingAddActions
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: AppLayout.cornerRadius))
                     .shadow(color: .black.opacity(0.22), radius: 8, y: 4)
-                    .padding(.top, 38)
+                    .padding(.top, 49)
             }
         }
         .onExitCommand { showingAddBookingActions = false }
@@ -1112,17 +1263,60 @@ private struct TripBookingEdit: Identifiable {
     var id: UUID { booking.id }
 }
 
+private struct TripBookingEditSheet: View {
+    @Environment(LibraryModel.self) private var library
+    let tripID: UUID
+    let edit: TripBookingEdit
+
+    var body: some View {
+        let note = library.record(tripID)
+        let attachment = note?.attachments.first { $0.id == edit.booking.attachmentID }
+        let original = attachment.flatMap { TripDocumentReference(attachment: $0, disk: library.disk) }
+        TripBookingReview(documentURL: original?.url, documentType: original?.type,
+                          bookings: [edit.booking], categories: note?.trip?.categories ?? [],
+                          suggestedDate: edit.booking.startDate ?? note?.trip?.startDate) { drafts in
+            let confirmed = try drafts.map { try $0.booking(attachmentID: edit.booking.attachmentID) }
+            try library.updateTrip(tripID, revision: edit.revision) { trip in
+                guard let index = trip.bookings.firstIndex(where: { $0.id == edit.booking.id }) else {
+                    throw CocoaError(.fileNoSuchFile)
+                }
+                trip.bookings.replaceSubrange(index...index, with: confirmed)
+            }
+        }
+    }
+}
+
 private struct TripBookingDetails: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(LibraryModel.self) private var library
     @State private var showingOriginal = false
-    let booking: Trip.Booking
-    let document: TripDocumentReference?
+    @State private var showingFileImporter = false
+    @State private var isAttaching = false
+    @State private var attachmentError: String?
+    @State private var edit: TripBookingEdit?
+    let tripID: UUID
+    let originalBooking: Trip.Booking
+
+    private var note: Note? { library.record(tripID) }
+
+    private var booking: Trip.Booking {
+        note?.trip?.bookings.first { $0.id == originalBooking.id } ?? originalBooking
+    }
+
+    private var isEditable: Bool {
+        note?.isActive == true && note?.trip?.bookings.contains { $0.id == originalBooking.id } == true
+    }
+
+    private var document: TripDocumentReference? {
+        guard let attachment = note?.attachments.first(where: { $0.id == booking.attachmentID }) else { return nil }
+        return TripDocumentReference(attachment: attachment, disk: library.disk)
+    }
 
     var body: some View {
         NavigationStack {
             Form {
-                if let document {
-                    Section {
+                Section("Documents") {
+                    if let document {
                         Button {
                             showingOriginal = true
                         } label: {
@@ -1132,17 +1326,32 @@ private struct TripBookingDetails: View {
                                     .foregroundStyle(.tint)
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(document.title).font(.subheadline.weight(.semibold))
-                                    Text(document.type.conforms(to: .pdf) ? "Open PDF" : "Open Original")
+                                    Text("Available Offline")
                                         .font(.caption).foregroundStyle(.secondary)
                                 }
                                 Spacer()
-                                Image(systemName: "chevron.right").font(.footnote).foregroundStyle(.secondary)
+                                Image(systemName: "chevron.right")
+                                    .font(.footnote).foregroundStyle(.secondary)
                             }
                             .contentShape(.rect)
                         }
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("trip-booking-open-pdf")
+                    } else if booking.attachmentID != nil {
+                        Label("Not Downloaded", systemImage: "icloud.and.arrow.down")
+                            .foregroundStyle(.secondary)
                     }
+                    if isEditable {
+                        Button(booking.attachmentID == nil ? "Attach File" : "Replace File",
+                               systemImage: booking.attachmentID == nil ? "paperclip" : "arrow.trianglehead.clockwise") {
+                            showingFileImporter = true
+                        }
+                        .disabled(isAttaching)
+                        .accessibilityIdentifier("trip-booking-attach-file")
+                    } else if booking.attachmentID == nil {
+                        Text("No File Attached").foregroundStyle(.secondary)
+                    }
+                    if isAttaching { ProgressView("Opening file…") }
                 }
                 if let seat = booking.seat, !seat.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Section { field("Seat", seat) }
@@ -1188,17 +1397,69 @@ private struct TripBookingDetails: View {
             .formStyle(.grouped)
             .navigationTitle(booking.title)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
+                ToolbarItem(placement: .cancellationAction) {
                     Button("Done") { dismiss() }
+                }
+                if isEditable {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button("Edit") {
+                            guard let note else { return }
+                            edit = TripBookingEdit(booking: booking, revision: note.revision)
+                        }
+                        .disabled(isAttaching)
+                        .accessibilityIdentifier("trip-booking-edit")
+                    }
                 }
             }
             .sheet(isPresented: $showingOriginal) {
                 if let document { TripDocumentSheet(document: document) }
             }
+            .sheet(item: $edit) { edit in
+                TripBookingEditSheet(tripID: tripID, edit: edit)
+            }
+            .fileImporter(isPresented: $showingFileImporter, allowedContentTypes: [.item]) { result in
+                attachFile(result)
+            }
+            .alert("Couldn’t Attach File", isPresented: Binding(
+                get: { attachmentError != nil },
+                set: { if !$0 { attachmentError = nil } }
+            )) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                if let attachmentError { Text(verbatim: attachmentError) }
+            }
         }
         #if os(macOS)
         .frame(width: 500, height: 580)
         #endif
+    }
+
+    private func attachFile(_ result: Result<URL, Error>) {
+        guard !isAttaching, let note, isEditable else { return }
+        let bookingID = booking.id
+        let revision = note.revision
+        isAttaching = true
+        Task {
+            defer { isAttaching = false }
+            do {
+                let url = try result.get()
+                let staged = try await Task.detached(priority: .userInitiated) {
+                    try TripStagedDocument(copying: url)
+                }.value
+                defer { withExtendedLifetime(staged) {} }
+                let attachment = Attachment(name: staged.url.lastPathComponent, type: staged.type.identifier)
+                try await library.attachToTrip(tripID, revision: revision, attachment: attachment, file: staged.url) { trip in
+                    guard let index = trip.bookings.firstIndex(where: { $0.id == bookingID }) else {
+                        throw CocoaError(.fileNoSuchFile)
+                    }
+                    trip.bookings[index].attachmentID = attachment.id
+                }
+            } catch {
+                if (error as NSError).code != NSUserCancelledError {
+                    attachmentError = AppLocalization.message(for: error)
+                }
+            }
+        }
     }
 
     @ViewBuilder private func field(_ name: LocalizedStringKey, _ value: String?) -> some View {
@@ -1211,6 +1472,102 @@ private struct TripBookingDetails: View {
         if let value, let date = Trip.calendarDate(value) {
             LabeledContent { Text(date, format: .dateTime.year().month().day()) } label: { Text(name) }
         }
+    }
+}
+
+private struct TripOfflineReadiness: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(LibraryModel.self) private var library
+    @State private var selectedBooking: Trip.Booking?
+    let tripID: UUID
+
+    private struct Entry: Identifiable {
+        let booking: Trip.Booking
+        let hasLocalFile: Bool
+        let needsDate: Bool
+        let hasDateOutsideTrip: Bool
+
+        var id: UUID { booking.id }
+        var needsReview: Bool { !hasLocalFile || needsDate || hasDateOutsideTrip }
+    }
+
+    private var entries: [Entry] {
+        guard let note = library.record(tripID), let trip = note.trip else { return [] }
+        return trip.bookings.map { booking in
+            let localDocument = note.attachments.first { $0.id == booking.attachmentID }
+                .flatMap { TripDocumentReference(attachment: $0, disk: library.disk) }
+            let hasDateOutsideTrip = booking.startDate.map { $0 < trip.startDate || $0 > trip.endDate } ?? false
+            return Entry(booking: booking, hasLocalFile: localDocument != nil,
+                         needsDate: booking.startDate == nil, hasDateOutsideTrip: hasDateOutsideTrip)
+        }
+    }
+
+    var body: some View {
+        let entries = entries
+        let needsReview = entries.filter(\.needsReview)
+        let ready = entries.filter { !$0.needsReview }
+        return NavigationStack {
+            List {
+                if !needsReview.isEmpty {
+                    Section("Needs Review") {
+                        ForEach(needsReview, content: row)
+                    }
+                }
+                if !ready.isEmpty {
+                    Section("Ready Offline") {
+                        ForEach(ready, content: row)
+                    }
+                }
+            }
+            .navigationTitle("Offline Readiness")
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+            .sheet(item: $selectedBooking) { booking in
+                TripBookingDetails(tripID: tripID, originalBooking: booking)
+            }
+        }
+        #if os(macOS)
+        .frame(width: 480, height: 450)
+        #endif
+    }
+
+    private func row(_ entry: Entry) -> some View {
+        Button {
+            selectedBooking = entry.booking
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: entry.needsReview ? "exclamationmark.circle" : "checkmark.circle")
+                    .font(.title3)
+                    .foregroundStyle(entry.needsReview ? Color.orange : Color.green)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(entry.booking.title).foregroundStyle(.primary)
+                    if entry.hasLocalFile {
+                        Text("Available Offline").font(.subheadline).foregroundStyle(.secondary)
+                    } else {
+                        Text(entry.booking.attachmentID == nil ? "No File Attached" : "Not Downloaded")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    if entry.needsDate {
+                        Text("No Date Set").font(.subheadline).foregroundStyle(.secondary)
+                    } else if entry.hasDateOutsideTrip {
+                        Text("Date Outside Trip").font(.subheadline).foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.footnote).foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
+            }
+            .padding(.vertical, 4)
+            .frame(minHeight: 44)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("trip-offline-booking-\(entry.id)")
     }
 }
 

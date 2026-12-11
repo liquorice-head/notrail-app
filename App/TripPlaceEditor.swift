@@ -49,7 +49,7 @@ struct TripItemEditor: View {
 
     private enum Value: Equatable {
         case link(label: String, address: String)
-        case coordinates(label: String, latitude: String, longitude: String)
+        case coordinates(label: String, latitude: String, longitude: String, origin: Trip.MapLinkOrigin?)
         case file(id: UUID, name: String)
         case note(id: UUID, title: String)
 
@@ -64,7 +64,8 @@ struct TripItemEditor: View {
                 self = .note(id: noteID, title: label)
             } else if let coordinate = Trip.Coordinate(geoURL: url) {
                 self = .coordinates(label: label == url.absoluteString ? "" : label,
-                                    latitude: String(coordinate.latitude), longitude: String(coordinate.longitude))
+                                    latitude: String(coordinate.latitude), longitude: String(coordinate.longitude),
+                                    origin: Trip.MapLinkOrigin(coordinateMarkdown: source))
             } else if TripExternalLink.url(from: url.absoluteString) != nil {
                 self = .link(label: label == url.absoluteString ? "" : label, address: url.absoluteString)
             } else {
@@ -80,10 +81,11 @@ struct TripItemEditor: View {
                 guard let url = TripExternalLink.url(from: address) else { return nil }
                 let title = label.trimmingCharacters(in: .whitespacesAndNewlines)
                 return Trip.markdownLink(title.isEmpty ? url.absoluteString : title, url: url)
-            case .coordinates(let label, let latitude, let longitude):
+            case .coordinates(let label, let latitude, let longitude, let origin):
                 guard let lat = Self.decimal(latitude), let lon = Self.decimal(longitude),
                       let coordinate = Trip.Coordinate(latitude: lat, longitude: lon) else { return nil }
-                return Trip.markdownLink(label.isEmpty ? coordinate.url.absoluteString : label, url: coordinate.url)
+                let title = label.isEmpty ? coordinate.url.absoluteString : label
+                return origin?.markdownLink(title, coordinate: coordinate) ?? Trip.markdownLink(title, url: coordinate.url)
             case .note(let id, let title):
                 return Trip.markdownLink(title, url: NoteInternalLink.url(for: id))
             case .file(let id, let name):
@@ -92,7 +94,7 @@ struct TripItemEditor: View {
             }
         }
 
-        private static func decimal(_ text: String) -> Double? {
+        static func decimal(_ text: String) -> Double? {
             Double(text.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: ",", with: "."))
         }
     }
@@ -113,7 +115,7 @@ struct TripItemEditor: View {
     @Environment(\.locale) private var locale
     @State private var choosingNote = false
     @State private var title: String
-    @State private var automaticCoordinates: (link: UUID, coordinates: UUID)?
+    @FocusState private var focusingName: Bool
     @State private var coordinateLookup: CoordinateLookup?
     @State private var unavailableCoordinatesFor: UUID?
     @State private var resources: [Resource]
@@ -123,12 +125,15 @@ struct TripItemEditor: View {
     @State private var isImporting = false
     @State private var isSaving = false
     @State private var problem: String?
+    @State private var confirmingRemoval = false
     private let original: [Resource]
     private let kind: NewItem?
+    private let removeItem: (() async throws -> Void)?
     private let save: (Change) async throws -> Void
 
     init(adding kind: NewItem, save: @escaping (Change) async throws -> Void) {
         self.kind = kind
+        self.removeItem = nil
         self.save = save
         original = []
         _title = State(initialValue: "")
@@ -136,8 +141,9 @@ struct TripItemEditor: View {
     }
 
     init(item: Trip.MarkdownChecklistItem, day: Trip.Day, attachments: [Attachment],
-         save: @escaping (Change) async throws -> Void) {
+         remove: (() async throws -> Void)? = nil, save: @escaping (Change) async throws -> Void) {
         self.kind = nil
+        self.removeItem = remove
         self.save = save
         let lines = day.editableChecklistResourceLines(for: item.id)
         let entries = lines.sorted { $0.key < $1.key }.compactMap { line, source in
@@ -179,6 +185,7 @@ struct TripItemEditor: View {
             Form {
                 Section("Name") {
                     TextField(titleFieldLabel, text: $title)
+                        .focused($focusingName)
                         .accessibilityIdentifier("trip-item-title")
                 }
 
@@ -203,10 +210,26 @@ struct TripItemEditor: View {
                                     }
                                     .font(.footnote)
                                     .foregroundStyle(.secondary)
-                                } else if unavailableCoordinatesFor == resource.id {
-                                    Text("Coordinates are unavailable for this link.")
+                                } else if let url = TripExternalLink.url(from: address) {
+                                    if let point = Trip.Coordinate(mapURL: url), let coordinate = conflictingCoordinate(for: point) {
+                                        Button("Use the Map Link’s Coordinates", systemImage: "mappin.and.ellipse") {
+                                            installCoordinates(point, from: url, replacing: coordinate)
+                                        }
                                         .font(.footnote)
-                                        .foregroundStyle(.secondary)
+                                        .buttonStyle(.borderless)
+                                        .accessibilityIdentifier("trip-item-use-map-coordinates")
+                                    } else if !hasCoordinates, TripMapShareLink.isShortURL(url) {
+                                        if unavailableCoordinatesFor == resource.id {
+                                            Text("Coordinates are unavailable for this link.")
+                                                .font(.footnote)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        Button("Find Coordinates", systemImage: "mappin.and.ellipse") {
+                                            coordinateLookup = .init(link: resource.id, url: url)
+                                        }
+                                        .font(.footnote)
+                                        .buttonStyle(.borderless)
+                                    }
                                 }
                             }
                         } else if case .note(let id, let title) = resource.value {
@@ -256,7 +279,7 @@ struct TripItemEditor: View {
 
                 Section {
                     ForEach(resources) { resource in
-                        if case .coordinates(let label, let latitude, let longitude) = resource.value {
+                        if case .coordinates(let label, let latitude, let longitude, _) = resource.value {
                             VStack(alignment: .leading, spacing: 7) {
                                 HStack {
                                     coordinateField("Latitude", resource: resource, label: label,
@@ -271,13 +294,22 @@ struct TripItemEditor: View {
                     Button("Add Coordinates", systemImage: "mappin.and.ellipse") {
                         coordinateLookup = nil
                         unavailableCoordinatesFor = nil
-                        resources.append(.init(value: .coordinates(label: "", latitude: "", longitude: "")))
+                        resources.append(.init(value: .coordinates(label: "", latitude: "", longitude: "", origin: nil)))
                     }
                 } header: {
                     Text("Coordinates")
                 } footer: {
-                    if automaticCoordinates != nil {
+                    if resources.contains(where: { resource in
+                        if case .coordinates(_, _, _, let origin) = resource.value { return origin != nil }
+                        return false
+                    }) {
                         Text("Filled from map link")
+                    }
+                }
+                if removeItem != nil {
+                    Section {
+                        Button("Delete Item", systemImage: "trash", role: .destructive) { confirmingRemoval = true }
+                            .accessibilityIdentifier("trip-item-delete")
                     }
                 }
             }
@@ -290,11 +322,27 @@ struct TripItemEditor: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(busy) }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(kind == nil ? "Save" : "Add", action: confirm)
-                        .disabled(busy || coordinateLookup != nil || name.isEmpty || resources.contains { !$0.value.valid })
+                    Button(coordinateLookup != nil ? "Save Link" : kind == nil ? "Save" : "Add", action: confirm)
+                        .disabled(busy || name.isEmpty || resources.contains { !$0.value.valid })
                         .keyboardShortcut(.defaultAction)
                         .accessibilityIdentifier("trip-item-confirm")
                 }
+            }
+            .confirmationDialog("Delete this item?", isPresented: $confirmingRemoval, titleVisibility: .visible) {
+                Button("Delete Item", role: .destructive) {
+                    guard let removeItem else { return }
+                    isSaving = true
+                    Task {
+                        defer { isSaving = false }
+                        do {
+                            try await removeItem()
+                            dismiss()
+                        } catch {
+                            problem = AppLocalization.message(for: error)
+                        }
+                    }
+                }
+                Button("Cancel", role: .cancel) {}
             }
             .disabled(busy)
             .fileImporter(isPresented: $choosingFile, allowedContentTypes: [.item], onCompletion: importFile)
@@ -307,6 +355,12 @@ struct TripItemEditor: View {
         #if os(macOS)
         .frame(width: 480, height: 570)
         #endif
+        .task {
+            if kind != nil {
+                await Task.yield()
+                focusingName = true
+            }
+        }
         .task(id: coordinateLookup) {
             if let request = coordinateLookup { await completeLookup(request) }
         }
@@ -323,21 +377,22 @@ struct TripItemEditor: View {
         } set: { text in
             guard let index = resources.firstIndex(where: { $0.id == resource.id }),
                   case .link(let currentLabel, let currentAddress) = resources[index].value else { return }
+            let previousCoordinate = editsLabel ? nil : associatedCoordinate(for: resources[index])
             resources[index].value = .link(label: editsLabel ? text : currentLabel, address: editsLabel ? currentAddress : text)
-            if !editsLabel { fillCoordinates(from: text, link: resource.id) }
+            if !editsLabel { fillCoordinates(from: text, link: resource.id, replacing: previousCoordinate) }
         }
     }
 
-    private func fillCoordinates(from address: String, link: UUID) {
+    private func fillCoordinates(from address: String, link: UUID, replacing previousCoordinate: UUID?) {
         if coordinateLookup?.link == link { coordinateLookup = nil }
         if unavailableCoordinatesFor == link { unavailableCoordinatesFor = nil }
         let url = TripExternalLink.url(from: address)
         if let url, let point = Trip.Coordinate(mapURL: url) {
-            if installCoordinates(point, from: link) { coordinateLookup = nil }
+            if installCoordinates(point, from: url, replacing: previousCoordinate) { coordinateLookup = nil }
             return
         }
-        clearAutomaticCoordinates(from: link)
-        guard let url, TripMapShareLink.isShortURL(url), canFillCoordinates(from: link) else { return }
+        resources.removeAll { $0.id == previousCoordinate }
+        guard let url, TripMapShareLink.isShortURL(url), !hasCoordinates else { return }
         coordinateLookup = CoordinateLookup(link: link, url: url)
     }
 
@@ -350,56 +405,75 @@ struct TripItemEditor: View {
         guard !Task.isCancelled, coordinateLookup == request else { return }
         coordinateLookup = nil
         if let point {
-            installCoordinates(point, from: request.link)
+            installCoordinates(point, from: request.url)
         } else {
             unavailableCoordinatesFor = request.link
         }
     }
 
-    private func canFillCoordinates(from link: UUID) -> Bool {
-        automaticCoordinates?.link == link || !resources.contains {
+    private var hasCoordinates: Bool {
+        resources.contains {
             if case .coordinates = $0.value { return true }
             return false
         }
     }
 
+    private func conflictingCoordinate(for point: Trip.Coordinate) -> UUID? {
+        let coordinates = resources.filter {
+            if case .coordinates = $0.value { return true }
+            return false
+        }
+        guard coordinates.count == 1, let coordinate = coordinates.first,
+              case .coordinates(_, let latitude, let longitude, _) = coordinate.value,
+              let lat = Value.decimal(latitude), let lon = Value.decimal(longitude),
+              lat != point.latitude || lon != point.longitude else { return nil }
+        return coordinate.id
+    }
+
     @discardableResult
-    private func installCoordinates(_ point: Trip.Coordinate, from link: UUID) -> Bool {
-        guard canFillCoordinates(from: link) else { return false }
-        let value = coordinateValue(point)
-        if let automaticCoordinates, let index = resources.firstIndex(where: { $0.id == automaticCoordinates.coordinates }) {
+    private func installCoordinates(_ point: Trip.Coordinate, from url: URL, replacing coordinate: UUID? = nil) -> Bool {
+        let index = resources.firstIndex(where: { $0.id == coordinate })
+        guard index != nil || !hasCoordinates else { return false }
+        var label = ""
+        if let index, case .coordinates(let previousLabel, _, _, _) = resources[index].value {
+            label = previousLabel
+        }
+        let value = Value.coordinates(label: label, latitude: String(point.latitude), longitude: String(point.longitude),
+                                      origin: Trip.MapLinkOrigin(url: url))
+        if let index {
             resources[index].value = value
         } else {
-            let entry = Resource(value: value)
-            resources.append(entry)
-            automaticCoordinates = (link: link, coordinates: entry.id)
+            resources.append(.init(value: value))
         }
-        unavailableCoordinatesFor = nil
         return true
     }
 
-    private func clearAutomaticCoordinates(from link: UUID) {
-        guard let automaticCoordinates, automaticCoordinates.link == link else { return }
-        resources.removeAll { $0.id == automaticCoordinates.coordinates }
-        self.automaticCoordinates = nil
-    }
-
-    private func coordinateValue(_ point: Trip.Coordinate) -> Value {
-        .coordinates(label: "", latitude: String(point.latitude), longitude: String(point.longitude))
+    private func associatedCoordinate(for link: Resource) -> UUID? {
+        guard case .link(_, let address) = link.value, let url = TripExternalLink.url(from: address) else { return nil }
+        // A point shared by duplicate links still belongs to the link left in the item.
+        guard !resources.contains(where: { resource in
+            guard resource.id != link.id, case .link(_, let otherAddress) = resource.value else { return false }
+            return TripExternalLink.url(from: otherAddress) == url
+        }) else { return nil }
+        let origin = Trip.MapLinkOrigin(url: url)
+        return resources.first {
+            if case .coordinates(_, _, _, let coordinateOrigin) = $0.value { return coordinateOrigin == origin }
+            return false
+        }?.id
     }
 
     private func coordinateField(_ title: LocalizedStringKey, resource: Resource, label: String,
                                  latitude: String, longitude: String, editsLatitude: Bool) -> some View {
         let field = Binding<String> {
-            guard case .coordinates(_, let lat, let lon) = resources.first(where: { $0.id == resource.id })?.value else {
+            guard case .coordinates(_, let lat, let lon, _) = resources.first(where: { $0.id == resource.id })?.value else {
                 return editsLatitude ? latitude : longitude
             }
             return editsLatitude ? lat : lon
         } set: { text in
             guard let index = resources.firstIndex(where: { $0.id == resource.id }),
-                  case .coordinates(_, let lat, let lon) = resources[index].value else { return }
-            resources[index].value = .coordinates(label: label, latitude: editsLatitude ? text : lat, longitude: editsLatitude ? lon : text)
-            if automaticCoordinates?.coordinates == resource.id { automaticCoordinates = nil }
+                  case .coordinates(_, let lat, let lon, _) = resources[index].value else { return }
+            resources[index].value = .coordinates(label: label, latitude: editsLatitude ? text : lat,
+                                                  longitude: editsLatitude ? lon : text, origin: nil)
         }
         return LabeledContent(title) {
             TextField("", text: field)
@@ -419,9 +493,8 @@ struct TripItemEditor: View {
     private func remove(_ resource: Resource) {
         if coordinateLookup?.link == resource.id { coordinateLookup = nil }
         if unavailableCoordinatesFor == resource.id { unavailableCoordinatesFor = nil }
-        clearAutomaticCoordinates(from: resource.id)
-        if automaticCoordinates?.coordinates == resource.id { automaticCoordinates = nil }
-        resources.removeAll { $0.id == resource.id }
+        let coordinate = associatedCoordinate(for: resource)
+        resources.removeAll { $0.id == resource.id || $0.id == coordinate }
     }
 
     private func chooseFile(replacing id: UUID?) {

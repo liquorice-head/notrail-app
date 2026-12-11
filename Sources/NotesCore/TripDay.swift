@@ -143,6 +143,12 @@ extension Trip.Day {
             && places.allSatisfy { !$0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     }
 
+    @discardableResult
+    public mutating func removeChecklistItem(_ id: UUID) -> Bool {
+        var discarded = Self()
+        return transferChecklistItem(id, to: &discarded)
+    }
+
     mutating func transferChecklistItem(_ id: UUID, to destination: inout Self) -> Bool {
         var sourceLines = editableLines
         guard let block = markdownBlock(for: id, in: sourceLines) else { return false }
@@ -273,9 +279,13 @@ extension Trip.Day {
 
     @discardableResult
     public mutating func appendPlace(_ place: Trip.Place) -> Bool {
+        appendPlace(place, coordinateOrigin: nil)
+    }
+
+    mutating func appendPlace(_ place: Trip.Place, coordinateOrigin: Trip.MapLinkOrigin?) -> Bool {
         if let previous = projectedPlaces.first(where: { $0.id == place.id }) { return previous == place }
         guard !markdownChecklistItems.contains(where: { $0.id == place.id }),
-              appendEntry(id: place.id, source: Self.placeSource(for: place)) else { return false }
+              appendEntry(id: place.id, source: Self.placeSource(for: place, coordinateOrigin: coordinateOrigin)) else { return false }
         places.removeAll { $0.id == place.id }
         places.append(place)
         return true
@@ -431,7 +441,7 @@ extension Trip.Day {
     }
 
     private var legacyMarkdown: String {
-        let locations = places.map(Self.placeSource)
+        let locations = places.map { Self.placeSource(for: $0) }
         let tasks = checklist.map(Self.checklistSource)
         return (locations + tasks).joined(separator: "\n")
     }
@@ -464,14 +474,16 @@ extension Trip.Day {
         return ([marker + (lines.first ?? "")] + lines.dropFirst().map { "  " + $0 }).joined(separator: "\n")
     }
 
-    private static func placeSource(for place: Trip.Place) -> String {
+    private static func placeSource(for place: Trip.Place, coordinateOrigin: Trip.MapLinkOrigin? = nil) -> String {
         var source = checklistSource(for: Trip.ChecklistItem(id: place.id, title: place.title))
         if !place.address.isEmpty {
             source += "\n" + literalLines(place.address).map { "  " + $0 }.joined(separator: "\n")
         }
         if let url = place.url { source += "\n\n  " + Trip.markdownLink(url.absoluteString, url: url) }
         if let coordinate = place.coordinate {
-            source += "\n\n  " + Trip.markdownLink(coordinate.url.absoluteString, url: coordinate.url)
+            let label = coordinate.url.absoluteString
+            source += "\n\n  " + (coordinateOrigin?.markdownLink(label, coordinate: coordinate)
+                                  ?? Trip.markdownLink(label, url: coordinate.url))
         }
         return source
     }

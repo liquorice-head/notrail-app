@@ -158,7 +158,7 @@ private struct TripDayWorkspace: View {
             #if os(macOS)
             ToolbarItem(placement: .navigation) { back }
             #else
-            ToolbarItem(placement: .topBarLeading) { back.labelStyle(.iconOnly) }
+            ToolbarItem(placement: .topBarLeading) { back }
             #endif
             ToolbarItem(placement: .primaryAction) {
                 Button(markdown ? "Preview" : "Markdown", systemImage: markdown ? "list.bullet" : "chevron.left.forwardslash.chevron.right") {
@@ -201,7 +201,7 @@ private struct TripDayWorkspace: View {
     }
 
     private var back: some View {
-        Button("Back to Trip", systemImage: "chevron.left", action: saveAndClose)
+        Button(draft.isEdited ? "Save Day" : "Done", action: saveAndClose)
             .disabled(busy)
             .accessibilityIdentifier("trip-close-day-editor")
     }

@@ -424,11 +424,11 @@ public struct LibraryDisk: Sendable {
             }
             if let current = try readIfPresent(Note.self, from: record(tripID, in: notesDirectory)) {
                 // A handoff deletion can fail after the trip was written. The receipt
-                // survives edits, moves, and removal of the imported bookmark.
+                // survives edits, moves, and removal of imported content.
                 if current.tripShareOperationIDs?.contains(capture.id) == true { return tripID }
                 guard case .existing = capture.destination else { throw Failure.conflict(current) }
                 _ = try editTrip(tripID, revision: current.revision, adding: assets, shareOperation: capture.id) {
-                    try capture.appendBookmark(to: &$0)
+                    try capture.apply(to: &$0)
                 }
                 return tripID
             }
@@ -437,7 +437,7 @@ public struct LibraryDisk: Sendable {
                 throw Failure.missing
             }
             var trip = draft.trip
-            try capture.appendBookmark(to: &trip)
+            try capture.apply(to: &trip)
             var note = Note(title: draft.title, trip: trip)
             note.id = tripID
             note.tripShareOperationIDs = [capture.id]

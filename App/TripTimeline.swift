@@ -87,7 +87,7 @@ struct TripTimeline: View {
         guard !bookingDocuments.isEmpty else { return sections }
         var pending = bookingDocuments[...]
         var result = sections.map { section -> Section in
-            guard reordering == nil, case .checklist(let rows) = section else { return section }
+            guard case .checklist(let rows) = section else { return section }
             var merged: [Row] = []
             for row in rows {
                 if let item = row.topLevelTask, let time = leadingTime(in: item) {
@@ -182,7 +182,7 @@ struct TripTimeline: View {
                         if let toggle {
                             Button { toggle(item.task) } label: {
                                 taskSymbol(item.done)
-                                    .frame(width: 44, height: 40, alignment: .leading)
+                                    .frame(width: 44, height: 44, alignment: .leading)
                                     .contentShape(.rect)
                             }
                             .buttonStyle(.plain)
@@ -191,11 +191,11 @@ struct TripTimeline: View {
                             .accessibilityAddTraits(item.done ? .isSelected : [])
                             .accessibilityIdentifier("trip-timeline-checkbox-\(item.id)")
                         } else {
-                            taskSymbol(item.done).frame(width: 44, height: 40, alignment: .leading)
+                            taskSymbol(item.done).frame(width: 44, height: 44, alignment: .leading)
                         }
                         Button { open(item.task) } label: {
                             HStack {
-                                taskTitle(item, height: 40)
+                                taskTitle(item, height: 44)
                                 if editTask != nil {
                                     Image(systemName: "pencil")
                                         .foregroundStyle(.secondary)
@@ -233,7 +233,7 @@ struct TripTimeline: View {
                     } label: {
                         Image(systemName: bookmarksMode ? "calendar.badge.plus" : "arrow.turn.down.right")
                             .foregroundStyle(bookmarksMode ? accent : .secondary)
-                            .frame(width: 44, height: 40)
+                            .frame(width: 44, height: 44)
                             .contentShape(.rect)
                     }
                     .buttonStyle(.plain)
@@ -256,7 +256,7 @@ struct TripTimeline: View {
             if let toggleBookingDocument, reordering == nil {
                 Button { toggleBookingDocument(document) } label: {
                     taskSymbol(document.isCompleted)
-                        .frame(width: 44, height: 40, alignment: .leading)
+                        .frame(width: 44, height: 44, alignment: .leading)
                         .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
@@ -265,7 +265,7 @@ struct TripTimeline: View {
                 .accessibilityAddTraits(document.isCompleted ? .isSelected : [])
                 .accessibilityIdentifier("trip-booking-document-check-\(document.id.uuidString)")
             } else {
-                taskSymbol(document.isCompleted).frame(width: 44, height: 40, alignment: .leading)
+                taskSymbol(document.isCompleted).frame(width: 44, height: 44, alignment: .leading)
             }
 
             VStack(alignment: .leading, spacing: 5) {

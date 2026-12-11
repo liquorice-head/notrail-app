@@ -326,9 +326,12 @@ private struct ShareCaptureView: View {
     }
 
     private func saveTrip() async {
-        guard let content, !saving, let destination = tripDraft.destination else { return }
+        guard let content, !saving, let destination = tripDraft.destination,
+              let placement = tripDraft.place(in: trips, files: content.files.map(\.attachment)) else { return }
         let title = tripDraft.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !title.isEmpty else { return }
+        let isBooking: Bool
+        if case .booking = placement { isBooking = true } else { isBooking = false }
+        guard isBooking || !title.isEmpty else { return }
         guard let inbox = ShareInbox.shared() else {
             error = String(localized: "Cannot access the shared Notes folder.")
             return
@@ -339,14 +342,15 @@ private struct ShareCaptureView: View {
         error = nil
         do {
             let coordinate: Trip.Coordinate?
-            if let shortMap = links.first(where: TripMapShareLink.isShortURL) {
+            if !isBooking, let shortMap = links.first(where: TripMapShareLink.isShortURL) {
                 coordinate = await TripMapShareLink.coordinate(from: shortMap)
             } else {
                 coordinate = nil
             }
             try await Task.detached(priority: .userInitiated) {
                 try inbox.enqueueTrip(id: captureID, title: title, text: content.tripText, links: links,
-                                      destination: destination, files: content.files, resolvedCoordinate: coordinate)
+                                      destination: destination, files: content.files, resolvedCoordinate: coordinate,
+                                      placement: placement)
             }.value
             removeTemporary()
             finish()

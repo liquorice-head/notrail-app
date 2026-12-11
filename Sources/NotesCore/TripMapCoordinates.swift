@@ -1,4 +1,29 @@
+import CryptoKit
 import Foundation
+
+public extension Trip {
+    /// Identifies the saved web link from which a coordinate was filled.
+    struct MapLinkOrigin: Equatable, Sendable {
+        private let fingerprint: String
+
+        public init(url: URL) {
+            fingerprint = SHA256.hash(data: Data(url.absoluteString.utf8)).map { String(format: "%02x", $0) }.joined()
+        }
+
+        public init?(coordinateMarkdown source: String) {
+            guard let match = source.firstMatch(of: /\(<geo:[^>]+> "notrail:map-source:([0-9a-f]{64})"\)$/) else {
+                return nil
+            }
+            fingerprint = String(match.1)
+        }
+
+        /// The standard Markdown link title leaves the label and geo URL readable by older clients.
+        public func markdownLink(_ title: String, coordinate: Coordinate) -> String {
+            let link = Trip.markdownLink(title, url: coordinate.url)
+            return link.dropLast() + " \"notrail:map-source:\(fingerprint)\")"
+        }
+    }
+}
 
 public extension Trip.Coordinate {
     init?(mapURL url: URL) {

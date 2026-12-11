@@ -1,25 +1,49 @@
 import Foundation
 
 extension ShareInbox {
+    public struct BookingOption: Codable, Equatable, Identifiable, Sendable {
+        public let id: UUID
+        public let title: String
+        public let date: String?
+        public let attachmentID: UUID?
+
+        public init(_ booking: Trip.Booking) {
+            id = booking.id
+            title = booking.title
+            date = booking.startDate ?? booking.endDate
+            attachmentID = booking.attachmentID
+        }
+    }
+
     public struct TripOption: Codable, Equatable, Identifiable, Sendable {
         public var id: UUID
         public var title: String
         public var destination: String
         public var startDate: String
         public var endDate: String
+        private var bookingOptions: [BookingOption]?
 
-        public init(id: UUID, title: String, destination: String, startDate: String, endDate: String) {
+        public init(id: UUID, title: String, destination: String, startDate: String, endDate: String,
+                    bookings: [BookingOption] = []) {
             self.id = id
             self.title = title
             self.destination = destination
             self.startDate = startDate
             self.endDate = endDate
+            bookingOptions = bookings.isEmpty ? nil : bookings
         }
+
+        public var bookings: [BookingOption] { bookingOptions ?? [] }
 
         init?(_ note: Note) {
             guard let trip = note.trip else { return nil }
+            let bookings = trip.bookings.map(BookingOption.init).sorted {
+                if $0.date != $1.date { return ($0.date ?? "9999") < ($1.date ?? "9999") }
+                let order = $0.title.localizedStandardCompare($1.title)
+                return order == .orderedSame ? $0.id.uuidString < $1.id.uuidString : order == .orderedAscending
+            }
             self.init(id: note.id, title: note.title, destination: trip.destination,
-                      startDate: trip.startDate, endDate: trip.endDate)
+                      startDate: trip.startDate, endDate: trip.endDate, bookings: bookings)
         }
     }
 
@@ -46,6 +70,12 @@ extension ShareInbox {
         case new(NewTrip)
     }
 
+    public enum TripPlacement: Codable, Equatable, Sendable {
+        case bookmarks
+        case day(String)
+        case booking(UUID, replacing: UUID?)
+    }
+
     struct TripCapture: Codable, Sendable {
         let id: UUID
         let destination: TripDestination
@@ -54,6 +84,8 @@ extension ShareInbox {
         let links: [URL]
         let attachments: [Attachment]
         let resolvedCoordinate: Trip.Coordinate?
+        // Older queued shares omit placement and still belong in Bookmarks.
+        let placement: TripPlacement?
 
         var tripID: UUID {
             switch destination {
@@ -62,84 +94,63 @@ extension ShareInbox {
             }
         }
 
-        func appendBookmark(to trip: inout Trip) throws {
+        func apply(to trip: inout Trip) throws {
+            switch placement ?? .bookmarks {
+            case .bookmarks:
+                try appendItem(to: &trip.bookmarks)
+            case .day(let date):
+                guard trip.dateKeys.contains(date) else { throw Failure() }
+                var day = trip.days[date] ?? Trip.Day()
+                try appendItem(to: &day)
+                trip.days[date] = day
+            case .booking(let bookingID, let replaced):
+                guard attachments.count == 1, let attachment = attachments.first,
+                      let index = trip.bookings.firstIndex(where: { $0.id == bookingID }),
+                      trip.bookings[index].attachmentID == replaced else { throw Failure() }
+                trip.bookings[index].attachmentID = attachment.id
+            }
+        }
+
+        private func appendItem(to day: inout Trip.Day) throws {
             let caption = title.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !caption.isEmpty else { throw Failure() }
-            var bookmark = trip.bookmarks
             var webLinks: [URL] = []
             for link in links where Self.isWebLink(link) && !webLinks.contains(link) {
                 webLinks.append(link)
             }
-            let coordinate = links.lazy.compactMap(Self.mapCoordinate(in:)).first ?? resolvedCoordinate
-            if coordinate != nil {
-                let place = Trip.Place(id: id, title: caption, url: webLinks.first, coordinate: coordinate)
-                guard bookmark.appendPlace(place) else { throw Failure() }
-                if !webLinks.isEmpty { webLinks.removeFirst() }
+            let explicit = links.lazy.compactMap { link -> (URL, Trip.Coordinate)? in
+                Trip.Coordinate(mapURL: link).map { (link, $0) }
+            }.first
+            if let coordinate = explicit?.1 ?? resolvedCoordinate {
+                let originURL = explicit.map { Self.isWebLink($0.0) ? $0.0 : nil }
+                    ?? webLinks.first(where: TripMapShareLink.isShortURL)
+                let place = Trip.Place(id: id, title: caption, url: originURL ?? webLinks.first, coordinate: coordinate)
+                guard day.appendPlace(place, coordinateOrigin: originURL.map(Trip.MapLinkOrigin.init(url:))) else { throw Failure() }
+                webLinks.removeAll { $0 == place.url }
             } else {
-                guard bookmark.appendChecklistItem(.init(id: id, title: caption)) else { throw Failure() }
+                guard day.appendChecklistItem(.init(id: id, title: caption)) else { throw Failure() }
             }
 
             let description = text.trimmingCharacters(in: .whitespacesAndNewlines)
             if !description.isEmpty {
                 let literal = description.components(separatedBy: .newlines).map(WebClipNote.markdownLiteral).joined(separator: "\n")
-                guard bookmark.appendChecklistDetail(literal, to: id) else { throw Failure() }
+                guard day.appendChecklistDetail(literal, to: id) else { throw Failure() }
             }
             for link in webLinks {
                 let label = link.host ?? link.absoluteString
-                guard bookmark.appendChecklistDetail(Trip.markdownLink(label, url: link), to: id) else { throw Failure() }
+                guard day.appendChecklistDetail(Trip.markdownLink(label, url: link), to: id) else { throw Failure() }
             }
             for attachment in attachments {
                 let link = URL(string: "attachment:\(attachment.id.uuidString)")!
-                guard bookmark.appendChecklistDetail(Trip.markdownLink(attachment.name, url: link), to: id) else {
+                guard day.appendChecklistDetail(Trip.markdownLink(attachment.name, url: link), to: id) else {
                     throw Failure()
                 }
             }
-            trip.bookmarks = bookmark
         }
 
         private static func isWebLink(_ url: URL) -> Bool {
             ["http", "https"].contains(url.scheme?.lowercased() ?? "") && url.host != nil
                 && url.user == nil && url.password == nil
-        }
-
-        private static func mapCoordinate(in url: URL) -> Trip.Coordinate? {
-            if let point = Trip.Coordinate(geoURL: url) { return point }
-            guard isWebLink(url), let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-                  let host = components.host?.lowercased() else { return nil }
-            let fields = components.queryItems ?? []
-
-            func point(_ names: [String], longitudeFirst: Bool = false) -> Trip.Coordinate? {
-                for name in names {
-                    for field in fields where field.name.lowercased() == name {
-                        if let value = field.value, let coordinate = coordinatePair(value, longitudeFirst: longitudeFirst) {
-                            return coordinate
-                        }
-                    }
-                }
-                return nil
-            }
-
-            if host == "maps.apple.com" {
-                // A frame center can be unrelated to a shared pin.
-                return point(["coordinate", "ll"])
-            }
-            if (host == "maps.google.com" || host == "www.google.com" || host == "google.com"),
-               components.path == "/maps" || components.path.hasPrefix("/maps/") || host == "maps.google.com" {
-                return point(["query", "q"])
-            }
-            if host == "yandex.com" || host == "yandex.ru" || host == "www.yandex.com" || host == "www.yandex.ru" {
-                return point(["pt"], longitudeFirst: true)
-            }
-            return nil
-        }
-
-        private static func coordinatePair(_ text: String, longitudeFirst: Bool) -> Trip.Coordinate? {
-            let fields = text.split(separator: ",", omittingEmptySubsequences: false)
-            guard fields.count == 2,
-                  let first = Double(fields[0].trimmingCharacters(in: .whitespaces)),
-                  let second = Double(fields[1].trimmingCharacters(in: .whitespaces)) else { return nil }
-            return longitudeFirst ? Trip.Coordinate(latitude: second, longitude: first)
-                : Trip.Coordinate(latitude: first, longitude: second)
         }
     }
 }

@@ -9,6 +9,7 @@ struct TripDatesEditor: View {
     @State private var end: Date
     @State private var saveError: String?
     private let editing: Bool
+    private let existingTrip: Trip?
     private let save: (String, Trip) throws -> Void
 
     init(title: String = "", trip: Trip? = nil, save: @escaping (String, Trip) throws -> Void) {
@@ -19,12 +20,22 @@ struct TripDatesEditor: View {
         _start = State(initialValue: start)
         _end = State(initialValue: trip.flatMap { Trip.calendarDate($0.endDate) } ?? start)
         editing = trip != nil
+        existingTrip = trip
         self.save = save
     }
 
     private var draft: Trip {
         Trip(destination: destination.trimmingCharacters(in: .whitespacesAndNewlines),
              startDate: Trip.dateKey(for: start), endDate: Trip.dateKey(for: end))
+    }
+
+    private var outsideDates: [String] {
+        guard let existingTrip else { return [] }
+        let original = Set(existingTrip.dateKeys)
+        let visible = Set(draft.dateKeys)
+        let busyDates = Set(existingTrip.days.filter { !$0.value.markdownSource.isEmpty }.keys)
+            .union(existingTrip.bookings.flatMap { [$0.startDate, $0.endDate].compactMap { $0 } })
+        return original.subtracting(visible).intersection(busyDates).sorted()
     }
 
     var body: some View {
@@ -34,6 +45,18 @@ struct TripDatesEditor: View {
                 TextField("Destination", text: $destination)
                 DatePicker("Start", selection: $start, displayedComponents: .date)
                 DatePicker("End", selection: $end, in: start..., displayedComponents: .date)
+                if !outsideDates.isEmpty {
+                    Section("Plans Outside These Dates") {
+                        ForEach(outsideDates, id: \.self) { day in
+                            if let date = Trip.calendarDate(day) {
+                                Text(date, format: .dateTime.weekday(.wide).month(.abbreviated).day())
+                            }
+                        }
+                        Text("These plans remain saved. Expand the trip dates to show them in the itinerary.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                }
             }
             .formStyle(.grouped)
             .navigationTitle(editing ? "Edit Trip" : "New Trip")
