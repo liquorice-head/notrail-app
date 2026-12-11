@@ -279,6 +279,54 @@ struct MacNoteDocument {
         }.joined(separator: "\n")
     }
 
+    func insertingAttachments(_ attachments: [Attachment], at location: Int?,
+                              preservingTitle: Bool) -> (body: String, caret: Int) {
+        let fragment = attachments.map { attachment in
+            let name = NoteInlineText.escaped(attachment.name.components(separatedBy: .newlines).joined(separator: " "))
+            return "[\(name)](attachment:\(attachment.id.uuidString))"
+        }.joined(separator: "\n\n")
+        guard !source.isEmpty else { return (fragment, MacNoteDocument(fragment).attributed.length) }
+
+        let title = preservingTitle ? bodyTitlePart?.block : nil
+        let lines = source.components(separatedBy: "\n")
+        var row = lines.count
+        if let location, (0...attributed.length).contains(location), let part = part(at: location) {
+            let insideContent = location > part.content.location && location < NSMaxRange(part.content)
+            if insideContent, part.block.kind == .paragraph, !part.placeholder, part.attachmentID == nil,
+               part.block.id != title?.id,
+               let split = pastingMarkdown(fragment, in: NSRange(location: location, length: 0)) {
+                return split
+            }
+            // Keep structural blocks and the imported title intact.
+            row = part.placeholder || location <= part.content.location ? part.block.lines.lowerBound : part.block.lines.upperBound
+            if let title { row = max(row, title.lines.upperBound) }
+        }
+        if let last = parts.last(where: { !$0.placeholder })?.block, last.kind == .code,
+           row >= last.lines.upperBound, Self.isUnclosedFence(last) {
+            row = last.lines.lowerBound
+        }
+        let before = lines[..<row]
+        let after = lines[row...]
+        let needsSeparator: (String?) -> Bool = { line in
+            line?.allSatisfy(\.isWhitespace) == false
+        }
+        var prefix = Array(before)
+        if needsSeparator(before.last) { prefix.append("") }
+        prefix.append(fragment)
+        let inserted = prefix.joined(separator: "\n")
+        if needsSeparator(after.first) { prefix.append("") }
+        prefix.append(contentsOf: after)
+        return (prefix.joined(separator: "\n"), MacNoteDocument(inserted).attributed.length)
+    }
+
+    private static func isUnclosedFence(_ block: MarkdownBlock) -> Bool {
+        let lines = block.raw.components(separatedBy: "\n")
+        let opening = lines[0].trimmingCharacters(in: .whitespaces)
+        let fence = opening.prefix { $0 == opening.first }
+        let closing = lines.last?.trimmingCharacters(in: .whitespaces) ?? ""
+        return lines.count == 1 || closing.count < fence.count || !closing.allSatisfy { $0 == opening.first }
+    }
+
     func pastingMarkdown(_ markdown: String, in range: NSRange) -> (body: String, caret: Int)? {
         let fragment = MarkdownFrontMatter.body(in: markdown)
         guard range.location >= 0, NSMaxRange(range) <= attributed.length,

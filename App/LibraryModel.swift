@@ -22,14 +22,20 @@ enum NoteOrganizationAction {
 @MainActor @Observable
 final class LibraryModel {
     let disk: LibraryDisk
+    let suggestions: LibrarySuggestions
     private let shareInbox: ShareInbox?
     private(set) var snapshot = LibrarySnapshot()
     private(set) var ready = false
     var error: String?
     var spotlightNote: UUID?
+    var tripNavigation: TripNavigationLink?
     var voiceBusy = Set<UUID>()
     var voiceStatus: [UUID: String] = [:]
     var voiceCapture: VoiceCaptureSession?
+    var voiceRecordingToReveal: UUID?
+    var voiceRecordingTranscriptStatus: [NoteVoiceRecordingID: VoiceRecordingTranscriptStatus] = [:]
+    var voiceRecordingInsertion: NoteEditHistory.RecordingInsertion?
+    var tripDayDrafts: [TripDayDraft.ID: TripDayDraft] = [:]
     private var pending = Set<UUID>()
     private var saveTasks: [UUID: Task<Void, Never>] = [:]
     private var openNotes: [UUID: OpenNote] = [:]
@@ -56,6 +62,7 @@ final class LibraryModel {
     init(disk: LibraryDisk = LibraryDisk(root: LibraryDisk.defaultRoot()), shareInbox: ShareInbox? = nil,
          allowsCloudSync: Bool = false) {
         self.disk = disk
+        suggestions = LibrarySuggestions(disk: disk)
         self.shareInbox = shareInbox
         self.allowsCloudSync = allowsCloudSync
     }
@@ -117,6 +124,7 @@ final class LibraryModel {
                 }
             }
             snapshot = loaded
+            suggestions.replaceNotes(loaded.notes)
             ready = true
             publishShareFolders()
             prepareStartupSearch(loaded.notes)
@@ -164,9 +172,10 @@ final class LibraryModel {
             let foldersChanged = snapshot.folders != fresh.folders
             snapshot.folders = fresh.folders
             snapshot.defaultSaveFolderID = fresh.defaultSaveFolderID
-            publishShareFolders()
             snapshot.appearance = fresh.appearance
             snapshot.notes = merged
+            suggestions.replaceNotes(merged)
+            publishShareFolders()
             searchIndex = preparedSearch
             generation += 1
             for note in changed { openNotes[note.id] = nil }
@@ -201,8 +210,8 @@ final class LibraryModel {
 
     private func publishShareFolders() {
         guard let shareInbox else { return }
-        let catalog = ShareInbox.Catalog(folders: snapshot.folders.filter { !$0.isTrips },
-                                         defaultFolderID: snapshot.defaultSaveFolderID)
+        let catalog = ShareInbox.Catalog(folders: snapshot.folders, defaultFolderID: snapshot.defaultSaveFolderID,
+                                         notes: snapshot.notes)
         guard publishedShareCatalog != catalog else { return }
         do {
             try shareInbox.writeCatalog(catalog)
@@ -263,6 +272,46 @@ final class LibraryModel {
         } catch LibraryDisk.Failure.conflict(let current) {
             recordTripSave(current)
             throw LibraryDisk.Failure.conflict(current)
+        }
+    }
+
+    func saveTripDay(_ draft: TripDayDraft) async throws {
+        let id = draft.id
+        let day = draft.day
+        let references = day.referencedAttachmentIDs
+        let files = draft.files.filter { references.contains($0.attachment.id) }
+        guard let current = record(id.trip), current.trip != nil else { throw CocoaError(.fileNoSuchFile) }
+        let base = draft.base
+        let update: @Sendable (inout Trip) throws -> Void = { trip in
+            if case .day(let date) = id.location, !trip.dateKeys.contains(date) {
+                throw TripDaySaveError.dayChanged
+            }
+            guard trip.day(at: id.location) == base, trip.setDay(day, at: id.location) else {
+                throw TripDaySaveError.dayChanged
+            }
+        }
+        if files.isEmpty {
+            try updateTrip(id.trip, revision: current.revision, update)
+            return
+        }
+        let disk = disk
+        do {
+            let saved = try await Task.detached(priority: .userInitiated) {
+                try disk.attachToTrip(id.trip, revision: current.revision,
+                                      attachments: files.map { ($0.attachment, $0.document.url) }, update)
+            }.value
+            recordTripSave(saved)
+        } catch LibraryDisk.Failure.conflict(let current) {
+            recordTripSave(current)
+            throw LibraryDisk.Failure.conflict(current)
+        }
+    }
+
+    private enum TripDaySaveError: LocalizedError {
+        case dayChanged
+
+        var errorDescription: String? {
+            AppLocalization.text("This checklist changed while you were editing. Your draft is still open.")
         }
     }
 
@@ -383,6 +432,28 @@ final class LibraryModel {
     func voiceOperationResult(_ id: UUID) -> UUID? {
         snapshot.notes.first { $0.voiceOperationIDs?.contains(id) == true }?.id
             ?? snapshot.folders.first { $0.voiceOperationIDs?.contains(id) == true }?.id
+    }
+
+    func attachVoiceRecording(_ job: VoiceCaptureJob, audio: URL) throws -> UUID {
+        guard let id = job.noteID else { throw VoiceFailure.saving }
+        flush(id)
+        guard !pending.contains(id) else { throw VoiceFailure.saving }
+        let (saved, previous) = try disk.attachVoiceRecording(job, audio: audio)
+        if let previous, let attachment = NoteAttachmentRemoval(snapshotOf: saved, id: job.attachment.id) {
+            voiceRecordingInsertion = .init(noteID: id, before: .init(previous), after: .init(saved), attachment: attachment)
+        }
+        put(saved)
+        indexNote(saved)
+        return saved.id
+    }
+
+    func saveVoiceRecordingTranscript(_ transcript: String, attachmentID: UUID, noteID: UUID) throws {
+        flush(noteID)
+        guard !pending.contains(noteID) else { throw VoiceFailure.saving }
+        guard let saved = try disk.saveVoiceRecordingTranscript(transcript, attachmentID: attachmentID,
+                                                                noteID: noteID) else { return }
+        put(saved)
+        indexNote(saved)
     }
 
     func flush(_ id: UUID) {
@@ -580,6 +651,7 @@ final class LibraryModel {
         do {
             try disk.markOpened(id, at: now)
             put(note, saved: false)
+            suggestions.recordOpen(note, at: now)
         } catch { self.error = AppLocalization.message(for: error) }
     }
 
@@ -623,6 +695,7 @@ final class LibraryModel {
             for id in removed { searchIndex.remove(id) }
             for note in fresh.notes where !note.isActive || note.sealed != nil { searchIndex.remove(note.id) }
             snapshot = fresh
+            suggestions.replaceNotes(fresh.notes)
             publishShareFolders()
             generation += 1
             indexNotes(fresh.notes, removing: removed)
@@ -721,16 +794,19 @@ final class LibraryModel {
             }
             edit(id) { $0.attachments.append(attachment) }
             flush(id)
-            if UTType(attachment.type)?.conforms(to: .image) == true {
-                let file = disk.attachmentURL(attachment)
-                let recognized = await Task.detached(priority: .utility) { ImageText.recognize(file) }.value
-                if let recognized, !recognized.isEmpty {
-                    edit(id) { note in
-                        if let index = note.attachments.firstIndex(where: { $0.id == attachment.id }) {
-                            note.attachments[index].recognizedText = recognized
-                        }
-                    }
-                }
+            await recognizeAttachmentText(attachment, in: id)
+        }
+    }
+
+    func recognizeAttachmentText(_ attachment: Attachment, in id: UUID) async {
+        guard UTType(attachment.type)?.conforms(to: .image) == true else { return }
+        let file = disk.attachmentURL(attachment)
+        let recognized = await Task.detached(priority: .utility) { ImageText.recognize(file) }.value
+        guard let recognized, !recognized.isEmpty,
+              editableNote(id)?.attachments.contains(where: { $0.id == attachment.id }) == true else { return }
+        edit(id) { note in
+            if let index = note.attachments.firstIndex(where: { $0.id == attachment.id }) {
+                note.attachments[index].recognizedText = recognized
             }
         }
     }
@@ -850,6 +926,8 @@ final class LibraryModel {
         } else {
             snapshot.notes.insert(note, at: 0)
         }
+        suggestions.update(note)
+        if note.trip != nil { publishShareFolders() }
         generation += 1
         if saved { queueCloudChanges() }
     }

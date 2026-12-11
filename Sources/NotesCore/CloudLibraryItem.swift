@@ -62,6 +62,8 @@ public enum CloudLibraryItem: Codable, Sendable {
             // Opening a note and receiving a new local revision do not change its cloud version.
             note.lastOpened = nil
             note.revision = 0
+            try CloudNoteCompatibility.project(&note)
+            encoder.userInfo[CloudNoteCompatibility.projectTrip] = true
             LegacyLibraryMetadata.encodeChecklistSorting(in: &note)
             return try encoder.encode(Self.note(note))
         case .folder(var folder):
@@ -85,6 +87,7 @@ public enum CloudLibraryItem: Codable, Sendable {
         switch self {
         case .note(var note):
             LegacyLibraryMetadata.restoreChecklistSorting(in: &note)
+            CloudNoteCompatibility.restore(&note)
             return .note(note)
         case .folder(var folder):
             LegacyLibraryMetadata.restoreFolderRedirect(in: &folder)

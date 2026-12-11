@@ -7,6 +7,7 @@ public struct VoiceCaptureJob: Codable, Equatable, Sendable, Identifiable {
     public var folderID: UUID?
     public var noteID: UUID?
     public var language: String
+    public var attachesToNote: Bool?
     public var transcript = ""
     public var clarification = ""
     public var command: VoiceCommand?
@@ -15,11 +16,12 @@ public struct VoiceCaptureJob: Codable, Equatable, Sendable, Identifiable {
     public var message: String?
     public let attachment: Attachment
 
-    public init(folderID: UUID?, noteID: UUID?, language: String) {
+    public init(folderID: UUID?, noteID: UUID?, language: String, attachesToNote: Bool? = nil) {
         id = UUID()
         self.folderID = folderID
         self.noteID = noteID
         self.language = language
+        self.attachesToNote = attachesToNote
         attachment = Attachment(name: "Recording.m4a", type: "public.mpeg-4-audio")
     }
 }

@@ -31,3 +31,13 @@
 "Source" = "Источник";
 "Optional" = "Необязательно";
 "Enter a page URL beginning with https:// or http://." = "Укажите адрес страницы, начинающийся с https:// или http://.";
+"Trip" = "Поездка";
+"Note" = "Заметка";
+"Add to Trip" = "Добавить в поездку";
+"Saved to Bookmarks" = "Сохранится в закладки";
+"New Trip" = "Новая поездка";
+"Trip Name" = "Название поездки";
+"Destination" = "Место назначения";
+"Start Date" = "Дата начала";
+"End Date" = "Дата окончания";
+"Could not add to the trip." = "Не удалось добавить в поездку.";

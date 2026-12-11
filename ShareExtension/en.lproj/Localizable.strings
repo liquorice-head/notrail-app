@@ -31,3 +31,13 @@
 "Source" = "Source";
 "Optional" = "Optional";
 "Enter a page URL beginning with https:// or http://." = "Enter a page URL beginning with https:// or http://.";
+"Trip" = "Trip";
+"Note" = "Note";
+"Add to Trip" = "Add to Trip";
+"Saved to Bookmarks" = "Saved to Bookmarks";
+"New Trip" = "New Trip";
+"Trip Name" = "Trip Name";
+"Destination" = "Destination";
+"Start Date" = "Start Date";
+"End Date" = "End Date";
+"Could not add to the trip." = "Could not add to the trip.";

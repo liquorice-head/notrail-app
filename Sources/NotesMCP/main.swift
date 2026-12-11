@@ -61,10 +61,11 @@ func allowsWrites() -> Bool {
 }
 
 enum ToolFailure: LocalizedError {
-    case invalidArguments, invalidPDF, unavailable, conflict
+    case invalidArguments, invalidAttachment, invalidPDF, unavailable, conflict
     var errorDescription: String? {
         switch self {
         case .invalidArguments: "The tool arguments are invalid."
+        case .invalidAttachment: "The attachment must be a readable local file."
         case .invalidPDF: "The attachment must be a readable local PDF file."
         case .unavailable: "The note or operation is unavailable."
         case .conflict: "The note changed. Read it again before updating."

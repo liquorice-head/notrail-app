@@ -351,6 +351,10 @@ struct LibraryView: View {
     @EnvironmentObject private var homeScreen: HomeScreenSceneDelegate
     #endif
     @AppStorage("showVoiceCapture") private var showVoiceCapture = true
+    @AppStorage(LibrarySuggestions.visibilityPreference) private var showNow = true
+    @AppStorage("libraryNowExpanded") private var nowExpanded = true
+    @State private var suggestedDocument: TripDocumentReference?
+    @State private var suggestionViewID = UUID()
     @AppStorage("showLibraryRecent") private var showRecent = true
     @AppStorage("showLibraryFolders") private var showFolders = true
     @AppStorage("showLibraryTags") private var showTags = true
@@ -427,6 +431,13 @@ struct LibraryView: View {
             }
         }
         .sheet(isPresented: $creatingTrip) { newTripSheet }
+        .sheet(item: $suggestedDocument) { TripDocumentSheet(document: $0) }
+        .onChange(of: showsSuggestionLibrary, initial: true) { _, visible in
+            library.suggestions.setLibraryVisible(visible, id: suggestionViewID)
+        }
+        .onDisappear {
+            library.suggestions.setLibraryVisible(false, id: suggestionViewID)
+        }
         .focusedSceneValue(\.libraryKeyboardActions, keyboardActions)
         .environment(\.librarySearchFocused, librarySearchFocused)
         #if os(macOS)
@@ -532,6 +543,11 @@ struct LibraryView: View {
         }
         .onOpenURL { url in
             guard url.scheme == "notesprototype" else { return }
+            if let link = TripNavigationLink(url: url) {
+                library.tripNavigation = link
+                library.spotlightNote = link.tripID
+                return
+            }
             if let id = NoteInternalLink.noteID(in: url) {
                 library.spotlightNote = id
                 return
@@ -578,7 +594,9 @@ struct LibraryView: View {
                 ZStack(alignment: .bottom) {
                     if let target = recording {
                         VoiceCapture(session: target, bottomInset: geometry.safeAreaInsets.bottom,
-                                     onSave: open, onClose: { recording = nil })
+                                     onSave: { id in
+                                         if !target.attachesToNote || currentVoiceNote != id { open(id) }
+                                     }, onClose: { recording = nil })
                             .id(target.id)
                             .transition(reduceMotion ? .opacity : .asymmetric(
                                 insertion: .offset(y: 28).combined(with: .opacity),
@@ -631,6 +649,16 @@ struct LibraryView: View {
         #else
         UIDevice.current.userInterfaceIdiom == .pad && sizeClass == .regular
         #endif
+    }
+
+    private var showsSuggestionLibrary: Bool {
+        guard library.ready, showNow, !isEditingLibrary, !isSelecting else { return false }
+        if desktop { return desktopCollection == .all }
+        return libraryPath.isEmpty && query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var hasSuggestions: Bool {
+        library.suggestions.ticket != nil || !library.suggestions.notes.isEmpty
     }
 
     private var targetFolder: UUID? {
@@ -806,6 +834,8 @@ struct LibraryView: View {
 
     @ViewBuilder private func desktopSection(_ section: LibrarySection, selectedFolder: UUID?) -> some View {
         switch section {
+        case .now:
+            EmptyView()
         case .pinned:
             sidebarSection("Pinned", section: .pinned, expanded: $pinsExpanded) {
                 let pins = NoteCollection.all.pinnedNotes(in: library.snapshot.notes)
@@ -1292,6 +1322,18 @@ struct LibraryView: View {
     }
 
     @ViewBuilder private func desktopRows(_ notes: [Note], collection: NoteCollection, storage: StorageSection?) -> some View {
+        if showNow && hasSuggestions && collection == .all && !isSelecting {
+            Section {
+                nowRows
+            } header: {
+                Text("Now")
+                    .font(.headline)
+                    .foregroundStyle(.primary)
+                    .textCase(nil)
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("library-now-section")
+            }
+        }
         let children = childFolders(in: collection)
         if notes.isEmpty && children.isEmpty && (collection != .all || pinnedFolders.isEmpty) {
             if let storage { emptyStorage(storage) }
@@ -1381,6 +1423,7 @@ struct LibraryView: View {
     @ViewBuilder private var homeSections: some View {
         let sections = LibrarySection.ordered(sectionOrder).filter { section in
             switch section {
+            case .now: showNow && hasSuggestions
             case .pinned: !pinnedFolders.isEmpty || library.snapshot.notes.contains(where: NoteCollection.all.isPinned)
             case .recent: showRecent
             case .folders: showFolders
@@ -1395,6 +1438,10 @@ struct LibraryView: View {
 
     @ViewBuilder private func homeSection(_ section: LibrarySection) -> some View {
         switch section {
+        case .now:
+            homeDisclosureSection("Now", section: .now, expanded: $nowExpanded, identifier: "library-now-section") {
+                nowRows
+            }
         case .pinned:
             let pinned = NoteCollection.all.pinnedNotes(in: library.snapshot.notes)
             let folders = pinnedFolders
@@ -1505,11 +1552,16 @@ struct LibraryView: View {
         }
     }
 
-    private func homeDisclosureSection<Content: View>(
+    @ViewBuilder private func homeDisclosureSection<Content: View>(
         _ title: LocalizedStringKey, section: LibrarySection,
         expanded: Binding<Bool>, identifier: String, @ViewBuilder content: () -> Content
     ) -> some View {
-        Section {
+        let header = LibrarySectionHeader(title: title, section: section, expanded: expanded,
+                                          order: $sectionOrder, reorder: sectionReorder)
+            .modifier(folderRootDrop(section))
+            .font(.headline)
+            .accessibilityIdentifier(identifier)
+        let disclosure = Section {
             if expanded.wrappedValue {
                 content()
                     #if os(iOS)
@@ -1517,12 +1569,18 @@ struct LibraryView: View {
                     #endif
             }
         } header: {
-            LibrarySectionHeader(title: title, section: section, expanded: expanded,
-                                 order: $sectionOrder, reorder: sectionReorder)
-                .modifier(folderRootDrop(section))
-                .font(.headline)
-                .accessibilityIdentifier(identifier)
+            header
         }
+        #if os(iOS)
+        if usesPhoneLibraryCards && !expanded.wrappedValue {
+            // Inset-grouped lists paint the spacing below an empty section.
+            disclosure.listSectionSpacing(.custom(0))
+        } else {
+            disclosure
+        }
+        #else
+        disclosure
+        #endif
     }
 
     private func sectionPlaceholder(_ title: LocalizedStringKey) -> some View {
@@ -1557,10 +1615,15 @@ struct LibraryView: View {
 
     private var libraryVisibilitySections: some View {
         ForEach(LibrarySection.ordered(sectionOrder).filter { section in
-            [.recent, .folders, .tags].contains(section)
+            switch section {
+            case .now, .recent, .folders, .tags: true
+            default: false
+            }
         }) { section in
             Section {
                 switch section {
+                case .now:
+                    libraryVisibilityToggle("Now", symbol: "sparkle", isOn: $showNow, id: "now")
                 case .recent:
                     libraryVisibilityToggle("Recents", symbol: "clock", isOn: $showRecent, id: "recent")
                 case .folders:
@@ -1587,6 +1650,45 @@ struct LibraryView: View {
                 }
             }
         }
+    }
+
+    @ViewBuilder private var nowRows: some View {
+        if let ticket = library.suggestions.ticket {
+            Button {
+                openSuggestedDocument(ticket)
+            } label: {
+                LibraryNowTripRow(ticket: ticket)
+            }
+            .buttonStyle(.plain)
+            .selectionDisabled()
+            .accessibilityIdentifier("library-now-ticket")
+        }
+        ForEach(library.suggestions.notes, id: \.noteID) { suggestion in
+            if let note = library.record(suggestion.noteID), note.isActive, note.sealed == nil {
+                Button {
+                    if desktop { selected = note.id }
+                    else { libraryPath.append(.note(note.id)) }
+                } label: {
+                    LibraryNowRow(title: note.displayTitle(in: locale), detail: suggestion.reason.detail(in: locale),
+                                  symbol: "note.text", destinationSymbol: "chevron.right")
+                }
+                .buttonStyle(.plain)
+                .selectionDisabled()
+                .accessibilityIdentifier("library-now-note")
+            }
+        }
+    }
+
+    private func openSuggestedDocument(_ ticket: TripSuggestions.Match) {
+        guard let note = library.record(ticket.noteID), note.isActive, note.sealed == nil,
+              let attachment = note.attachments.first(where: { $0.id == ticket.attachment.id }),
+              let document = TripDocumentReference(attachment: attachment, disk: library.disk)
+        else {
+            library.error = locale.localized("This attachment is not downloaded yet.")
+            return
+        }
+        library.markOpened(note.id)
+        suggestedDocument = document
     }
 
     private func libraryVisibilityToggle(
@@ -2391,7 +2493,7 @@ struct LibraryView: View {
     }
 
     private var selectedNoteHasActions: Bool {
-        guard let selected, let note = library.editableNote(selected) else { return false }
+        guard let selected, let note = library.editableNote(selected), note.trip == nil else { return false }
         return note.expiresAt == nil
     }
 
@@ -2639,7 +2741,18 @@ struct LibraryView: View {
     private func openExternalNoteIfReady() {
         guard library.ready, let id = library.spotlightNote else { return }
         library.spotlightNote = nil
-        if library.record(id)?.isActive == true { open(id) }
+        guard let note = library.record(id), note.isActive else {
+            if library.tripNavigation?.tripID == id { library.tripNavigation = nil }
+            return
+        }
+        if library.tripNavigation?.tripID == id {
+            guard note.trip != nil else {
+                library.tripNavigation = nil
+                return
+            }
+            if desktop ? selected == id : libraryPath.last == .note(id) { return }
+        }
+        open(id)
     }
 
     private func makeNote() {

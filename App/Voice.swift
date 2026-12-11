@@ -238,6 +238,7 @@ final class VoiceCaptureSession: Identifiable {
     let folder: UUID?
     let note: UUID?
     let language: VoiceLanguage
+    let attachesToNote: Bool
     var recorder = Recorder()
     private(set) var working = false
     private(set) var message: String?
@@ -262,7 +263,8 @@ final class VoiceCaptureSession: Identifiable {
     var hasAudio: Bool { job != nil || recorder.file != nil }
     var recoveryMessage: String? { completed ? nil : message }
 
-    init(library: LibraryModel, folder: UUID? = nil, note: UUID? = nil, restoring job: VoiceCaptureJob? = nil,
+    init(library: LibraryModel, folder: UUID? = nil, note: UUID? = nil, attachesToNote: Bool = false,
+         restoring job: VoiceCaptureJob? = nil,
          services: Services = .live) {
         self.library = library
         self.services = services
@@ -270,16 +272,21 @@ final class VoiceCaptureSession: Identifiable {
         id = job?.id ?? UUID()
         self.folder = job?.folderID ?? folder
         self.note = job?.noteID ?? note
+        self.attachesToNote = job?.attachesToNote ?? attachesToNote
         language = VoiceLanguage(rawValue: job?.language ?? UserDefaults.standard.string(forKey: "voiceLanguage") ?? "ru-RU") ?? .russian
         self.job = job
         transcript = job?.transcript ?? ""
         clarification = job?.clarification ?? ""
         message = job.flatMap(VoiceProcessingMessage.restored(from:))
-        if let job, let command = job.command,
+        if let job, self.attachesToNote || job.command != nil,
            job.state == .completed || library.voiceOperationResult(job.id) != nil {
             completed = true
-            resultID = command.kind == .create_folder ? nil : job.resultID ?? library.voiceOperationResult(job.id)
-            summarize(command)
+            resultID = job.command?.kind == .create_folder ? nil : job.resultID ?? library.voiceOperationResult(job.id)
+            if self.attachesToNote {
+                summarizeAttachment()
+            } else if let command = job.command {
+                summarize(command)
+            }
         }
     }
 
@@ -330,7 +337,8 @@ final class VoiceCaptureSession: Identifiable {
     private func checkpoint() throws {
         guard job == nil else { return }
         guard let audio = recorder.file else { throw VoiceFailure.recording }
-        let saved = VoiceCaptureJob(folderID: folder, noteID: note, language: language.rawValue)
+        let saved = VoiceCaptureJob(folderID: folder, noteID: note, language: language.rawValue,
+                                    attachesToNote: attachesToNote ? true : nil)
         try store.checkpoint(saved, audio: audio)
         job = saved
         recorder.clear()
@@ -396,6 +404,10 @@ final class VoiceCaptureSession: Identifiable {
 
     private func process() async throws {
         guard let job else { throw VoiceFailure.recording }
+        if attachesToNote {
+            try await processAttachment(job)
+            return
+        }
         if library.voiceOperationResult(job.id) == nil {
             background?.update(0, subtitle: "Transcribing recording")
             if transcript.isEmpty {
@@ -414,6 +426,49 @@ final class VoiceCaptureSession: Identifiable {
         }
         guard let command = self.job?.command else { throw VoiceFailure.saving }
         try await apply(command)
+    }
+
+    private func processAttachment(_ job: VoiceCaptureJob) async throws {
+        if library.voiceOperationResult(job.id) == nil, transcript.isEmpty {
+            background?.update(0, subtitle: "Transcribing recording")
+            do {
+                let recognized = try await services.transcribe(store.audioURL(for: job), language.rawValue)
+                try Task.checkCancellation()
+                if !recognized.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    transcript = recognized
+                }
+            } catch {
+                try Task.checkCancellation()
+                // Recognition failure must not discard a finished recording.
+            }
+            if !transcript.isEmpty {
+                self.job?.transcript = transcript
+                try persist()
+            }
+        }
+        try applyAttachment()
+    }
+
+    private func applyAttachment() throws {
+        guard let job else { throw VoiceFailure.recording }
+        try Task.checkCancellation()
+        background?.update(2, subtitle: "Saving result")
+        resultID = try library.voiceOperationResult(job.id) ?? library.attachVoiceRecording(job, audio: store.audioURL(for: job))
+        self.job?.resultID = resultID
+        self.job?.state = .completed
+        self.job?.message = nil
+        try persist()
+        completed = true
+        library.voiceRecordingToReveal = job.attachment.id
+        summarizeAttachment()
+        library.finishCloudSyncInBackground()
+    }
+
+    private func summarizeAttachment() {
+        let saved = resultID.flatMap { library.record($0) }
+        resultHeading = AppLocalization.text("Voice recording added")
+        resultDetails = saved?.displayTitle(in: AppLocalization.locale) ?? ""
+        resultExcerpt = transcript.isEmpty ? AppLocalization.text("Audio saved for transcription.") : excerpt(transcript)
     }
 
     private func apply(_ command: VoiceCommand) async throws {
@@ -495,7 +550,7 @@ final class VoiceCaptureSession: Identifiable {
     }
 
     func saveAsNote() {
-        guard !working, !completed else { return }
+        guard !attachesToNote, !working, !completed else { return }
         do {
             try checkpoint()
             let committed = job.flatMap { job in library.voiceOperationResult(job.id) == nil ? nil : job.command }
@@ -593,7 +648,7 @@ struct VoiceCapture: View {
                             .scrollDismissesKeyboard(.never)
                             .accessibilityIdentifier("voice-clarification-details")
                     }
-                    if !transcript.isEmpty {
+                    if !session.attachesToNote && !transcript.isEmpty {
                         clarificationField(compactHeight: compactHeight).layoutPriority(1)
                     }
                 }
@@ -655,34 +710,41 @@ struct VoiceCapture: View {
 
     private var clarificationActions: some View {
         HStack(spacing: 12) {
-            ViewThatFits(in: .horizontal) {
-                Button("Save as note") { session.saveAsNote() }
-                    .buttonStyle(.bordered)
-                    .fixedSize(horizontal: true, vertical: false)
-
-                Button { session.saveAsNote() } label: {
-                    Text("Save as note")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(minHeight: 44)
-                        .contentShape(.rect)
-                }
-                .buttonStyle(.plain)
-                .fixedSize(horizontal: true, vertical: false)
-
-                Button { session.saveAsNote() } label: {
-                    Image(systemName: "doc.badge.plus")
-                        .frame(width: 44, height: 44)
-                }
-                .buttonStyle(.bordered)
-                .accessibilityLabel("Save as note")
+            if session.attachesToNote {
+                Spacer()
+            } else {
+                saveAsNoteButton
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            Button(transcript.isEmpty ? "Retry" : "Run") { session.retry() }
+            Button(session.attachesToNote || transcript.isEmpty ? "Retry" : "Run") { session.retry() }
                 .buttonStyle(.borderedProminent)
                 .fixedSize(horizontal: true, vertical: false)
                 .layoutPriority(1)
         }
+    }
+
+    private var saveAsNoteButton: some View {
+        ViewThatFits(in: .horizontal) {
+            Button("Save as note") { session.saveAsNote() }
+                .buttonStyle(.bordered)
+                .fixedSize(horizontal: true, vertical: false)
+
+            Button { session.saveAsNote() } label: {
+                Text("Save as note")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(minHeight: 44)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .fixedSize(horizontal: true, vertical: false)
+
+            Button { session.saveAsNote() } label: {
+                Image(systemName: "doc.badge.plus")
+                    .frame(width: 44, height: 44)
+            }
+            .buttonStyle(.bordered)
+            .accessibilityLabel("Save as note")
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var captureBubble: some View {
@@ -719,7 +781,7 @@ struct VoiceCapture: View {
             }
             .animation(reduceMotion ? nil : .spring(response: 0.7, dampingFraction: 0.82), value: bubbleExpanded)
             .animation(reduceMotion ? nil : .spring(response: 0.5, dampingFraction: 0.9), value: completed)
-            if !working, !completed, session.hasAudio, !recorder.recording {
+            if !session.attachesToNote, !working, !completed, session.hasAudio, !recorder.recording {
                 Button("Save as note") { session.saveAsNote() }
                     .buttonStyle(.glass)
             }
@@ -777,7 +839,8 @@ struct VoiceCapture: View {
                     .accessibilityIdentifier("voice-result-summary")
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 8)))
                 } else if working && bubbleExpanded {
-                    Text("Putting your note together…")
+                    let progress: LocalizedStringKey = session.attachesToNote ? "Transcribing recording" : "Putting your note together…"
+                    Text(progress)
                         .font(.subheadline).foregroundStyle(.secondary)
                         .transition(.opacity)
                 }
@@ -808,7 +871,7 @@ struct VoiceCapture: View {
     }
 
     private var captureControls: some View {
-        Button(transcript.isEmpty ? "Retry" : "Run", systemImage: "arrow.clockwise") {
+        Button(session.attachesToNote || transcript.isEmpty ? "Retry" : "Run", systemImage: "arrow.clockwise") {
             session.retry()
         }
         .buttonStyle(.glass)
@@ -864,42 +927,99 @@ private struct VoiceGlow: View {
     }
 }
 
+struct NoteVoiceRecordingID: Hashable {
+    let note: UUID
+    let attachment: UUID
+}
+
+enum VoiceRecordingTranscriptStatus: Equatable {
+    case transcribing
+    case failed(String)
+}
+
 struct VoiceDraftSection: View {
     @Environment(LibraryModel.self) private var library
     let id: UUID
     let draft: VoiceDraft
-    @State private var disclosure = false
+    let attachment: NotesCore.Attachment?
+    let isOriginal: Bool
+    let perform: (NoteAttachmentAction) -> Void
+    @State private var transcriptExpanded = false
+
+    private var recordingID: NoteVoiceRecordingID { .init(note: id, attachment: draft.attachmentID) }
+
+    private var isTranscribing: Bool {
+        isOriginal ? library.voiceBusy.contains(id) : library.voiceRecordingTranscriptStatus[recordingID] == .transcribing
+    }
 
     var body: some View {
-        GroupBox {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Label("Voice Recording", systemImage: "mic")
+                    .font(.headline)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 0)
+                if let attachment {
+                    NoteAudioFileButton(attachment: attachment, iconOnly: true, perform: perform)
+                }
+            }
+            .frame(minHeight: 36)
+            if let attachment {
+                NoteAudioAttachment(attachment: attachment, url: library.disk.attachmentURL(attachment), embedded: true,
+                                    perform: perform)
+            }
+            if draft.transcript != nil || isOriginal || attachment != nil {
+                Divider()
+            }
             VStack(alignment: .leading, spacing: 10) {
                 if let transcript = draft.transcript {
-                    DisclosureGroup("Original Transcript", isExpanded: $disclosure) {
+                    DisclosureGroup(isExpanded: $transcriptExpanded) {
                         Text(transcript).textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.top, 5)
+                    } label: {
+                        Text(isOriginal ? LocalizedStringKey("Original Transcript") : LocalizedStringKey("Transcript"))
                     }
-                    if draft.stage == .transcribed {
+                    .accessibilityIdentifier("voice-transcript-disclosure")
+                    if isOriginal && draft.stage == .transcribed {
                         Button("Format Note", systemImage: "wand.and.stars") {
                             Task { await library.formatVoice(id) }
                         }
                         .buttonStyle(.glass)
+                        .disabled(library.voiceBusy.contains(id))
                     }
-                } else {
+                } else if isOriginal || attachment != nil {
                     Button("Transcribe", systemImage: "waveform") {
-                        Task { await library.transcribeVoice(id, prepareLanguage: true) }
+                        Task {
+                            if isOriginal { await library.transcribeVoice(id, prepareLanguage: true) }
+                            else { await library.transcribeVoiceRecording(recordingID) }
+                        }
                     }
                     .buttonStyle(.glass)
+                    .disabled(isTranscribing)
+                    .accessibilityIdentifier("transcribe-voice-recording")
                 }
-                if library.voiceBusy.contains(id) { ProgressView() }
-                if let status = library.voiceStatus[id] {
+                if isTranscribing { ProgressView() }
+                if isOriginal {
+                    if let status = library.voiceStatus[id] {
+                        Text(status).font(.footnote).foregroundStyle(.secondary)
+                    }
+                } else if case .failed(let status) = library.voiceRecordingTranscriptStatus[recordingID] {
                     Text(status).font(.footnote).foregroundStyle(.secondary)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .disabled(library.voiceBusy.contains(id))
-        } label: {
-            Label("Voice Draft", systemImage: "mic")
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 15)
+        .padding(.vertical, 12)
+        .background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: AppLayout.cornerRadius))
+        .overlay {
+            RoundedRectangle(cornerRadius: AppLayout.cornerRadius)
+                .strokeBorder(.primary.opacity(0.10))
+                .allowsHitTesting(false)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("note-voice-recording")
     }
 }
 
@@ -936,6 +1056,25 @@ extension LibraryModel {
         } catch {
             voiceBusy.remove(id)
             if !Task.isCancelled { voiceStatus[id] = VoiceProcessingMessage.error(error).text }
+        }
+    }
+
+    func transcribeVoiceRecording(_ id: NoteVoiceRecordingID) async {
+        guard voiceRecordingTranscriptStatus[id] != .transcribing,
+              let note = record(id.note), note.allowsVoiceRecording,
+              let draft = note.voiceRecordings?.first(where: { $0.attachmentID == id.attachment && $0.stage == .recorded }),
+              let attachment = note.attachments.first(where: { $0.id == id.attachment }) else { return }
+        voiceRecordingTranscriptStatus[id] = .transcribing
+        do {
+            let text: String
+            text = try await VoiceTranscriber.transcribe(disk.attachmentURL(attachment), language: draft.language,
+                                                         prepareLanguage: true)
+            try Task.checkCancellation()
+            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw VoiceFailure.noText }
+            try saveVoiceRecordingTranscript(text, attachmentID: id.attachment, noteID: id.note)
+            voiceRecordingTranscriptStatus[id] = nil
+        } catch {
+            voiceRecordingTranscriptStatus[id] = Task.isCancelled ? nil : .failed(VoiceProcessingMessage.error(error).text)
         }
     }
 

@@ -48,10 +48,29 @@ struct NoteEditHistory {
         var markdownSelection: NSRange? = nil
     }
 
+    struct AttachmentEdit {
+        let isInsertion: Bool
+        var snapshot: NoteAttachmentRemoval
+
+        func removesAttachment(_ direction: Direction) -> Bool {
+            switch direction {
+            case .undo: isInsertion
+            case .redo: !isInsertion
+            }
+        }
+    }
+
+    struct RecordingInsertion {
+        let noteID: UUID
+        let before: Text
+        let after: Text
+        let attachment: NoteAttachmentRemoval
+    }
+
     struct Change {
         let before: State
         var after: State
-        var attachmentRemoval: NoteAttachmentRemoval? = nil
+        var attachmentEdit: AttachmentEdit? = nil
     }
 
     private var past: [Change] = []
@@ -70,10 +89,10 @@ struct NoteEditHistory {
     }
 
     mutating func record(_ change: Change, field: NoteEditorFocus?) {
-        guard change.before.text != change.after.text || change.attachmentRemoval != nil else { return }
+        guard change.before.text != change.after.text || change.attachmentEdit != nil else { return }
         synchronize(with: change.before.text)
         let now = ContinuousClock.now
-        if change.attachmentRemoval == nil, let field, let typing, field == typing.field, future.isEmpty, !past.isEmpty,
+        if change.attachmentEdit == nil, let field, let typing, field == typing.field, future.isEmpty, !past.isEmpty,
            typing.at.duration(to: now) < .seconds(1) {
             if past.last?.before.text == change.after.text {
                 past.removeLast()
@@ -89,18 +108,26 @@ struct NoteEditHistory {
         typing = field.map { ($0, now) }
     }
 
-    mutating func step(_ direction: Direction, from text: Text) -> (source: State, target: State, attachmentRemoval: NoteAttachmentRemoval?)? {
+    mutating func step(_ direction: Direction, from text: Text) -> (source: State, target: State, attachmentEdit: AttachmentEdit?)? {
         synchronize(with: text)
         endTyping()
         switch direction {
         case .undo:
             guard let change = past.popLast() else { return nil }
             future.append(change)
-            return (change.after, change.before, change.attachmentRemoval)
+            return (change.after, change.before, change.attachmentEdit)
         case .redo:
             guard let change = future.popLast() else { return nil }
             past.append(change)
-            return (change.before, change.after, change.attachmentRemoval)
+            return (change.before, change.after, change.attachmentEdit)
+        }
+    }
+
+    mutating func storeDetachedAttachment(_ snapshot: NoteAttachmentRemoval, after direction: Direction) {
+        // The transcription may have finished since the history entry was recorded.
+        switch direction {
+        case .undo: future[future.count - 1].attachmentEdit?.snapshot = snapshot
+        case .redo: past[past.count - 1].attachmentEdit?.snapshot = snapshot
         }
     }
 }

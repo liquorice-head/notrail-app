@@ -1,5 +1,27 @@
 import Foundation
 
+public struct NoteFrontMatterProperty: Sendable, Equatable {
+    public var key: String
+    public var value: String
+    public let isEditable: Bool
+    fileprivate let sourceIndex: Int?
+
+    public init(key: String, value: String) {
+        self.init(key: key, value: value, isEditable: true, sourceIndex: nil)
+    }
+
+    init(key: String, value: String, isEditable: Bool) {
+        self.init(key: key, value: value, isEditable: isEditable, sourceIndex: nil)
+    }
+
+    fileprivate init(key: String, value: String, isEditable: Bool, sourceIndex: Int?) {
+        self.key = key
+        self.value = value
+        self.isEditable = isEditable
+        self.sourceIndex = sourceIndex
+    }
+}
+
 /// YAML properties at the start of a Markdown document. The source remains
 /// authoritative so comments, indentation, and line endings survive edits.
 public struct MarkdownFrontMatter: Sendable {
@@ -139,6 +161,263 @@ public struct MarkdownFrontMatter: Sendable {
         return fields
     }
 
+    var properties: [NoteFrontMatterProperty] {
+        guard let entries = propertyEntries else {
+            return fields.map { NoteFrontMatterProperty(key: Self.decodedKey($0.key) ?? $0.key, value: $0.value,
+                                                       isEditable: false) }
+        }
+        return entries.map(\.property)
+    }
+
+    var allowsPropertyEdits: Bool { propertyEntries != nil }
+
+    /// Update only the key/value spans represented by the sheet. Other tokens,
+    /// including comments and separator whitespace, remain in the source.
+    static func editingProperties(_ properties: [NoteFrontMatterProperty], in displayedYAML: String,
+                                  lineEnding: String) -> String? {
+        let envelope = Self.envelope(in: "---\n" + displayedYAML + "\n---\n")
+        guard let envelope, envelope.yaml.utf8.elementsEqual(displayedYAML.utf8) else { return nil }
+        let yaml = envelope.yaml
+        let entries: [PropertyEntry]
+        if yaml.isEmpty {
+            entries = []
+        } else if let parsed = envelope.propertyEntries {
+            entries = parsed
+        } else {
+            return nil
+        }
+        guard properties.count >= entries.count else { return nil }
+        let flow = envelope.flowMapping
+        var changes: [(Range<String.Index>, String)] = []
+        var keys = Set(zip(entries, properties).compactMap { entry, property in
+            property.key.utf8.elementsEqual(entry.property.key.utf8) ? property.key : nil
+        })
+        for (entry, property) in zip(entries, properties) {
+            guard property.sourceIndex == entry.property.sourceIndex else { return nil }
+            let keyChanged = !property.key.utf8.elementsEqual(entry.property.key.utf8)
+            let valueChanged = !property.value.utf8.elementsEqual(entry.property.value.utf8)
+            guard keyChanged || valueChanged else { continue }
+            guard entry.property.isEditable else { return nil }
+            if keyChanged {
+                guard Self.validPropertyKey(property.key), keys.insert(property.key).inserted else { return nil }
+                changes.append((entry.key, Self.encode(property.key, using: entry.keyStyle, inFlow: flow != nil)))
+            }
+            if valueChanged {
+                let value: String
+                if let delimiter = entry.collectionDelimiter {
+                    let replacement = property.value[...]
+                    guard replacement.first == delimiter, !replacement.contains(where: \.isNewline),
+                          Self.collectionRange(in: replacement) == replacement.startIndex..<replacement.endIndex
+                    else { return nil }
+                    value = property.value
+                } else {
+                    value = Self.encode(property.value, using: entry.valueStyle, inFlow: flow != nil)
+                }
+                changes.append((entry.value, entry.emptyValueNeedsSpace ? " " + value : value))
+            }
+        }
+        let additions = properties.dropFirst(entries.count)
+        if !additions.isEmpty {
+            var pairs: [String] = []
+            for property in additions {
+                guard property.sourceIndex == nil, Self.validPropertyKey(property.key),
+                      keys.insert(property.key).inserted else { return nil }
+                let key = Self.encode(property.key, using: .plain, inFlow: flow != nil)
+                let value = Self.encode(property.value, using: .plain, inFlow: flow != nil)
+                pairs.append(key + ": " + value)
+            }
+            if let flow {
+                let end = flow.entries.last.map { entry in
+                    yaml[entry.range].lastIndex(where: { !$0.isWhitespace }).map { yaml.index(after: $0) }
+                        ?? entry.range.upperBound
+                } ?? yaml.index(after: flow.opening)
+                changes.append((end..<end, (flow.entries.isEmpty ? "" : ", ") + pairs.joined(separator: ", ")))
+            } else {
+                let end = yaml.endIndex
+                let separator = yaml.isEmpty || yaml.last?.isNewline == true ? "" : lineEnding
+                changes.append((end..<end, separator + pairs.joined(separator: lineEnding)))
+            }
+        }
+
+        // Copy from the original string once. Swift string indices belong to
+        // that snapshot and may become invalid after an earlier Unicode edit.
+        var result = ""
+        var cursor = yaml.startIndex
+        for (range, replacement) in changes.sorted(by: { $0.0.lowerBound < $1.0.lowerBound }) {
+            result += yaml[cursor..<range.lowerBound]
+            result += replacement
+            cursor = range.upperBound
+        }
+        return result + yaml[cursor...]
+    }
+
+    private enum ScalarStyle {
+        case plain, singleQuoted, doubleQuoted
+
+        init(_ source: Substring) {
+            switch source.first {
+            case "'": self = .singleQuoted
+            case "\"": self = .doubleQuoted
+            default: self = .plain
+            }
+        }
+    }
+
+    private struct PropertyEntry {
+        let property: NoteFrontMatterProperty
+        let key: Range<String.Index>
+        let value: Range<String.Index>
+        let keyStyle: ScalarStyle
+        let valueStyle: ScalarStyle
+        let collectionDelimiter: Character?
+        let emptyValueNeedsSpace: Bool
+    }
+
+    private var propertyEntries: [PropertyEntry]? {
+        guard hasPropertyMapping else { return nil }
+        if isFlowMapping {
+            return flowMapping?.entries.enumerated().compactMap { index, entry in
+                propertyEntry(in: yaml[entry.range].drop(while: \.isWhitespace), id: index, inFlow: true)
+            }
+        }
+
+        var entries: [(line: Substring, continuation: [Substring])] = []
+        for line in yaml.split(whereSeparator: \.isNewline) {
+            let content = line.drop(while: \.isWhitespace)
+            guard !content.isEmpty else { continue }
+            if content.startIndex != line.startIndex, let last = entries.indices.last {
+                let firstValueCharacter = Self.field(in: entries[last].line)?.value.first
+                if !content.hasPrefix("#") || firstValueCharacter == "|" || firstValueCharacter == ">" {
+                    entries[last].continuation.append(line)
+                }
+            } else if !content.hasPrefix("#") {
+                guard let field = Self.field(in: line), Self.decodedKey(field.key) != nil else { return nil }
+                // The parser accepts imported multiline syntax. If a quote or
+                // flow value spills over this line, an apparent key on the
+                // following line could actually belong to the previous value.
+                if let first = field.value.first, "[{\"'".contains(first),
+                   !Self.hasSingleLineValue(field.value) { return nil }
+                entries.append((line, []))
+            }
+        }
+        return entries.enumerated().compactMap { index, entry in
+            propertyEntry(in: entry.line, id: index, continuation: entry.continuation, inFlow: false)
+        }
+    }
+
+    private func propertyEntry(in line: Substring, id: Int, continuation: [Substring] = [],
+                               inFlow: Bool) -> PropertyEntry? {
+        guard let field = Self.field(in: line) else { return nil }
+        let key = line.prefix(field.key.count)
+        let rest = line.dropFirst(field.key.count).drop(while: Self.isHorizontalSpace)
+        guard rest.first == ":" else { return nil }
+        let remainder = rest.dropFirst()
+        let scalar = remainder.drop(while: Self.isHorizontalSpace)
+        let style = ScalarStyle(scalar)
+        let valueRange: Range<String.Index>?
+        let displayValue: String?
+        let collection = scalar.contains(where: \.isNewline) ? nil : Self.collectionRange(in: scalar)
+        if scalar.allSatisfy(\.isWhitespace) || scalar.hasPrefix("#") {
+            // Insert immediately before the whitespace that separates an
+            // empty scalar from an inline comment.
+            valueRange = remainder.startIndex..<remainder.startIndex
+            displayValue = ""
+        } else if style == .plain {
+            valueRange = collection ?? Self.simpleScalarRange(in: scalar)
+            displayValue = valueRange.map { String(yaml[$0]) }
+        } else {
+            valueRange = Self.quotedScalarRange(in: scalar)
+            displayValue = valueRange.flatMap { Self.decodedKey(String(yaml[$0])) }
+        }
+        var value = displayValue ?? field.value
+        if !continuation.isEmpty {
+            value = ([field.value] + continuation.map(String.init))
+                .filter { !$0.isEmpty }.joined(separator: "\n")
+        }
+        let decodedKey = Self.decodedKey(field.key)
+        let property = NoteFrontMatterProperty(key: decodedKey ?? field.key, value: value,
+                                              isEditable: decodedKey != nil && displayValue != nil
+                                                && continuation.isEmpty, sourceIndex: id)
+        return PropertyEntry(property: property, key: key.startIndex..<key.endIndex,
+                             value: valueRange ?? scalar.startIndex..<scalar.endIndex, keyStyle: ScalarStyle(key),
+                             valueStyle: style, collectionDelimiter: collection == nil ? nil : scalar.first,
+                             emptyValueNeedsSpace: displayValue == "" && valueRange?.isEmpty == true)
+    }
+
+    private static func validPropertyKey(_ key: String) -> Bool {
+        !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !key.contains(where: \.isNewline)
+    }
+
+    private static func encode(_ value: String, using style: ScalarStyle, inFlow: Bool) -> String {
+        let hasControl = value.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) }
+        if !hasControl, !value.contains(where: \.isNewline) {
+            if style == .singleQuoted {
+                return "'" + value.replacingOccurrences(of: "'", with: "''") + "'"
+            }
+            if style == .plain, (!inFlow || !value.contains(where: { ",[]{}".contains($0) })),
+               simpleScalarRange(in: value[...]) == value.startIndex..<value.endIndex {
+                return value
+            }
+        }
+        // JSON string escaping is also valid inside a YAML double-quoted
+        // scalar, including whitespace and comment/separator characters.
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .withoutEscapingSlashes
+        return String(decoding: (try? encoder.encode(value)) ?? Data("\"\"".utf8), as: UTF8.self)
+    }
+
+    private static func quotedScalarRange(in source: Substring) -> Range<String.Index>? {
+        guard let first = source.first, first == "'" || first == "\"" else { return nil }
+        var index = source.index(after: source.startIndex)
+        while index < source.endIndex {
+            let char = source[index]
+            let next = source.index(after: index)
+            if (first == "\"" && char == "\\")
+                || (first == "'" && char == "'" && next < source.endIndex && source[next] == "'") {
+                guard next < source.endIndex else { return nil }
+                index = source.index(after: next)
+                continue
+            }
+            if char == first {
+                let suffix = source[next...].drop(while: \.isWhitespace)
+                guard suffix.isEmpty || (source[next].isWhitespace && suffix.hasPrefix("#")) else { return nil }
+                return source.startIndex..<next
+            }
+            index = next
+        }
+        return nil
+    }
+
+    private static func hasSingleLineValue(_ source: String) -> Bool {
+        if source.hasPrefix("'") || source.hasPrefix("\"") { return quotedScalarRange(in: source[...]) != nil }
+        return collectionRange(in: source[...]) != nil
+    }
+
+    private static func collectionRange(in source: Substring) -> Range<String.Index>? {
+        guard let opening = source.first, "[{".contains(opening) else { return nil }
+        let closing: Character = opening == "[" ? "]" : "}"
+        func closedCollection(_ end: String.Index) -> Range<String.Index>? {
+            guard let last = source[..<end].lastIndex(where: { !$0.isWhitespace }), source[last] == closing
+            else { return nil }
+            let endOfValue = source.index(after: last)
+            let value = source[..<endOfValue]
+            // A wrapper uses the existing quote and delimiter rules. Check
+            // that it parsed one whole value, without a second property.
+            let wrapped = "---\n{value: " + value + "}\n---\n"
+            guard let mapping = Self.envelope(in: wrapped)?.flowMapping,
+                  mapping.entries.count == 1, let field = mapping.entries.first?.field,
+                  field.key == "value", field.value.utf8.elementsEqual(value.utf8)
+            else { return nil }
+            return value.startIndex..<value.endIndex
+        }
+        if let range = closedCollection(source.endIndex) { return range }
+        for index in source.indices where source[index] == "#" && index > source.startIndex
+            && source[source.index(before: index)].isWhitespace {
+            if let range = closedCollection(index) { return range }
+        }
+        return nil
+    }
+
     var preferredLineEnding: String { lineEnding }
 
     /// Keys with explicit YAML syntax can be ambiguous without a full parser.
@@ -276,8 +555,12 @@ public struct MarkdownFrontMatter: Sendable {
                     start = next
                 }
                 if stack.isEmpty {
-                    let suffix = yaml[next...].drop(while: \.isWhitespace)
-                    guard suffix.isEmpty || suffix.hasPrefix("#") else { return nil }
+                    let suffix = yaml[next...]
+                    guard suffix.isEmpty || suffix.first?.isWhitespace == true else { return nil }
+                    guard suffix.split(whereSeparator: \.isNewline).allSatisfy({ line in
+                        let remainder = line.drop(while: \.isWhitespace)
+                        return remainder.isEmpty || remainder.hasPrefix("#")
+                    }) else { return nil }
                     return FlowMapping(opening: opening, entries: entries)
                 }
             }
@@ -392,8 +675,11 @@ public struct MarkdownFrontMatter: Sendable {
             return !content.isEmpty && !content.hasPrefix("#")
         }
         guard let first = lines.first else { return false }
-        if first.hasPrefix("{"), lines.last?.trimmingCharacters(in: .whitespaces).hasSuffix("}") == true {
-            return !lines.contains("---")
+        if first.hasPrefix("{") {
+            guard !lines.contains("---") else { return false }
+            if lines.last?.trimmingCharacters(in: .whitespaces).hasSuffix("}") == true { return true }
+            // The same valid flow mapping may have a comment after the closing brace.
+            if Self.envelope(in: "---\n" + yaml + "\n---\n")?.flowMapping != nil { return true }
         }
         // Require mapping entries at column zero so ordinary text separated by
         // thematic breaks is still visible. Indented values may span lines.

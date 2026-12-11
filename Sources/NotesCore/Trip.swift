@@ -2,12 +2,18 @@ import Foundation
 
 public struct Trip: Codable, Equatable, Sendable {
     public struct Day: Codable, Equatable, Sendable {
+        public var markdown: String? {
+            didSet { reconcileMarkdownItemIDs(previous: oldValue) }
+        }
         public var checklist: [ChecklistItem]
         public var places: [Place]
+        var markdownItemIDs: [MarkdownItemID]?
 
-        public init(checklist: [ChecklistItem] = [], places: [Place] = []) {
+        public init(markdown: String? = nil, checklist: [ChecklistItem] = [], places: [Place] = []) {
+            self.markdown = markdown
             self.checklist = checklist
             self.places = places
+            if markdown != nil { reconcileMarkdownItemIDs(previous: nil) }
         }
     }
 
@@ -27,16 +33,92 @@ public struct Trip: Codable, Equatable, Sendable {
         public var id: UUID
         public var title: String
         public var address: String
+        public var url: URL?
+        public var coordinate: Coordinate?
 
-        public init(id: UUID = UUID(), title: String, address: String = "") {
+        public init(id: UUID = UUID(), title: String, address: String = "",
+                    url: URL? = nil, coordinate: Coordinate? = nil) {
             self.id = id
             self.title = title
             self.address = address
+            self.url = url
+            self.coordinate = coordinate
         }
     }
 
+    public struct Coordinate: Codable, Equatable, Sendable {
+        public let latitude: Double
+        public let longitude: Double
+
+        public init?(latitude: Double, longitude: Double) {
+            guard (-90...90).contains(latitude), (-180...180).contains(longitude) else { return nil }
+            self.latitude = latitude
+            self.longitude = longitude
+        }
+
+        public init?(geoURL: URL) {
+            guard geoURL.scheme?.lowercased() == "geo", geoURL.host == nil else { return nil }
+            let coordinates = geoURL.absoluteString.dropFirst(4).split(separator: ",", omittingEmptySubsequences: false)
+            guard coordinates.count == 2, let latitude = Double(coordinates[0]),
+                  let longitude = Double(coordinates[1]) else { return nil }
+            self.init(latitude: latitude, longitude: longitude)
+        }
+
+        public var url: URL {
+            let value = String(format: "%.8f,%.8f", locale: Locale(identifier: "en_US_POSIX"), latitude, longitude)
+            return URL(string: "geo:" + value)!
+        }
+
+        private enum CodingKeys: String, CodingKey { case latitude, longitude }
+
+        public init(from decoder: Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            let latitude = try fields.decode(Double.self, forKey: .latitude)
+            let longitude = try fields.decode(Double.self, forKey: .longitude)
+            guard let coordinate = Self(latitude: latitude, longitude: longitude) else {
+                throw DecodingError.dataCorruptedError(forKey: .latitude, in: fields,
+                                                       debugDescription: "Invalid geographic coordinates")
+            }
+            self = coordinate
+        }
+    }
+
+    public struct Category: Codable, Equatable, Identifiable, Sendable {
+        public var id: UUID
+        public var name: String
+
+        public init(id: UUID = UUID(), name: String) {
+            self.id = id
+            self.name = name
+        }
+
+        public static let defaults: [Category] = [
+            Category(id: UUID(uuidString: "526A04E8-8BE8-4EBE-A18B-085B8D8D4C00")!, name: "Flights"),
+            Category(id: UUID(uuidString: "526A04E8-8BE8-4EBE-A18B-085B8D8D4C01")!, name: "Trains"),
+            Category(id: UUID(uuidString: "526A04E8-8BE8-4EBE-A18B-085B8D8D4C02")!, name: "Hotels"),
+            Category(id: UUID(uuidString: "526A04E8-8BE8-4EBE-A18B-085B8D8D4C03")!, name: "Car Rental"),
+            Category(id: UUID(uuidString: "526A04E8-8BE8-4EBE-A18B-085B8D8D4C04")!, name: "Tickets"),
+        ]
+
+        public var standardKind: Booking.Kind? {
+            Self.standards.first { Self.defaultID(for: $0) == id }
+        }
+
+        private static let standards: [Booking.Kind] = [.flight, .train, .hotel, .carRental, .ticket]
+
+        public static func defaultID(for kind: Booking.Kind) -> UUID? {
+            standards.firstIndex(of: kind).map { defaults[$0].id }
+        }
+    }
+
+    public enum CategoryAssignment: Codable, Equatable, Sendable {
+        case automatic
+        case uncategorized
+        case category(UUID)
+    }
+
     public struct Booking: Codable, Equatable, Identifiable, Sendable {
-        public enum Kind: String, Codable, Sendable { case flight, hotel }
+        public enum Kind: String, Codable, CaseIterable, Sendable { case flight, train, hotel, carRental, ticket, other }
 
         public var id: UUID
         public var kind: Kind
@@ -53,12 +135,18 @@ public struct Trip: Codable, Equatable, Sendable {
         public var reference: String?
         public var flightNumber: String?
         public var attachmentID: UUID?
+        public var categoryAssignment: CategoryAssignment?
+        public var serviceNumber: String?
+        public var startTimeZoneIdentifier: String?
+        public var endTimeZoneIdentifier: String?
 
         public init(id: UUID = UUID(), kind: Kind, title: String,
                     startDate: String? = nil, endDate: String? = nil,
                     startTime: String? = nil, endTime: String? = nil,
                     origin: String? = nil, destination: String? = nil, address: String? = nil,
-                    reference: String? = nil, flightNumber: String? = nil, attachmentID: UUID? = nil) {
+                    reference: String? = nil, flightNumber: String? = nil, attachmentID: UUID? = nil,
+                    categoryAssignment: CategoryAssignment? = nil, serviceNumber: String? = nil,
+                    startTimeZoneIdentifier: String? = nil, endTimeZoneIdentifier: String? = nil) {
             self.id = id
             self.kind = kind
             self.title = title
@@ -72,6 +160,10 @@ public struct Trip: Codable, Equatable, Sendable {
             self.reference = reference
             self.flightNumber = flightNumber
             self.attachmentID = attachmentID
+            self.categoryAssignment = categoryAssignment
+            self.serviceNumber = serviceNumber
+            self.startTimeZoneIdentifier = startTimeZoneIdentifier
+            self.endTimeZoneIdentifier = endTimeZoneIdentifier
         }
 
         public var isValid: Bool {
@@ -79,8 +171,10 @@ public struct Trip: Codable, Equatable, Sendable {
                   startDate.map({ Trip.calendarDate($0, calendar: Trip.utcCalendar) != nil }) ?? true,
                   endDate.map({ Trip.calendarDate($0, calendar: Trip.utcCalendar) != nil }) ?? true,
                   startTime.map(Trip.isClockTime) ?? true,
-                  endTime.map(Trip.isClockTime) ?? true else { return false }
-            if kind == .hotel, let startDate, let endDate { return startDate <= endDate }
+                  endTime.map(Trip.isClockTime) ?? true,
+                  startTimeZoneIdentifier.map({ TimeZone(identifier: $0) != nil }) ?? true,
+                  endTimeZoneIdentifier.map({ TimeZone(identifier: $0) != nil }) ?? true else { return false }
+            if (kind == .hotel || kind == .carRental), let startDate, let endDate { return startDate <= endDate }
             return true
         }
     }
@@ -116,29 +210,78 @@ public struct Trip: Codable, Equatable, Sendable {
     /// Only days with user content are stored. A date-range edit preserves entries
     /// even if the new range stops displaying their dates.
     public var days: [String: Day]
+    public var bookmarks: Day
+    public var preparation: Day
     public var bookings: [Booking]
     public var cover: Cover?
+    public var categories: [Category]
+    var wasDecodedFromLegacyFormat = false
 
     public init(destination: String, startDate: String, endDate: String,
-                days: [String: Day] = [:], bookings: [Booking] = [], cover: Cover? = nil) {
+                days: [String: Day] = [:], bookings: [Booking] = [], cover: Cover? = nil,
+                categories: [Category] = Category.defaults, bookmarks: Day = Day(), preparation: Day = Day()) {
         self.destination = destination
         self.startDate = startDate
         self.endDate = endDate
         self.days = days
+        self.bookmarks = bookmarks
+        self.preparation = preparation
         self.bookings = bookings
         self.cover = cover
+        self.categories = categories
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case destination, startDate, endDate, days, bookings, cover, categories, bookmarks, preparation
+    }
+
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        destination = try fields.decode(String.self, forKey: .destination)
+        startDate = try fields.decode(String.self, forKey: .startDate)
+        endDate = try fields.decode(String.self, forKey: .endDate)
+        days = try fields.decode([String: Day].self, forKey: .days)
+        bookmarks = try fields.decodeIfPresent(Day.self, forKey: .bookmarks) ?? Day()
+        preparation = try fields.decodeIfPresent(Day.self, forKey: .preparation) ?? Day()
+        bookings = try fields.decode([Booking].self, forKey: .bookings)
+        cover = try fields.decodeIfPresent(Cover.self, forKey: .cover)
+        categories = try fields.decodeIfPresent([Category].self, forKey: .categories) ?? Category.defaults
+        wasDecodedFromLegacyFormat = !fields.contains(.categories)
+            && !fields.contains(.bookmarks) && !fields.contains(.preparation)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        if encoder.userInfo[CloudNoteCompatibility.projectTrip] as? Bool == true {
+            try LegacyProjection(self).encode(to: encoder)
+            return
+        }
+        var fields = encoder.container(keyedBy: CodingKeys.self)
+        try fields.encode(destination, forKey: .destination)
+        try fields.encode(startDate, forKey: .startDate)
+        try fields.encode(endDate, forKey: .endDate)
+        try fields.encode(days, forKey: .days)
+        try fields.encode(bookmarks, forKey: .bookmarks)
+        try fields.encode(preparation, forKey: .preparation)
+        try fields.encode(bookings, forKey: .bookings)
+        try fields.encodeIfPresent(cover, forKey: .cover)
+        try fields.encode(categories, forKey: .categories)
     }
 
     public var isValid: Bool {
         guard !destination.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              dateRange != nil, bookings.allSatisfy(\.isValid), cover?.isValid ?? true,
-              Set(bookings.map(\.id)).count == bookings.count else { return false }
+              dateRange != nil, bookmarks.hasValidLegacyEntries, preparation.hasValidLegacyEntries,
+              bookings.allSatisfy(\.isValid), cover?.isValid ?? true,
+              Set(bookings.map(\.id)).count == bookings.count,
+              Set(categories.map(\.id)).count == categories.count,
+              Set(categories.map { Self.normalizedCategoryName($0.name) }).count == categories.count,
+              categories.allSatisfy({ !Self.normalizedCategoryName($0.name).isEmpty }),
+              bookings.allSatisfy({ booking in
+                  guard case .category(let id) = booking.categoryAssignment else { return true }
+                  return categories.contains { $0.id == id }
+              })
+        else { return false }
         return days.allSatisfy { key, day in
-            Self.calendarDate(key, calendar: Self.utcCalendar) != nil
-                && Set(day.checklist.map(\.id)).count == day.checklist.count
-                && Set(day.places.map(\.id)).count == day.places.count
-                && day.checklist.allSatisfy { !$0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-                && day.places.allSatisfy { !$0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            Self.calendarDate(key, calendar: Self.utcCalendar) != nil && day.hasValidLegacyEntries
         }
     }
 
@@ -159,6 +302,12 @@ public struct Trip: Codable, Equatable, Sendable {
                 Self.dateKey(for: $0, calendar: calendar)
             }
         }
+    }
+
+    public func preferredDay(on date: Date, calendar: Calendar = .current) -> String? {
+        guard dateRange != nil else { return nil }
+        let today = Self.dateKey(for: date, calendar: calendar)
+        return (startDate...endDate).contains(today) ? today : startDate
     }
 
     /// Convert using Gregorian date components while respecting the caller's time zone.
@@ -197,16 +346,23 @@ public struct Trip: Codable, Equatable, Sendable {
         return (0...23).contains(hour) && (0...59).contains(minute)
     }
 
-    var referencedAttachmentIDs: Set<UUID> {
-        Set(bookings.compactMap(\.attachmentID)).union([cover?.attachmentID].compactMap { $0 })
+    public var referencedAttachmentIDs: Set<UUID> {
+        var ids = Set(bookings.compactMap(\.attachmentID))
+        if let cover { ids.insert(cover.attachmentID) }
+        for day in days.values { ids.formUnion(day.referencedAttachmentIDs) }
+        ids.formUnion(bookmarks.referencedAttachmentIDs)
+        ids.formUnion(preparation.referencedAttachmentIDs)
+        return ids
     }
 
     var searchableFields: [String] {
-        let plan = days.sorted { $0.key < $1.key }.flatMap { _, day in
-            day.checklist.map(\.title) + day.places.flatMap { [$0.title, $0.address] }
+        let locations = [bookmarks, preparation] + days.sorted { $0.key < $1.key }.map(\.value)
+        let plan = locations.map { day in
+            MarkdownPlainText.searchableDocument(day.markdownSource)
         }
         let reservations = bookings.flatMap { booking in
-            [booking.title, booking.origin, booking.destination, booking.address, booking.reference, booking.flightNumber]
+            [booking.title, booking.origin, booking.destination, booking.address,
+             booking.reference, booking.flightNumber, booking.serviceNumber]
                 .compactMap { $0 }
         }
         return [destination] + plan + reservations

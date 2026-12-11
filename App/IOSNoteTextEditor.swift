@@ -8,6 +8,7 @@ import UniformTypeIdentifiers
 /// The same Markdown document and transactions as the Mac editor, owned by one
 /// native responder so selections, deletion and the clipboard cross block edges.
 struct IOSNoteTextEditor: UIViewRepresentable {
+    @Environment(\.colorScheme) private var colorScheme
     let markdown: String
     var liveMarkdown: (() -> String)? = nil
     let request: MacNoteEditorRequest?
@@ -444,6 +445,7 @@ struct IOSNoteTextEditor: UIViewRepresentable {
         var bodyTitleGapSignature: CGFloat = 0
         var hideCompletedChecklistItemsSignature = false
         var useSharedLinkCacheSignature = true
+        var attachmentColorScheme: ColorScheme?
 
         init(_ owner: IOSNoteTextEditor) {
             self.owner = owner
@@ -467,7 +469,7 @@ struct IOSNoteTextEditor: UIViewRepresentable {
             preview.frame = CGRect(origin: .zero, size: CGSize(width: image.size.width * scale, height: image.size.height * scale))
             preview.contentMode = .scaleAspectFit
             preview.clipsToBounds = true
-            preview.layer.cornerRadius = attachment.isPicture ? 14 : 7
+            preview.layer.cornerRadius = AppLayout.cornerRadius
             return UITextItem.MenuConfiguration(preview: .view(preview), menu: menu)
         }
         func textView(_ textView: UITextView, primaryActionFor textItem: UITextItem,
@@ -542,8 +544,15 @@ struct IOSNoteTextEditor: UIViewRepresentable {
             if changedBody { checklistMotion = nil }
             let selected = selection ?? presentation?.sourceRange(view.selectedRange) ?? view.selectedRange
             if preparedPresentation == nil {
-                let next = MacNoteDocument(body, images: owner.images, hidden: owner.hiddenImages, excludingBodyTitle: owner.excludesBodyTitle,
-                                           reusing: document)
+                var next = document
+                let traits = view.traitCollection.modifyingTraits {
+                    $0.userInterfaceStyle = owner.colorScheme == .dark ? .dark : .light
+                }
+                // The file card is rasterized before UIKit lays out the text view.
+                traits.performAsCurrent {
+                    next = MacNoteDocument(body, images: owner.images, hidden: owner.hiddenImages,
+                                           excludingBodyTitle: owner.excludesBodyTitle, reusing: document)
+                }
                 if changedBody { headingState.reconcile(from: document, to: next) }
                 document = next
                 imageSignature = owner.images.mapValues { ObjectIdentifier($0) }
@@ -551,6 +560,7 @@ struct IOSNoteTextEditor: UIViewRepresentable {
                 bodyTitleGapSignature = owner.bodyTitleGap
                 hideCompletedChecklistItemsSignature = owner.hideCompletedChecklistItems
                 useSharedLinkCacheSignature = owner.useSharedLinkCache
+                attachmentColorScheme = owner.colorScheme
             }
             let hideCompleted = owner.hideCompletedChecklistItems && !isFocused
             presentation = preparedPresentation ?? NoteLinkPresentation(document,
@@ -927,6 +937,7 @@ struct IOSNoteTextEditor: UIViewRepresentable {
                 || coordinator.bodyTitleGapSignature != bodyTitleGap
                 || coordinator.imageSignature != images.mapValues({ ObjectIdentifier($0) })
                 || coordinator.hiddenSignature != hiddenImages || coordinator.useSharedLinkCacheSignature != useSharedLinkCache
+                || coordinator.attachmentColorScheme != colorScheme
                 || coordinator.hideCompletedChecklistItemsSignature != hideCompletedChecklistItems {
                 coordinator.install(markdown, in: view)
             }

@@ -11,7 +11,7 @@ typealias PlatformShareController = UIViewController
 #endif
 
 private enum ShareCaptureSize {
-    case general, webClip, article
+    case general, webClip, article, trip
 }
 
 final class ShareViewController: PlatformShareController {
@@ -20,10 +20,12 @@ final class ShareViewController: PlatformShareController {
         let captureHeight: CGFloat = 390
         let clipHeight: CGFloat = 620
         let articleHeight: CGFloat = 720
+        let tripHeight: CGFloat = 620
         #else
         let captureHeight: CGFloat = 480
         let clipHeight: CGFloat = traitCollection.userInterfaceIdiom == .pad ? 690 : 620
         let articleHeight: CGFloat = traitCollection.userInterfaceIdiom == .pad ? 790 : 620
+        let tripHeight: CGFloat = traitCollection.userInterfaceIdiom == .pad ? 680 : 620
         #endif
         let size = CGSize(width: 380, height: captureHeight)
         let content = ShareCaptureView(
@@ -35,6 +37,7 @@ final class ShareViewController: PlatformShareController {
                 case .general: captureHeight
                 case .webClip: clipHeight
                 case .article: articleHeight
+                case .trip: tripHeight
                 }
                 let size = CGSize(width: 380, height: height)
                 self?.preferredContentSize = size
@@ -89,8 +92,12 @@ private struct ShareCaptureView: View {
     @State private var format: ArticleCaptureFormat = .link
     @State private var articleState: ArticleState = .idle
     @State private var articleTitle = ""
+    @State private var trips: [ShareInbox.TripOption] = []
+    @State private var tripDraft = TripShareDraft()
+    @State private var tripCaptureID = UUID()
 
     private var captureSize: ShareCaptureSize {
+        if format == .trip { return .trip }
         if format == .article { return .article }
         return content?.webClip == nil ? .general : .webClip
     }
@@ -98,7 +105,7 @@ private struct ShareCaptureView: View {
     private var canSave: Bool {
         guard content != nil, !saving else { return false }
         if format == .link { return true }
-        if case .ready = articleState { return true }
+        if format == .article, case .ready = articleState { return true }
         return false
     }
 
@@ -108,12 +115,19 @@ private struct ShareCaptureView: View {
     }
 
     var body: some View {
-        Group {
-            if format == .link, let webClip = content?.webClip {
+        ZStack(alignment: .topLeading) {
+            if format == .trip, let content {
+                TripShareCaptureView(draft: $tripDraft, format: $format, trips: trips,
+                                     hasSelection: content.webClip != nil, allowsArticle: content.articleURL != nil,
+                                     links: content.tripLinks, attachments: content.files.map(\.attachment),
+                                     text: content.tripText, error: error, saving: saving,
+                                     onCancel: { removeTemporary(); cancel() },
+                                     onSave: { Task { await saveTrip() } })
+            } else if format == .link, let content, let webClip = content.webClip {
                 ScrollView {
                     WebClipCaptureView(title: $title, selectedText: webClip.selectedText,
                                        sourceURL: $sourceURL, comment: $comment, metadata: metadata,
-                                       articleFormat: content?.articleURL == nil ? nil : $format,
+                                       articleFormat: $format, allowsArticle: content.articleURL != nil,
                                        error: error, saving: saving,
                                        onCancel: { removeTemporary(); cancel() },
                                        onSave: { Task { await save() } })
@@ -129,6 +143,11 @@ private struct ShareCaptureView: View {
             do {
                 let loaded = try await SharedContent.load(input(), into: temporary)
                 if let catalog = try? ShareInbox.shared()?.readCatalog() {
+                    trips = catalog.trips
+                    let today = Trip.dateKey(for: .now)
+                    let preferred = trips.first { $0.startDate <= today && today <= $0.endDate }
+                        ?? trips.first { today < $0.startDate } ?? trips.last
+                    tripDraft.selection = preferred.map { .existing($0.id) } ?? .new
                     defaultFolderID = catalog.effectiveDefaultFolderID
                     let inboxID = catalog.inboxID
                     let inboxTitle = String(localized: "Inbox")
@@ -143,6 +162,7 @@ private struct ShareCaptureView: View {
                 content = loaded
                 resize(captureSize)
                 title = loaded.webClip?.title ?? loaded.title
+                tripDraft.title = loaded.tripTitle
                 sourceURL = loaded.webClip?.sourceURL.absoluteString ?? ""
             } catch is CancellationError {
                 removeTemporary()
@@ -166,6 +186,8 @@ private struct ShareCaptureView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     if let content {
+                        ArticleFormatPicker(selection: $format, hasSelection: content.webClip != nil,
+                                            hasLink: !content.tripLinks.isEmpty, allowsArticle: content.articleURL != nil)
                         VStack(alignment: .leading, spacing: 5) {
                             Text("Title").font(.caption).foregroundStyle(.secondary)
                             TextField("Title", text: format == .article ? $articleTitle : $title)
@@ -173,9 +195,6 @@ private struct ShareCaptureView: View {
                                 .accessibilityIdentifier("share-note-title")
                         }
                         metadata
-                        if content.articleURL != nil {
-                            ArticleFormatPicker(selection: $format, hasSelection: content.webClip != nil)
-                        }
                         if format == .article {
                             articlePreview
                         } else if !content.preview.isEmpty {
@@ -303,6 +322,30 @@ private struct ShareCaptureView: View {
         } catch {
             saving = false
             self.error = String(localized: "Could not save the note.")
+        }
+    }
+
+    private func saveTrip() async {
+        guard let content, !saving, let destination = tripDraft.destination else { return }
+        let title = tripDraft.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else { return }
+        guard let inbox = ShareInbox.shared() else {
+            error = String(localized: "Cannot access the shared Notes folder.")
+            return
+        }
+        let captureID = tripCaptureID
+        saving = true
+        error = nil
+        do {
+            try await Task.detached(priority: .userInitiated) {
+                try inbox.enqueueTrip(id: captureID, title: title, text: content.tripText, links: content.tripLinks,
+                                      destination: destination, files: content.files)
+            }.value
+            removeTemporary()
+            finish()
+        } catch {
+            saving = false
+            self.error = String(localized: "Could not add to the trip.")
         }
     }
 

@@ -1,0 +1,434 @@
+import CryptoKit
+import Foundation
+
+extension Trip {
+    public struct MarkdownChecklistItem: Identifiable, Sendable {
+        public let id: UUID
+        public let line: Int
+        public let title: String
+        public let isCompleted: Bool
+        public let detailLines: [String]
+
+        public var attachmentIDs: Set<UUID> {
+            Day.attachmentReferences(in: detailLines.joined(separator: "\n"))
+        }
+    }
+
+    struct MarkdownItemID: Codable, Equatable, Sendable {
+        let title: String
+        let occurrence: Int
+        let id: UUID
+    }
+
+    public static func markdownLink(_ title: String, url: URL) -> String {
+        let label = title.components(separatedBy: .newlines).joined(separator: " ")
+        return "[\(WebClipNote.markdownLiteral(label))](<\(url.absoluteString)>)"
+    }
+}
+
+extension Trip.Day {
+    /// New day plans use the authored Markdown, including an intentionally empty
+    /// plan. Old plans have no body and project their stored entries on demand.
+    public var markdownSource: String { markdown ?? legacyMarkdown }
+
+    public var markdownChecklistItems: [Trip.MarkdownChecklistItem] {
+        let source = markdownSource
+        let lines = source.components(separatedBy: "\n")
+        let identities = markdown == nil ? legacyItemIDs : markdownItemIDs ?? []
+        return Self.checklistBlocks(in: source).map { block, occurrence in
+            let identity = identities.first {
+                $0.title == block.text && $0.occurrence == occurrence
+            }
+            let end = Self.detailEnd(after: block, lines: lines)
+            let details = lines[(block.id + 1)..<end].map { $0.trimmingCharacters(in: .whitespaces) }
+            let completed = block.kind == .checklist(true)
+            return Trip.MarkdownChecklistItem(
+                id: identity?.id ?? Self.stableID(title: block.text, occurrence: occurrence),
+                line: block.id, title: MarkdownPlainText.inline(block.text), isCompleted: completed,
+                detailLines: details
+            )
+        }
+    }
+
+    public var projectedChecklist: [Trip.ChecklistItem] {
+        if markdown == nil { return checklist }
+        let placeIDs = Set(places.map(\.id))
+        return markdownChecklistItems.compactMap { item in
+            guard !placeIDs.contains(item.id) else { return nil }
+            return Trip.ChecklistItem(id: item.id, title: item.title, isCompleted: item.isCompleted)
+        }
+    }
+
+    public var projectedPlaces: [Trip.Place] {
+        if markdown == nil { return places }
+        let activeIDs = Set(markdownChecklistItems.map(\.id))
+        return places.filter { activeIDs.contains($0.id) }
+    }
+
+    var legacyProjection: Self {
+        Self(checklist: projectedChecklist.filter { !$0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty },
+             places: projectedPlaces.map(\.legacyProjection))
+    }
+
+    func mergingLegacyProjection(_ incoming: Self, allowsRemoval: Bool = true) -> Self {
+        let projection = legacyProjection
+        if incoming == projection { return self }
+        if markdown == nil {
+            let existingPlaces = Dictionary(places.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            var revised = incoming
+            revised.places = incoming.places.map { place in
+                existingPlaces[place.id]?.mergingLegacyProjection(place) ?? place
+            }
+            return revised
+        }
+
+        var revised = self
+        for task in incoming.checklist {
+            if let previous = projection.checklist.first(where: { $0.id == task.id }) {
+                if task.title != previous.title { revised.renameLegacyItem(task.id, title: task.title) }
+                if task.isCompleted != previous.isCompleted {
+                    revised.setChecklistItem(task.id, isCompleted: task.isCompleted)
+                }
+            } else {
+                revised.appendChecklistItem(task)
+            }
+        }
+        for place in incoming.places {
+            if let previous = projection.places.first(where: { $0.id == place.id }) {
+                if place.title != previous.title { revised.renameLegacyItem(place.id, title: place.title) }
+                if let index = revised.places.firstIndex(where: { $0.id == place.id }) {
+                    revised.places[index] = revised.places[index].mergingLegacyProjection(place)
+                }
+            } else {
+                revised.appendPlace(place)
+            }
+        }
+        if allowsRemoval {
+            let retained = Set(incoming.checklist.map(\.id) + incoming.places.map(\.id))
+            for id in Set(projection.checklist.map(\.id) + projection.places.map(\.id)).subtracting(retained) {
+                revised.removeLegacyItemIfPlain(id)
+            }
+        }
+        return revised
+    }
+
+    private mutating func renameLegacyItem(_ id: UUID, title: String) {
+        var lines = editableLines
+        guard let line = lines.firstIndex(where: { $0.id == id }),
+              let label = Self.literalLines(title).first, !label.isEmpty else { return }
+        let prefix = String(Self.indentation(of: lines[line].text))
+        let completed = markdownChecklistItems.first { $0.id == id }?.isCompleted == true
+        lines[line].text = prefix + (completed ? "- [x] " : "- [ ] ") + label
+        _ = install(lines, retaining: explicitItemIDs)
+    }
+
+    private mutating func removeLegacyItemIfPlain(_ id: UUID) {
+        guard let item = markdownChecklistItems.first(where: { $0.id == id }),
+              item.detailLines.allSatisfy(\.isEmpty) else { return }
+        var lines = editableLines
+        lines.remove(at: item.line)
+        guard install(lines, retaining: explicitItemIDs.subtracting([id])) else { return }
+        checklist.removeAll { $0.id == id }
+        places.removeAll { $0.id == id }
+    }
+
+    public var referencedAttachmentIDs: Set<UUID> { Self.attachmentReferences(in: markdownSource) }
+
+    var hasValidLegacyEntries: Bool {
+        Set(checklist.map(\.id)).count == checklist.count
+            && Set(places.map(\.id)).count == places.count
+            && checklist.allSatisfy { !$0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            && places.allSatisfy { !$0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+
+    mutating func transferChecklistItem(_ id: UUID, to destination: inout Self) -> Bool {
+        var sourceLines = editableLines
+        guard let block = markdownBlock(for: id, in: sourceLines) else { return false }
+        let end = Self.detailEnd(after: block, lines: sourceLines.map(\.text))
+        let range = block.id..<end
+        let indent = String(Self.indentation(of: block.raw))
+        let subtree = sourceLines[range].map { entry in
+            var line = entry
+            if line.text.hasPrefix(indent) { line.text.removeFirst(indent.count) }
+            return line
+        }
+        let movedIDs = Set(subtree.compactMap(\.id))
+        let destinationIDs = destination.explicitItemIDs
+        guard movedIDs.isDisjoint(with: destinationIDs) else { return false }
+        var destinationLines = destination.markdownSource.isEmpty ? [] : destination.editableLines
+        // Identical authored titles in separate legacy lists can produce the
+        // same provisional ID. Keep the moved ID and distinguish its new sibling.
+        for index in destinationLines.indices {
+            if let existing = destinationLines[index].id, movedIDs.contains(existing) {
+                destinationLines[index].id = UUID()
+            }
+        }
+        if let last = destinationLines.last, !last.text.isEmpty {
+            destinationLines.append(.init(text: "", id: nil))
+        }
+        destinationLines.append(contentsOf: subtree)
+        sourceLines.removeSubrange(range)
+
+        var revisedSource = self
+        var revisedDestination = destination
+        guard revisedSource.install(sourceLines, retaining: explicitItemIDs.subtracting(movedIDs)),
+              revisedDestination.install(destinationLines, retaining: destinationIDs.union(movedIDs))
+        else { return false }
+
+        let movedTasks = checklist.filter { movedIDs.contains($0.id) }
+        let movedPlaces = places.filter { movedIDs.contains($0.id) }
+        revisedSource.checklist.removeAll { movedIDs.contains($0.id) }
+        revisedSource.places.removeAll { movedIDs.contains($0.id) }
+        revisedDestination.checklist.removeAll { movedIDs.contains($0.id) }
+        revisedDestination.places.removeAll { movedIDs.contains($0.id) }
+        revisedDestination.checklist += movedTasks
+        revisedDestination.places += movedPlaces
+        self = revisedSource
+        destination = revisedDestination
+        return true
+    }
+
+    mutating func reorderChecklistItem(_ id: UUID, relativeTo targetID: UUID?, after: Bool) -> Bool {
+        let current = editableLines
+        guard let source = markdownBlock(for: id, in: current) else { return false }
+        if id == targetID { return true }
+        let text = current.map(\.text)
+        let blocks = Self.checklistBlocks(in: markdownSource).map { $0.0 }
+        let indent = Self.indentation(of: source.raw)
+        func parent(of block: MarkdownBlock) -> Int? {
+            blocks.last { candidate in
+                candidate.id < block.id && Self.indentation(of: candidate.raw).count < indent.count
+                    && Self.detailEnd(after: candidate, lines: text) > block.id
+            }?.id
+        }
+        let owner = parent(of: source)
+        let siblings = blocks.filter { Self.indentation(of: $0.raw) == indent && parent(of: $0) == owner }
+        let target: MarkdownBlock
+        let insertAfter: Bool
+        if let targetID {
+            guard let sibling = siblings.first(where: { current[$0.id].id == targetID }) else { return false }
+            target = sibling
+            insertAfter = after
+        } else {
+            guard let last = siblings.last, last.id != source.id else { return true }
+            target = last
+            insertAfter = true
+        }
+        let range = source.id..<Self.detailEnd(after: source, lines: text)
+        let insertion = insertAfter ? Self.detailEnd(after: target, lines: text) : target.id
+        if insertion == range.lowerBound || insertion == range.upperBound { return true }
+        var updated = current
+        updated.removeSubrange(range)
+        let adjusted = insertion > range.lowerBound ? insertion - range.count : insertion
+        updated.insert(contentsOf: current[range], at: adjusted)
+        return install(updated, retaining: explicitItemIDs)
+    }
+
+    private struct EditableLine {
+        var text: String
+        var id: UUID?
+    }
+
+    private var explicitItemIDs: Set<UUID> {
+        Set((markdown == nil ? legacyItemIDs : markdownItemIDs ?? []).map(\.id))
+    }
+
+    private var editableLines: [EditableLine] {
+        let ids = Dictionary(uniqueKeysWithValues: markdownChecklistItems.map { ($0.line, $0.id) })
+        return markdownSource.components(separatedBy: "\n").enumerated().map {
+            EditableLine(text: $0.element, id: ids[$0.offset])
+        }
+    }
+
+    private func markdownBlock(for id: UUID, in lines: [EditableLine]) -> MarkdownBlock? {
+        guard let index = lines.firstIndex(where: { $0.id == id }) else { return nil }
+        return Self.checklistBlocks(in: markdownSource).first(where: { $0.0.id == index })?.0
+    }
+
+    /// Reassociate IDs by line after a structural edit, including duplicate titles.
+    private mutating func install(_ lines: [EditableLine], retaining explicitIDs: Set<UUID>) -> Bool {
+        let source = lines.map(\.text).joined(separator: "\n")
+        let blocks = Self.checklistBlocks(in: source)
+        guard Set(blocks.map { $0.0.id }) == Set(lines.indices.filter { lines[$0].id != nil }) else { return false }
+        let identities = blocks.compactMap { block, occurrence -> Trip.MarkdownItemID? in
+            guard let id = lines[block.id].id,
+                  explicitIDs.contains(id) || Self.stableID(title: block.text, occurrence: occurrence) != id
+            else { return nil }
+            return Trip.MarkdownItemID(title: block.text, occurrence: occurrence, id: id)
+        }
+        markdown = source
+        markdownItemIDs = identities.isEmpty ? nil : identities
+        return true
+    }
+
+    @discardableResult
+    public mutating func appendChecklistItem(_ item: Trip.ChecklistItem) -> Bool {
+        if let previous = markdownChecklistItems.first(where: { $0.id == item.id }) {
+            return previous.title == Self.literalLines(item.title).first.map(MarkdownPlainText.inline)
+        }
+        return appendEntry(id: item.id, source: Self.checklistSource(for: item))
+    }
+
+    @discardableResult
+    public mutating func appendPlace(_ place: Trip.Place) -> Bool {
+        if let previous = projectedPlaces.first(where: { $0.id == place.id }) { return previous == place }
+        guard !markdownChecklistItems.contains(where: { $0.id == place.id }),
+              appendEntry(id: place.id, source: Self.placeSource(for: place)) else { return false }
+        places.removeAll { $0.id == place.id }
+        places.append(place)
+        return true
+    }
+
+    @discardableResult
+    public mutating func setChecklistItem(_ id: UUID, isCompleted: Bool) -> Bool {
+        guard let item = markdownChecklistItems.first(where: { $0.id == id }) else { return false }
+        if item.isCompleted == isCompleted { return true }
+        let source = markdownSource
+        guard let block = MarkdownBlock.parse(source).first(where: { $0.id == item.line }),
+              let update = block.checklistToggle(in: source, moveCompletedToEnd: false) else { return false }
+        markdown = update.body
+        return true
+    }
+
+    /// Insert child Markdown before the next sibling, anchored to a checklist ID.
+    @discardableResult
+    public mutating func appendChecklistDetail(_ text: String, to id: UUID) -> Bool {
+        let detail = Self.normalizedLines(text).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !detail.isEmpty,
+              let item = markdownChecklistItems.first(where: { $0.id == id }) else { return false }
+        let detailLines = detail.components(separatedBy: "\n")
+        let comparison = detailLines.map { $0.trimmingCharacters(in: .whitespaces) }
+        if item.detailLines.indices.contains(where: { item.detailLines.dropFirst($0).starts(with: comparison) }) {
+            return true
+        }
+        let source = markdownSource
+        guard let block = MarkdownBlock.parse(source).first(where: { $0.id == item.line }) else { return false }
+        var lines = source.components(separatedBy: "\n")
+        let start = Self.detailEnd(after: block, lines: lines)
+        let indent = String(Self.indentation(of: block.raw)) + "  "
+        lines.insert(contentsOf: [""] + detailLines.map { $0.isEmpty ? "" : indent + $0 }, at: start)
+        markdown = lines.joined(separator: "\n")
+        return true
+    }
+
+    mutating func reconcileMarkdownItemIDs(previous: String?) {
+        guard let markdown else {
+            markdownItemIDs = nil
+            return
+        }
+        let identifiers = previous == nil ? legacyItemIDs : markdownItemIDs ?? []
+        guard !identifiers.isEmpty else { return }
+        let blocks = Self.checklistBlocks(in: markdown)
+        let retained = identifiers.filter { identity in
+            blocks.contains { $0.0.text == identity.title && $0.1 == identity.occurrence }
+        }
+        markdownItemIDs = retained.isEmpty ? nil : retained
+    }
+
+    private var legacyMarkdown: String {
+        let locations = places.map(Self.placeSource)
+        let tasks = checklist.map(Self.checklistSource)
+        return (locations + tasks).joined(separator: "\n")
+    }
+
+    private var legacyItemIDs: [Trip.MarkdownItemID] {
+        let identifiers = places.map(\.id) + checklist.map(\.id)
+        return zip(Self.checklistBlocks(in: legacyMarkdown), identifiers).map { entry, id in
+            Trip.MarkdownItemID(title: entry.0.text, occurrence: entry.1, id: id)
+        }
+    }
+
+    private mutating func appendEntry(id: UUID, source: String) -> Bool {
+        let original = markdownSource
+        let separator = original.isEmpty || original.hasSuffix("\n\n") ? ""
+            : original.hasSuffix("\n") ? "\n" : "\n\n"
+        let updated = original + separator + source
+        guard let (block, occurrence) = Self.checklistBlocks(in: updated).last,
+              block.id >= (original + separator).components(separatedBy: "\n").count - 1,
+              !block.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        markdown = updated
+        markdownItemIDs = (markdownItemIDs ?? []) + [
+            Trip.MarkdownItemID(title: block.text, occurrence: occurrence, id: id)
+        ]
+        return true
+    }
+
+    private static func checklistSource(for item: Trip.ChecklistItem) -> String {
+        let lines = literalLines(item.title)
+        let marker = item.isCompleted ? "- [x] " : "- [ ] "
+        return ([marker + (lines.first ?? "")] + lines.dropFirst().map { "  " + $0 }).joined(separator: "\n")
+    }
+
+    private static func placeSource(for place: Trip.Place) -> String {
+        var source = checklistSource(for: Trip.ChecklistItem(id: place.id, title: place.title))
+        if !place.address.isEmpty {
+            source += "\n" + literalLines(place.address).map { "  " + $0 }.joined(separator: "\n")
+        }
+        if let url = place.url { source += "\n\n  " + Trip.markdownLink(url.absoluteString, url: url) }
+        if let coordinate = place.coordinate {
+            source += "\n\n  " + Trip.markdownLink(coordinate.url.absoluteString, url: coordinate.url)
+        }
+        return source
+    }
+
+    private static func literalLines(_ value: String) -> [String] {
+        normalizedLines(value).trimmingCharacters(in: .whitespacesAndNewlines)
+            .components(separatedBy: "\n").map(WebClipNote.markdownLiteral)
+    }
+
+    private static func normalizedLines(_ value: String) -> String {
+        value.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+    }
+
+    private static func checklistBlocks(in source: String) -> [(MarkdownBlock, Int)] {
+        var occurrences: [String: Int] = [:]
+        return MarkdownBlock.parse(source).compactMap { block in
+            guard case .checklist = block.kind else { return nil }
+            let occurrence = occurrences[block.text, default: 0]
+            occurrences[block.text] = occurrence + 1
+            return (block, occurrence)
+        }
+    }
+
+    private static func indentation(of line: String) -> Substring {
+        line.prefix { $0 == " " || $0 == "\t" }
+    }
+
+    private static func detailEnd(after block: MarkdownBlock, lines: [String]) -> Int {
+        let parentIndent = indentation(of: block.raw).count
+        var end = block.id + 1
+        for index in end..<lines.count {
+            let line = lines[index]
+            if line.allSatisfy(\.isWhitespace) { continue }
+            guard indentation(of: line).count > parentIndent else { break }
+            end = index + 1
+        }
+        return end
+    }
+
+    private static func stableID(title: String, occurrence: Int) -> UUID {
+        let source = "notrail.trip.markdown-checklist.\(occurrence).\(title)"
+        var bytes = Array(SHA256.hash(data: Data(source.utf8)).prefix(16))
+        bytes[6] = (bytes[6] & 0x0f) | 0x80
+        bytes[8] = (bytes[8] & 0x3f) | 0x80
+        return UUID(uuid: (bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+                           bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]))
+    }
+
+    static func attachmentReferences(in source: String) -> Set<UUID> {
+        var ids: Set<UUID> = []
+        for block in MarkdownBlock.parse(source) where block.kind != .code {
+            for line in block.text.components(separatedBy: "\n") {
+                if let id = NoteAttachmentReference.id(in: line) { ids.insert(id) }
+            }
+            guard let parsed = try? AttributedString(markdown: block.text,
+                options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) else { continue }
+            for run in parsed.runs {
+                guard let link = run.link, link.scheme?.lowercased() == "attachment",
+                      let id = UUID(uuidString: String(link.absoluteString.dropFirst("attachment:".count))) else { continue }
+                ids.insert(id)
+            }
+        }
+        return ids
+    }
+}

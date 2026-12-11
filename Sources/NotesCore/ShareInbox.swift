@@ -12,13 +12,22 @@ public struct ShareInbox: Sendable {
     public struct Catalog: Codable, Equatable, Sendable {
         public let folders: [FolderOption]
         public let defaultFolderID: UUID?
+        private let activeTrips: [TripOption]?
 
-        public init(folders: [Folder] = [], defaultFolderID: UUID? = nil) {
+        public init(folders: [Folder] = [], defaultFolderID: UUID? = nil, notes: [Note] = []) {
             self.folders = folders.filter { !$0.isDeleted && !$0.isTrips }.sorted(by: Folder.orderedBefore).map {
                 FolderOption(id: $0.id, name: $0.name, parentID: $0.parentID, isInbox: $0.isInbox ? true : nil)
             }
             self.defaultFolderID = defaultFolderID
+            let trips = notes.filter { $0.isActive && $0.sealed == nil }.compactMap(TripOption.init)
+            self.activeTrips = trips.isEmpty ? nil : trips.sorted {
+                if $0.startDate != $1.startDate { return $0.startDate < $1.startDate }
+                let order = $0.title.localizedStandardCompare($1.title)
+                return order == .orderedSame ? $0.id.uuidString < $1.id.uuidString : order == .orderedAscending
+            }
         }
+
+        public var trips: [TripOption] { activeTrips ?? [] }
 
         public var inboxID: UUID? {
             folders.first { $0.parentID == nil && $0.isInbox == true }?.id
@@ -90,16 +99,30 @@ public struct ShareInbox: Sendable {
         var note = Note(title: title, body: body, folderID: folderID)
         note.tags = NoteTag.unique(tags)
         note.attachments = files.map(\.attachment)
+        try enqueue(id: note.id, files: files, manifestName: "Note.json", payload: note)
+    }
+
+    public func enqueueTrip(id: UUID = UUID(), title: String, text: String, links: [URL],
+                            destination: TripDestination, files: [File]) throws {
+        let capture = TripCapture(id: id, destination: destination, title: title, text: text,
+                                  links: links, attachments: files.map(\.attachment))
+        try enqueue(id: id, files: files, manifestName: "Trip.json", payload: capture)
+    }
+
+    private func enqueue<Payload: Encodable>(id: UUID, files: [File], manifestName: String, payload: Payload) throws {
         let manager = FileManager.default
-        let staging = root.appending(component: "." + note.id.uuidString, directoryHint: .isDirectory)
+        let destination = root.appending(component: id.uuidString, directoryHint: .isDirectory)
+        if manager.fileExists(atPath: destination.path) { return }
+        let staging = root.appending(component: "." + UUID().uuidString, directoryHint: .isDirectory)
         try manager.createDirectory(at: staging, withIntermediateDirectories: true)
         defer { try? manager.removeItem(at: staging) }
         for file in files {
             try manager.copyItem(at: file.url, to: staging.appending(component: file.attachment.id.uuidString))
         }
-        try JSONEncoder().encode(note).write(to: manifest(in: staging))
+        try JSONEncoder().encode(payload).write(to: staging.appending(component: manifestName))
         // Readers see the complete payload only after this rename on the same volume.
-        try manager.moveItem(at: staging, to: root.appending(component: note.id.uuidString, directoryHint: .isDirectory))
+        do { try manager.moveItem(at: staging, to: destination) }
+        catch CocoaError.fileWriteFileExists { return }
     }
 
     /// Keep any payload that could not be imported so a later refresh can retry it.
@@ -117,11 +140,21 @@ public struct ShareInbox: Sendable {
         for entry in entries {
             guard let id = UUID(uuidString: entry.lastPathComponent) else { continue }
             do {
-                let note = try JSONDecoder().decode(Note.self, from: Data(contentsOf: manifest(in: entry)))
-                guard note.id == id else { throw Failure() }
-                try disk.importShared(note, from: entry)
+                let tripManifest = entry.appending(component: "Trip.json")
+                let importedID: UUID
+                if manager.fileExists(atPath: tripManifest.path) {
+                    let capture = try JSONDecoder().decode(TripCapture.self, from: Data(contentsOf: tripManifest))
+                    guard capture.id == id else { throw Failure() }
+                    importedID = try disk.importSharedTrip(capture, from: entry)
+                } else {
+                    let manifest = entry.appending(component: "Note.json")
+                    let note = try JSONDecoder().decode(Note.self, from: Data(contentsOf: manifest))
+                    guard note.id == id else { throw Failure() }
+                    try disk.importShared(note, from: entry)
+                    importedID = id
+                }
                 try manager.removeItem(at: entry)
-                imported.append(id)
+                imported.append(importedID)
             } catch CocoaError.fileReadNoSuchFile where !manager.fileExists(atPath: entry.path(percentEncoded: false)) {
                 // Another window may have finished this same payload.
                 continue
@@ -135,7 +168,4 @@ public struct ShareInbox: Sendable {
         return imported
     }
 
-    private func manifest(in directory: URL) -> URL {
-        directory.appending(component: "Note.json")
-    }
 }

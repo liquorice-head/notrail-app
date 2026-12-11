@@ -69,92 +69,39 @@ struct TripDatesEditor: View {
     }
 }
 
-struct TripEntryEdit: Identifiable {
-    enum Kind {
-        case checklist(Trip.ChecklistItem?)
-        case place(Trip.Place?)
-
-        var title: String {
-            switch self {
-            case .checklist(let item): item?.title ?? ""
-            case .place(let place): place?.title ?? ""
-            }
-        }
-
-        var address: String? {
-            if case .place(let place) = self { return place?.address ?? "" }
-            return nil
-        }
-
-        var isExisting: Bool {
-            switch self {
-            case .checklist(let item): item != nil
-            case .place(let place): place != nil
-            }
-        }
-    }
-
-    let id = UUID()
-    let day: String
-    let revision: Int
-    let kind: Kind
-}
-
-struct TripEntryEditor: View {
+struct TripChecklistItemEditor: View {
     @Environment(\.dismiss) private var dismiss
-    @State private var text: String
-    @State private var address: String
-    @State private var saveError: String?
-    private let edit: TripEntryEdit
-    private let save: (String, String) throws -> Void
+    @State private var text = ""
+    let insert: (String) -> Void
 
-    init(edit: TripEntryEdit, save: @escaping (String, String) throws -> Void) {
-        self.edit = edit
-        self.save = save
-        _text = State(initialValue: edit.kind.title)
-        _address = State(initialValue: edit.kind.address ?? "")
-    }
-
-    private var isPlace: Bool { edit.kind.address != nil }
-    private var title: LocalizedStringKey {
-        if isPlace { return edit.kind.isExisting ? "Edit Place" : "Add Place" }
-        return edit.kind.isExisting ? "Edit Checklist Item" : "Add Checklist Item"
-    }
+    private var title: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
         NavigationStack {
             Form {
-                TextField(isPlace ? "Place" : "Checklist Item", text: $text)
-                if isPlace { TextField("Address", text: $address) }
+                TextField("Checklist Item", text: $text)
             }
             .formStyle(.grouped)
-            .navigationTitle(title)
+            .navigationTitle("Add Checklist Item")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel", role: .cancel) { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(edit.kind.isExisting ? "Save" : "Add") {
-                        do {
-                            try save(text.trimmingCharacters(in: .whitespacesAndNewlines),
-                                     address.trimmingCharacters(in: .whitespacesAndNewlines))
-                            dismiss()
-                        } catch {
-                            saveError = AppLocalization.message(for: error)
-                        }
+                    Button("Add") {
+                        insert(title)
+                        dismiss()
                     }
+                    .disabled(title.isEmpty)
                     .keyboardShortcut(.defaultAction)
-                    .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
-            }
-            .alert("Couldn’t Save Trip", isPresented: Binding(get: { saveError != nil }, set: { if !$0 { saveError = nil } })) {
-                Button("OK", role: .cancel) {}
-            } message: {
-                Text(saveError ?? "")
             }
         }
         #if os(macOS)
-        .frame(width: 430, height: 220)
+        .frame(minWidth: 370, minHeight: 155)
         #endif
     }
 }

@@ -165,7 +165,10 @@ public struct Note: Codable, Identifiable, Equatable, Sendable {
     public var drawings: [NoteDrawing]?
     public var board: Board?
     public var trip: Trip?
+    /// Receipts for durable share-extension deliveries, including removed bookmarks.
+    var tripShareOperationIDs: [UUID]?
     public var voice: VoiceDraft?
+    public var voiceRecordings: [VoiceDraft]?
     public var sealed: Vault.Envelope?
     public var pinned = false
     public var folderPinID: UUID?
@@ -177,6 +180,8 @@ public struct Note: Codable, Identifiable, Equatable, Sendable {
     public private(set) var archivedAt: Date?
     public private(set) var trashedAt: Date?
     public var revision = 0
+
+    public var allowsVoiceRecording: Bool { isActive && sealed == nil && board == nil && trip == nil }
 
     public init(title: String = "", body: String = "", folderID: UUID? = nil, board: Board? = nil, trip: Trip? = nil) {
         self.title = title

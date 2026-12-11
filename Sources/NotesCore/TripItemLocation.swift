@@ -1,0 +1,90 @@
+import Foundation
+
+extension Trip {
+    public enum ItemLocation: Hashable, Codable, Sendable {
+        case bookmarks
+        case preparation
+        case day(String)
+    }
+
+    /// Stored dates outside the current range remain available so their plans
+    /// can be read or moved back into the visible trip.
+    public func day(at location: ItemLocation) -> Day? {
+        switch location {
+        case .bookmarks: return bookmarks
+        case .preparation: return preparation
+        case .day(let date):
+            if let stored = days[date] { return stored }
+            return dateKeys.contains(date) ? Day() : nil
+        }
+    }
+
+    @discardableResult
+    public mutating func setDay(_ plan: Day, at location: ItemLocation) -> Bool {
+        switch location {
+        case .bookmarks: bookmarks = plan
+        case .preparation: preparation = plan
+        case .day(let date):
+            guard day(at: location) != nil else { return false }
+            if plan == Day() { days[date] = nil }
+            else { days[date] = plan }
+        }
+        return true
+    }
+
+    /// Move the item and its indented Markdown to the end of another list.
+    @discardableResult
+    public mutating func moveItem(_ id: UUID, from source: ItemLocation, to destination: ItemLocation) -> Bool {
+        guard var origin = day(at: source) else { return false }
+        if source == destination { return origin.markdownChecklistItems.contains { $0.id == id } }
+        guard var target = day(at: destination), origin.transferChecklistItem(id, to: &target) else { return false }
+        setDay(origin, at: source)
+        setDay(target, at: destination)
+        return true
+    }
+
+    public struct ItemMoveUndo: Sendable {
+        public let source: ItemLocation
+        fileprivate let destination: ItemLocation
+        fileprivate let sourceBefore: Day
+        fileprivate let destinationBefore: Day
+        fileprivate let sourceAfter: Day
+        fileprivate let destinationAfter: Day
+    }
+
+    /// Keep the exact ordering and Markdown in both lists for a local undo.
+    public mutating func moveItemWithUndo(_ id: UUID, from source: ItemLocation,
+                                         to destination: ItemLocation) -> ItemMoveUndo? {
+        guard source != destination, let sourceBefore = day(at: source),
+              let destinationBefore = day(at: destination) else { return nil }
+        var updated = self
+        guard updated.moveItem(id, from: source, to: destination),
+              let sourceAfter = updated.day(at: source),
+              let destinationAfter = updated.day(at: destination) else { return nil }
+        self = updated
+        return ItemMoveUndo(source: source, destination: destination, sourceBefore: sourceBefore,
+                            destinationBefore: destinationBefore, sourceAfter: sourceAfter,
+                            destinationAfter: destinationAfter)
+    }
+
+    /// Restore only the lists changed by the move. A subsequent edit to either
+    /// one invalidates the undo rather than overwriting newer content.
+    public mutating func undoItemMove(_ move: ItemMoveUndo) -> Bool {
+        guard day(at: move.source) == move.sourceAfter,
+              day(at: move.destination) == move.destinationAfter else { return false }
+        setDay(move.sourceBefore, at: move.source)
+        setDay(move.destinationBefore, at: move.destination)
+        return true
+    }
+
+    /// Reorder siblings while keeping each item's nested content with it.
+    /// A nil relative item places it after the last sibling.
+    @discardableResult
+    public mutating func reorderItem(_ id: UUID, at location: ItemLocation,
+                                     relativeTo targetID: UUID?, after: Bool = false) -> Bool {
+        guard var plan = day(at: location), plan.reorderChecklistItem(id, relativeTo: targetID, after: after) else {
+            return false
+        }
+        return setDay(plan, at: location)
+    }
+}

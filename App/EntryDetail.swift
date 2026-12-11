@@ -11,7 +11,7 @@ import UIKit
 private typealias PlatformNoteTextEditor = IOSNoteTextEditor
 #endif
 
-private enum CanvasAnchor: Hashable { case insertionEnd, drawing(UUID), image(UUID) }
+private enum CanvasAnchor: Hashable { case insertionEnd, drawing(UUID), image(UUID), voiceRecording(UUID) }
 
 struct EntryDetail: View {
     @Environment(\.appSurfacePalette) private var surfaces
@@ -26,6 +26,24 @@ struct EntryDetail: View {
         let url: URL
     }
 
+    private struct EditorObservation: Equatable {
+        let text: NoteEditHistory.Text?
+        let insertedRecording: UUID?
+    }
+
+    private var editorObservation: EditorObservation {
+        let insertion = library.voiceRecordingInsertion
+        return EditorObservation(text: library.editableNote(id).map(NoteEditHistory.Text.init),
+                                 insertedRecording: insertion?.noteID == id ? insertion?.attachment.attachment.id : nil)
+    }
+
+    private struct FileInsertion {
+        let id = UUID()
+        let noteID: UUID
+        let body: String
+        let selection: NSRange?
+    }
+
     var id: UUID
     let onTag: (String) -> Void
     let onFolder: (UUID) -> Void
@@ -38,6 +56,8 @@ struct EntryDetail: View {
     @Environment(\.libraryActionsMenu) private var libraryActionsMenu
     #if os(macOS)
     @Environment(\.macLibrarySearchControl) private var macLibrarySearchControl
+    #else
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
     @AppStorage("moveCompletedChecklistItems") private var legacyChecklistSorting = true
     private enum EditorPanel { case format, list, insert }
@@ -92,6 +112,7 @@ struct EntryDetail: View {
     @State private var macSpeechPresentation: MacSpeechPresentation?
     #endif
     @State private var attachFiles = false
+    @State private var fileInsertion: FileInsertion?
     @State private var choosingPhoto = false
     @State private var photoDestination: UUID?
     @State private var selectedPhoto: PhotosPickerItem?
@@ -156,10 +177,7 @@ struct EntryDetail: View {
                     TripDetail(note: note, trip: trip, onTag: onTag)
                         .modifier(PersonalizedBackground(background: note.background ?? library.appearance.noteBackground))
                 } else if note.board != nil {
-                    KanbanView(id: id) {
-                        inlineTags(note)
-                        frontMatterSection(note)
-                    }
+                    KanbanView(id: id) { inlineTags(note) }
                         .modifier(PersonalizedBackground(background: note.background ?? library.appearance.noteBackground))
                         .toolbar { options(for: note) }
                 } else {
@@ -192,12 +210,21 @@ struct EntryDetail: View {
         .task(id: id) {
             library.markOpened(id)
         }
-        .onChange(of: library.editableNote(id).map(NoteEditHistory.Text.init)) {
-            let text = library.editableNote(id).map(NoteEditHistory.Text.init)
-            if let canvasEdit, text?.body.utf8.elementsEqual(canvasEdit.savedBody.utf8) != true { finishCanvasEdit() }
-            editHistory.synchronize(with: text)
-            reconcileTableSelection(in: text?.body)
-            refreshFind()
+        .onChange(of: editorObservation, initial: true) { previous, current in
+            if current.insertedRecording != nil, let insertion = library.voiceRecordingInsertion, insertion.noteID == id {
+                library.voiceRecordingInsertion = nil
+                if insertion.after == current.text {
+                    editHistory.record(.init(before: .init(text: insertion.before), after: .init(text: insertion.after),
+                                             attachmentEdit: .init(isInsertion: true, snapshot: insertion.attachment)), field: nil)
+                }
+            }
+            if previous.text != current.text {
+                let text = current.text
+                if let canvasEdit, text?.body.utf8.elementsEqual(canvasEdit.savedBody.utf8) != true { finishCanvasEdit() }
+                editHistory.synchronize(with: text)
+                reconcileTableSelection(in: text?.body)
+                refreshFind()
+            }
         }
         .onChange(of: focus) {
             editHistory.endTyping()
@@ -258,6 +285,8 @@ struct EntryDetail: View {
             frontMatterDraft = nil
             completedChecklistItemsHidden = false
             attachmentActionTask?.cancel()
+            attachFiles = false
+            fileInsertion = nil
             cancelNoteExport()
             addInlineTags(to: previous)
             tagsFocused = false
@@ -288,6 +317,8 @@ struct EntryDetail: View {
             closeSpeechPresentation()
             #endif
             attachmentActionTask?.cancel()
+            attachFiles = false
+            fileInsertion = nil
             cancelNoteExport()
             addInlineTags()
             tagsFocused = false
@@ -307,7 +338,16 @@ struct EntryDetail: View {
     private var attachmentContent: some View {
         editorContent
         .sheet(item: $frontMatterDraft) { draft in
-            NoteFrontMatterEditor(yaml: draft.initialYAML) { saveFrontMatter($0, draft: draft) }
+            #if os(iOS)
+            let compact = horizontalSizeClass == .compact
+            #else
+            let compact = false
+            #endif
+            NoteInformationSheet(draft: draft, compact: compact) { properties in
+                let issue = saveNoteInformation(properties, draft: draft)
+                if issue == nil { frontMatterDraft = nil }
+                return issue
+            }
         }
         .alert("Link", isPresented: $editingLink) {
             TextField("Link Text", text: $linkTitle)
@@ -359,10 +399,16 @@ struct EntryDetail: View {
             }
         }
         .fileImporter(isPresented: $attachFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+            guard let destination = fileInsertion else { return }
             switch result {
-            case .success(let urls): Task { await library.attach(urls, to: id) }
-            case .failure(let error): library.error = AppLocalization.message(for: error)
+            case .success(let urls):
+                Task { await insertFiles(urls, at: destination) }
+            case .failure(let error):
+                fileInsertion = nil
+                library.error = AppLocalization.message(for: error)
             }
+        } onCancellation: {
+            fileInsertion = nil
         }
         .fileExporter(isPresented: $exportingNote, document: noteExportFile,
                       contentTypes: [noteExportFile?.format.contentType ?? .markdown],
@@ -604,15 +650,8 @@ struct EntryDetail: View {
         VStack(alignment: .leading, spacing: 6) {
             inlineTags(note)
             noteMetadata(note)
-            if !markdown { frontMatterSection(note) }
         }
         .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { titleMetadataHeight = $0 }
-    }
-
-    private func frontMatterSection(_ note: Note) -> some View {
-        NoteFrontMatterSection(matter: note.frontMatterProjection) { openFrontMatter(for: note.id) }
-            .padding(.top, 10)
-            .id(note.id)
     }
 
     private func noteMetadata(_ note: Note) -> some View {
@@ -919,13 +958,14 @@ struct EntryDetail: View {
                             }
                         }
                     }
-                    if let draft = note.voice {
-                        VoiceDraftSection(id: id, draft: draft)
-                    }
+                    voiceRecordings(in: note)
                     ForEach(inlineSketches(in: note)) { drawing in
                         inlineSketch(drawing)
                     }
-                    let trailingAttachments = note.attachments.filter { $0.isInline != true || markupSession(for: $0) != nil }
+                    let recordingIDs = Set((note.voiceRecordings ?? []).map(\.attachmentID) + [note.voice?.attachmentID].compactMap { $0 })
+                    let trailingAttachments = note.attachments.filter {
+                        !recordingIDs.contains($0.id) && ($0.isInline != true || markupSession(for: $0) != nil)
+                    }
                     if !trailingAttachments.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
                             ForEach(trailingAttachments) { attachment in
@@ -983,6 +1023,20 @@ struct EntryDetail: View {
                 #else
                 withAnimation(reduceMotion ? nil : .smooth(duration: 0.22)) { scroll.scrollTo(anchor, anchor: .top) }
                 #endif
+            }
+            .task(id: library.voiceRecordingToReveal) {
+                guard let recording = library.voiceRecordingToReveal,
+                      note.voiceRecordings?.contains(where: { $0.attachmentID == recording }) == true else { return }
+                await Task.yield()
+                guard !Task.isCancelled, library.voiceRecordingToReveal == recording else { return }
+                #if os(macOS)
+                scroll.scrollTo(CanvasAnchor.voiceRecording(recording), anchor: .center)
+                #else
+                withAnimation(reduceMotion ? nil : .smooth(duration: 0.22)) {
+                    scroll.scrollTo(CanvasAnchor.voiceRecording(recording), anchor: .center)
+                }
+                #endif
+                library.voiceRecordingToReveal = nil
             }
             .onChange(of: find?.active) { _, match in scrollToMatch(match, using: scroll) }
 
@@ -1329,12 +1383,13 @@ struct EntryDetail: View {
         guard let removal = NoteAttachmentRemoval(from: &next, id: attachmentID) else { return }
         next.refreshFrontMatterDates(after: note)
         editHistory.record(.init(before: .init(text: .init(note)), after: .init(text: .init(next)),
-                                 attachmentRemoval: removal), field: nil)
+                                 attachmentEdit: .init(isInsertion: false, snapshot: removal)), field: nil)
         library.edit(id, refreshFrontMatterDates: false) {
             $0.body = next.body
             $0.automaticFrontMatterUpdated = next.automaticFrontMatterUpdated
             $0.attachments = next.attachments
             $0.voice = next.voice
+            $0.voiceRecordings = next.voiceRecordings
         }
         library.flush(id)
     }
@@ -1506,7 +1561,7 @@ struct EntryDetail: View {
     private func insertMenu(width: CGFloat, height: CGFloat, expanded: Bool) -> some View {
         let title: LocalizedStringKey = expanded ? "Attachments" : "Insert"
         return Button { toggleEditorPanel(.insert) } label: {
-            NoteFormatIcon(title: title, symbol: expanded ? "paperclip" : "plus", active: editorPanel == .insert)
+            NoteFormatIcon(title: title, symbol: "plus", active: editorPanel == .insert)
                 .frame(width: width, height: height)
                 .contentShape(.rect)
         }
@@ -1554,6 +1609,9 @@ struct EntryDetail: View {
     }
 
     @ViewBuilder private var attachmentActions: some View {
+        if library.record(id)?.allowsVoiceRecording == true {
+            recordVoiceAction
+        }
         #if os(iOS)
         Button("Take Photo", systemImage: "camera") {
             endEditing()
@@ -1570,12 +1628,72 @@ struct EntryDetail: View {
             choosingPhoto = true
         }
         .accessibilityIdentifier("add-note-photo")
-        Button("Attach File", systemImage: "paperclip") {
-            endEditing()
-            editorPanel = nil
-            attachFiles = true
+        Button("Attach File", systemImage: "paperclip", action: openFileInsertion)
+            .disabled(fileInsertion != nil)
+            .accessibilityIdentifier("attach-note-file")
+    }
+
+    private var recordVoiceAction: some View {
+        Button("Record Voice", systemImage: "mic", action: openVoiceRecording)
+            .disabled(library.voiceCapture != nil)
+            .accessibilityIdentifier("record-note-voice")
+    }
+
+    private func openVoiceRecording() {
+        guard library.voiceCapture == nil, let note = library.record(id), note.allowsVoiceRecording else { return }
+        endEditing()
+        editorPanel = nil
+        AppHaptics.play(.selection)
+        library.voiceCapture = VoiceCaptureSession(library: library, folder: note.folderID, note: note.id,
+                                                   attachesToNote: true)
+    }
+
+    private func openFileInsertion() {
+        guard fileInsertion == nil, let note = library.editableNote(id) else { return }
+        let destination = FileInsertion(noteID: id, body: note.body, selection: macBodyFocused ? macSelection : nil)
+        endEditing()
+        editorPanel = nil
+        fileInsertion = destination
+        attachFiles = true
+    }
+
+    private func insertFiles(_ urls: [URL], at destination: FileInsertion) async {
+        var staged: [Attachment] = []
+        defer {
+            if fileInsertion?.id == destination.id { fileInsertion = nil }
+            for attachment in staged {
+                try? FileManager.default.removeItem(at: library.disk.attachmentURL(attachment))
+            }
         }
-        .accessibilityIdentifier("attach-note-file")
+        for url in urls {
+            guard fileInsertion?.id == destination.id else { return }
+            if let attachment = await library.copyAttachment(url) { staged.append(attachment) }
+        }
+        guard !staged.isEmpty, fileInsertion?.id == destination.id,
+              let note = library.record(destination.noteID), note.trashedAt == nil, note.sealed == nil,
+              note.board == nil, !library.isUnlocked(destination.noteID) else { return }
+        let attachments = staged
+        if note.hasIncompleteFrontMatter == true {
+            // Keep the files available while the Markdown properties are unfinished.
+            library.edit(id) { $0.attachments.append(contentsOf: attachments) }
+        } else {
+            let document = MacNoteDocument(note.body)
+            let selection = MarkdownFrontMatter.body(in: note.body).utf8
+                .elementsEqual(MarkdownFrontMatter.body(in: destination.body).utf8) ? destination.selection : nil
+            let insertion = document.insertingAttachments(attachments, at: selection?.location,
+                                                           preservingTitle: note.titleInBody == true)
+            let caret = NSRange(location: insertion.caret, length: 0)
+            guard updateText(nativeBefore: selection, nativeAfter: caret, addingAttachments: attachments, {
+                $0.body = insertion.body
+            }) != nil else { return }
+            if !markdown { macEditorRequest = MacNoteEditorRequest(row: nil, range: caret, focus: false) }
+        }
+        staged.removeAll()
+        fileInsertion = nil
+        library.flush(id)
+        for attachment in attachments {
+            await library.recognizeAttachmentText(attachment, in: id)
+        }
     }
 
     private var canPasteAttachments: Bool {
@@ -1789,6 +1907,23 @@ struct EntryDetail: View {
             }
         }
         if following == nil, previous != nil { startCanvasEdit(nil) }
+    }
+
+    @ViewBuilder private func voiceRecordings(in note: Note) -> some View {
+        if let draft = note.voice {
+            voiceRecording(draft, in: note, isOriginal: true)
+        }
+        ForEach(note.voiceRecordings ?? [], id: \.attachmentID) { draft in
+            voiceRecording(draft, in: note, isOriginal: false)
+        }
+    }
+
+    private func voiceRecording(_ draft: VoiceDraft, in note: Note, isOriginal: Bool) -> some View {
+        let attachment = note.attachments.first { $0.id == draft.attachmentID && $0.isAudio }
+        return VoiceDraftSection(id: note.id, draft: draft, attachment: attachment, isOriginal: isOriginal) { action in
+            if let attachment { scheduleAttachmentAction(attachment, action) }
+        }
+        .id(CanvasAnchor.voiceRecording(draft.attachmentID))
     }
 
     @ViewBuilder private func attachmentView(_ attachment: Attachment) -> some View {
@@ -2412,6 +2547,12 @@ struct EntryDetail: View {
 
     @ViewBuilder private func noteMenuContents(_ note: Note) -> some View {
         noteQuickActions(note)
+        if !markdown && note.sealed == nil {
+            Section {
+                Button("Note Information", systemImage: "info.circle") { openNoteInformation(for: note.id) }
+                    .accessibilityIdentifier("note-information")
+            }
+        }
         if canExport(note) {
             Section {
                 Button("Export as Markdown", systemImage: "doc.text") { exportNote(.markdown) }
@@ -2493,6 +2634,9 @@ struct EntryDetail: View {
     @ViewBuilder private func noteEditingActions(_ note: Note) -> some View {
         if note.board == nil {
             Section {
+                if markdown && library.record(id)?.allowsVoiceRecording == true {
+                    recordVoiceAction
+                }
                 Button("Links and Outline", systemImage: "link") {
                     connectionEdit = canvasEdit
                     connectionSelection = selection
@@ -2609,7 +2753,7 @@ struct EntryDetail: View {
         }
     }
 
-    private func openFrontMatter(for noteID: UUID) {
+    private func openNoteInformation(for noteID: UUID) {
         endEditing()
         closeFind()
         guard noteID == id, let note = library.editableNote(noteID), note.sealed == nil,
@@ -2617,11 +2761,12 @@ struct EntryDetail: View {
         frontMatterDraft = NoteFrontMatterDraft(note: note)
     }
 
-    private func saveFrontMatter(_ yaml: String, draft: NoteFrontMatterDraft) -> NoteFrontMatterEditor.SaveIssue? {
+    private func saveNoteInformation(_ properties: [NoteFrontMatterProperty],
+                                     draft: NoteFrontMatterDraft) -> NoteInformationSheet.SaveIssue? {
         guard draft.id == id, let note = library.editableNote(id), note.sealed == nil,
               note.trashedAt == nil, draft.matches(note) else { return .noteChanged }
-        guard let edit = note.frontMatterProjection.editingYAML(yaml, displayedYAML: draft.initialYAML)
-        else { return .invalidYAML }
+        guard let edit = note.frontMatterProjection.editingProperties(properties, displayedYAML: draft.initialYAML)
+        else { return .invalidProperties }
         updateText(refreshFrontMatterDates: false) { $0.apply(edit) }
         library.flush(id)
         return nil
@@ -2682,6 +2827,7 @@ struct EntryDetail: View {
                             nativeBefore: NSRange? = nil, nativeAfter: NSRange? = nil,
                             markdownBefore: NSRange? = nil, markdownAfter: NSRange? = nil,
                             refreshFrontMatterDates: Bool = true,
+                            addingAttachments: [Attachment] = [],
                             _ update: (inout NoteEditHistory.Text) -> Void) -> NoteEditHistory.Text? {
         guard let note = library.editableNote(id), note.sealed == nil, note.trashedAt == nil else { return nil }
         let previous = NoteEditHistory.Text(note)
@@ -2701,9 +2847,10 @@ struct EntryDetail: View {
             after?.savedBody = next.body
             canvasEdit = after
         }
-        editHistory.record(.init(before: .init(text: previous, canvas: before, nativeSelection: nativeBefore, markdownSelection: markdownBefore),
-                                 after: .init(text: next, canvas: after, nativeSelection: nativeAfter, markdownSelection: markdownAfter)), field: field)
-        writeText(next)
+        let state = NoteEditHistory.State(text: next, canvas: after, nativeSelection: nativeAfter, markdownSelection: markdownAfter)
+        editHistory.record(.init(before: .init(text: previous, canvas: before, nativeSelection: nativeBefore,
+                                              markdownSelection: markdownBefore), after: state), field: field)
+        writeText(next, addingAttachments: addingAttachments)
         return next
     }
 
@@ -2723,11 +2870,11 @@ struct EntryDetail: View {
         return transfer.markdown
     }
 
-    private func writeText(_ text: NoteEditHistory.Text) {
+    private func writeText(_ text: NoteEditHistory.Text, addingAttachments: [Attachment] = []) {
         let referenced = NoteAttachmentReference.ids(in: text.body)
         // Pasted objects carry their copied snapshot and independent full file.
         // Retain metadata after anchor deletion so Undo/Redo can restore it.
-        let available = Dictionary(uniqueKeysWithValues: pendingClipboardAttachments.map { ($0.id, $0) })
+        let available = pendingClipboardAttachments.sorted { $0.id.uuidString < $1.id.uuidString } + addingAttachments
         pendingClipboardAttachments = []
         library.edit(id, refreshFrontMatterDates: false) {
             $0.title = text.title
@@ -2735,9 +2882,9 @@ struct EntryDetail: View {
             $0.automaticFrontMatterUpdated = text.automaticFrontMatterUpdated
             $0.hiddenFrontMatterDates = text.hiddenFrontMatterDates
             $0.hasIncompleteFrontMatter = text.hasIncompleteFrontMatter
-            let existing = Set($0.attachments.map(\.id))
-            for attachmentID in referenced.subtracting(existing).sorted(by: { $0.uuidString < $1.uuidString }) {
-                guard var attachment = available[attachmentID] else { continue }
+            var existing = Set($0.attachments.map(\.id))
+            for var attachment in available where referenced.contains(attachment.id) {
+                guard existing.insert(attachment.id).inserted else { continue }
                 attachment.isInline = true
                 $0.attachments.append(attachment)
             }
@@ -2768,13 +2915,16 @@ struct EntryDetail: View {
             }
         }
         writeText(step.target.text)
-        if let removal = step.attachmentRemoval {
+        if let change = step.attachmentEdit {
+            var detached: NoteAttachmentRemoval?
             library.edit(id, refreshFrontMatterDates: false) { note in
-                switch direction {
-                case .undo: removal.restore(to: &note)
-                case .redo: _ = NoteAttachmentRemoval(from: &note, id: removal.attachment.id)
+                if change.removesAttachment(direction) {
+                    detached = NoteAttachmentRemoval(from: &note, id: change.snapshot.attachment.id)
+                } else {
+                    change.snapshot.restore(to: &note)
                 }
             }
+            if let detached { editHistory.storeDetachedAttachment(detached, after: direction) }
         }
         library.flush(id)
         if markdown, let range = step.target.markdownSelection {

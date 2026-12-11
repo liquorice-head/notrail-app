@@ -54,6 +54,8 @@
 	</array>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Save your sketches as images in Photos.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Suggest trip documents and notes that are useful near you. Notrail uses your location while the app is open.</string>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>Preview selected Apple Notes before importing them into Notrail.</string>
 	<key>NSCameraUsageDescription</key>

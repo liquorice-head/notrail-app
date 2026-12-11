@@ -1,6 +1,7 @@
 import NotesCore
 import PDFKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct TripBookingReview: View {
     @Environment(\.dismiss) private var dismiss
@@ -12,16 +13,22 @@ struct TripBookingReview: View {
     @State private var errorMessage: String?
 
     let documentURL: URL?
+    let documentType: UTType?
+    let categories: [Trip.Category]
     let onConfirm: @MainActor ([TripBookingDraft]) async throws -> Void
     private let isEditing: Bool
 
-    init(documentURL: URL?, bookings: [Trip.Booking]? = nil,
+    init(documentURL: URL?, documentType: UTType? = nil, bookings: [Trip.Booking]? = nil,
+         categories: [Trip.Category] = Trip.Category.defaults,
          onConfirm: @escaping @MainActor ([TripBookingDraft]) async throws -> Void) {
         self.documentURL = documentURL
+        self.documentType = documentURL.flatMap { TripDocumentImport.contentType(of: $0, declaredType: documentType) }
+        self.categories = categories
         self.onConfirm = onConfirm
         self.isEditing = bookings != nil
         _isReading = State(initialValue: bookings == nil && documentURL != nil)
-        _drafts = State(initialValue: bookings?.map(TripBookingDraft.init(booking:)) ?? [TripBookingDraft()])
+        _manualEntry = State(initialValue: bookings == nil && documentURL == nil)
+        _drafts = State(initialValue: bookings?.map(TripBookingDraft.init(booking:)) ?? [TripBookingDraft(kind: .other)])
     }
 
     var body: some View {
@@ -32,30 +39,38 @@ struct TripBookingReview: View {
                 }
                 if isReading, let documentURL {
                     Section {
-                        ProgressView("Reading PDF…")
+                        ProgressView(isPDF ? "Reading PDF…" : "Reading File…")
                         Button("Enter Details Manually") { startManualEntry() }
                     }
                     .task { await read(documentURL) }
                 } else {
-                    if manualEntry {
+                    if manualEntry, documentURL != nil {
                         Section {
                             Text("Check the original and enter the booking details.")
                                 .foregroundStyle(.secondary)
                         }
                     }
                     ForEach($drafts) { $draft in
-                        if manualEntry || drafts.count > 1 {
-                            Section {
-                                Picker("Booking Type", selection: $draft.kind) {
-                                    Text("Flight").tag(Trip.Booking.Kind.flight)
-                                    Text("Hotel").tag(Trip.Booking.Kind.hotel)
+                        Section {
+                            if manualEntry || draft.kind == .other || drafts.count > 1 {
+                                Picker("Booking Type", selection: bookingKindSelection(for: $draft)) {
+                                    ForEach(Trip.Booking.Kind.allCases, id: \.self) { type in
+                                        Text(type.bookingTypeTitle).tag(type)
+                                    }
                                 }
                             }
+                            Picker("Category", selection: categorySelection(for: $draft)) {
+                                TripBookingCategoryOptions(categories: categories)
+                            }
+                            .accessibilityIdentifier("trip-review-booking-category")
                         }
-                        if draft.kind == .flight {
-                            flightFields($draft)
-                        } else {
-                            hotelFields($draft)
+                        switch draft.kind {
+                        case .flight: transportFields($draft, isTrain: false)
+                        case .train: transportFields($draft, isTrain: true)
+                        case .hotel: hotelFields($draft)
+                        case .carRental: carRentalFields($draft)
+                        case .ticket: ticketFields($draft)
+                        case .other: otherFields($draft)
                         }
                         if drafts.count > 1 {
                             Section {
@@ -88,13 +103,14 @@ struct TripBookingReview: View {
                         Button(confirmTitle) { Task { await confirm() } }
                             .disabled(isReading || drafts.isEmpty || drafts.contains { !$0.hasDetails })
                             .keyboardShortcut(.defaultAction)
+                            .accessibilityIdentifier("trip-confirm-booking")
                     }
                 }
             }
             .sheet(isPresented: $showingOriginal) {
                 if let documentURL {
                     NavigationStack {
-                        TripPDFPreview(url: documentURL)
+                        TripDocumentPreview(url: documentURL, type: documentType)
                             .navigationTitle(Text(verbatim: documentURL.lastPathComponent))
                             .toolbar {
                                 ToolbarItem(placement: .confirmationAction) {
@@ -122,11 +138,21 @@ struct TripBookingReview: View {
         #endif
     }
 
+    private var isPDF: Bool { documentType?.conforms(to: .pdf) == true }
+
     private var navigationTitle: LocalizedStringKey {
         if isEditing { return "Edit Booking" }
+        if documentURL == nil { return "New Booking" }
         if isReading || manualEntry { return "Review Booking" }
         if drafts.count > 1 { return "Review Bookings" }
-        return drafts.first?.kind == .hotel ? "Review Hotel" : "Review Flight"
+        return switch drafts.first?.kind {
+        case .flight: "Review Flight"
+        case .train: "Review Train"
+        case .hotel: "Review Hotel"
+        case .carRental: "Review Car Rental"
+        case .ticket: "Review Ticket"
+        case .other, nil: "Review Booking"
+        }
     }
 
     private var confirmTitle: LocalizedStringKey {
@@ -139,7 +165,7 @@ struct TripBookingReview: View {
             showingOriginal = true
         } label: {
             HStack(spacing: 12) {
-                Image(systemName: "document.fill")
+                Image(systemName: documentType?.conforms(to: .image) == true ? "photo" : "document.fill")
                     .foregroundStyle(.tint)
                     .font(.title3)
                     .accessibilityHidden(true)
@@ -147,7 +173,7 @@ struct TripBookingReview: View {
                     Text(verbatim: url.lastPathComponent)
                         .font(.subheadline.weight(.semibold))
                         .lineLimit(1)
-                    Text("View original PDF")
+                    Text(isPDF ? "View original PDF" : "View original file")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -163,22 +189,26 @@ struct TripBookingReview: View {
     }
 
     @ViewBuilder
-    private func flightFields(_ draft: Binding<TripBookingDraft>) -> some View {
+    private func transportFields(_ draft: Binding<TripBookingDraft>, isTrain: Bool) -> some View {
         Section("Route") {
             field("From", value: draft.origin)
             field("To", value: draft.destination)
         }
         Section {
-            field("Flight", value: draft.flightNumber)
+            if isTrain {
+                field("Train Number", value: draft.serviceNumber)
+            } else {
+                field("Flight", value: draft.flightNumber)
+            }
             field("Date", value: draft.startDate, placeholder: "YYYY-MM-DD")
             field("Departure", value: draft.startTime, placeholder: "HH:MM")
             field("Arrival Date", value: draft.endDate, placeholder: "YYYY-MM-DD")
             field("Arrival", value: draft.endTime, placeholder: "HH:MM")
             field("Booking Reference", value: draft.reference)
         } header: {
-            Text("Flight Details")
+            Text(isTrain ? "Train Details" : "Flight Details")
         } footer: {
-            Text("Times are local to each airport.")
+            Text(isTrain ? "Times are local to each station." : "Times are local to each airport.")
         }
     }
 
@@ -194,6 +224,66 @@ struct TripBookingReview: View {
         }
     }
 
+    private func carRentalFields(_ draft: Binding<TripBookingDraft>) -> some View {
+        Section("Car Rental Details") {
+            field("Rental Company", value: draft.title)
+            field("Vehicle Class", value: draft.serviceNumber)
+            field("Pickup Location", value: draft.origin)
+            field("Pickup Date", value: draft.startDate, placeholder: "YYYY-MM-DD")
+            field("Pickup Time", value: draft.startTime, placeholder: "HH:MM")
+            field("Return Location", value: draft.destination)
+            field("Return Date", value: draft.endDate, placeholder: "YYYY-MM-DD")
+            field("Return Time", value: draft.endTime, placeholder: "HH:MM")
+            field("Address", value: draft.address)
+            field("Booking Reference", value: draft.reference)
+        }
+    }
+
+    private func ticketFields(_ draft: Binding<TripBookingDraft>) -> some View {
+        Section("Ticket Details") {
+            field("Event or Attraction", value: draft.title)
+            field("Venue or Address", value: draft.address)
+            field("Date", value: draft.startDate, placeholder: "YYYY-MM-DD")
+            field("Time", value: draft.startTime, placeholder: "HH:MM")
+            field("Booking Reference", value: draft.reference)
+        }
+    }
+
+    private func otherFields(_ draft: Binding<TripBookingDraft>) -> some View {
+        Section("Booking Details") {
+            field("Title", value: draft.title)
+            field("Address", value: draft.address)
+            field("Date", value: draft.startDate, placeholder: "YYYY-MM-DD")
+            field("Time", value: draft.startTime, placeholder: "HH:MM")
+            field("Booking Reference", value: draft.reference)
+        }
+    }
+
+    private func bookingKindSelection(for draft: Binding<TripBookingDraft>) -> Binding<Trip.Booking.Kind> {
+        Binding(get: { draft.wrappedValue.kind }, set: { kind in
+            if draft.wrappedValue.kind == .other, kind != .other,
+               draft.wrappedValue.title == documentURL?.deletingPathExtension().lastPathComponent {
+                draft.wrappedValue.title = ""
+            }
+            draft.wrappedValue.kind = kind
+        })
+    }
+
+    private func categorySelection(for draft: Binding<TripBookingDraft>) -> Binding<UUID?> {
+        Binding(get: {
+            switch draft.wrappedValue.categoryAssignment {
+            case .category(let id):
+                return categories.contains(where: { $0.id == id }) ? id : nil
+            case .uncategorized:
+                return nil
+            case nil, .automatic:
+                return categories.first { $0.standardKind == draft.wrappedValue.kind }?.id
+            }
+        }, set: { id in
+            draft.wrappedValue.categoryAssignment = id.map(Trip.CategoryAssignment.category) ?? .uncategorized
+        })
+    }
+
     private func field(_ title: LocalizedStringKey, value: Binding<String>,
                        placeholder: LocalizedStringKey = "Enter value") -> some View {
         LabeledContent {
@@ -207,7 +297,7 @@ struct TripBookingReview: View {
     }
 
     private func read(_ url: URL) async {
-        let extracted = (try? await TripDocumentImport.loadDrafts(from: url)) ?? []
+        let extracted = (try? await TripDocumentImport.loadDrafts(from: url, type: documentType)) ?? []
         guard !Task.isCancelled, isReading else { return }
         if extracted.isEmpty {
             startManualEntry()
@@ -218,7 +308,8 @@ struct TripBookingReview: View {
     }
 
     private func startManualEntry() {
-        drafts = [TripBookingDraft()]
+        let name = documentURL?.deletingPathExtension().lastPathComponent ?? ""
+        drafts = [TripBookingDraft(kind: .other, title: name)]
         manualEntry = true
         isReading = false
     }
@@ -249,8 +340,11 @@ extension TripBookingDraft {
             startTime: booking.startTime ?? "",
             endTime: booking.endTime ?? "",
             flightNumber: booking.flightNumber ?? "",
+            serviceNumber: booking.serviceNumber ?? "",
             address: booking.address ?? "",
-            reference: booking.reference ?? ""
+            reference: booking.reference ?? "",
+            categoryAssignment: booking.categoryAssignment,
+            originalTimeZones: .init(booking: booking)
         )
     }
 }

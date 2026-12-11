@@ -8,6 +8,7 @@ struct WebClipCaptureView: View {
     @Binding var comment: String
     let metadata: ShareCaptureMetadata
     var articleFormat: Binding<ArticleCaptureFormat>?
+    var allowsArticle = true
     var error: String? = nil
     var saving = false
     let onCancel: () -> Void
@@ -17,6 +18,10 @@ struct WebClipCaptureView: View {
         VStack(alignment: .leading, spacing: 20) {
             Label("Save Selection", systemImage: "text.quote")
                 .font(.title3.weight(.semibold))
+
+            if let articleFormat {
+                ArticleFormatPicker(selection: articleFormat, hasSelection: true, allowsArticle: allowsArticle)
+            }
 
             VStack(alignment: .leading, spacing: 7) {
                 Text("Page")
@@ -34,10 +39,6 @@ struct WebClipCaptureView: View {
             }
 
             metadata
-
-            if let articleFormat {
-                ArticleFormatPicker(selection: articleFormat, hasSelection: true)
-            }
 
             VStack(alignment: .leading, spacing: 7) {
                 Text("Selected text")

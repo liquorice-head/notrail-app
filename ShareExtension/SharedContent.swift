@@ -36,6 +36,9 @@ struct SharedContent: Sendable {
     let files: [ShareInbox.File]
     let skipped: Int
     let webClip: WebClip?
+    let tripTitle: String
+    let tripText: String
+    let tripLinks: [URL]
 
     @MainActor
     static func load(_ items: [NSExtensionItem], into directory: URL) async throws -> Self {
@@ -128,6 +131,25 @@ struct SharedContent: Sendable {
             }
         }
 
+        var tripLinks = links
+        let embeddedLinks = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+        for value in text {
+            if let url = URL(string: value), Trip.Coordinate(geoURL: url) != nil, !tripLinks.contains(url) {
+                tripLinks.append(url)
+            }
+            for match in embeddedLinks?.matches(in: value, range: NSRange(value.startIndex..., in: value)) ?? [] {
+                guard let url = match.url, ["http", "https", "geo"].contains(url.scheme?.lowercased() ?? ""),
+                      !tripLinks.contains(url) else { continue }
+                tripLinks.append(url)
+            }
+        }
+        let details = text.filter { value in
+            !tripLinks.contains { $0.absoluteString == value }
+        }
+        let plainTitle = details.lazy.flatMap { $0.split(whereSeparator: \.isNewline) }.first
+        var tripDetails = details.filter { $0 != heading }
+        if let selected, !tripDetails.contains(selected) { tripDetails.append(selected) }
+
         var preview = text
         for url in links {
             let address = url.absoluteString
@@ -145,9 +167,12 @@ struct SharedContent: Sendable {
         let hasArticleSource = links.count == 1 && (files.isEmpty || hasPagePDF)
         let articleURL = hasArticleSource && (webPage?.selectedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
             ? source : nil
+        let tripTitle = heading.isEmpty ? plainTitle.map { String($0.prefix(120)) } ?? fallback : heading
+        tripDetails.removeAll { $0 == tripTitle }
         return Self(articleURL: articleURL, articleJSON: articleURL == nil ? nil : webPage?.articleJSON,
                     title: heading.isEmpty ? fallback : heading, body: text.joined(separator: "\n\n"), preview: preview.joined(separator: "\n\n"),
-                    files: files, skipped: skipped, webClip: webClip)
+                    files: files, skipped: skipped, webClip: webClip,
+                    tripTitle: tripTitle, tripText: tripDetails.joined(separator: "\n\n"), tripLinks: tripLinks)
     }
 
     @MainActor

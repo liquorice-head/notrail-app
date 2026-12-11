@@ -4,6 +4,8 @@ import SwiftUI
 
 @main
 struct NotesPrototypeApp: App {
+    @Environment(\.scenePhase) private var scenePhase
+    @AppStorage(LibrarySuggestions.visibilityPreference) private var showSuggestions = true
     #if os(iOS)
     @UIApplicationDelegateAdaptor(HomeScreenAppDelegate.self) private var appDelegate
     #elseif os(macOS)
@@ -46,6 +48,13 @@ struct NotesPrototypeApp: App {
                 .environment(\.locale, AppLocalization.locale)
                 .appTheme(theme, darkAppearance: darkAppearance, lightAppearance: lightAppearance,
                           accent: Palette.color(accent))
+                .modifier(TripWidgetsLifecycle(library: library))
+                .onChange(of: showSuggestions, initial: true) { _, visible in
+                    library.suggestions.configure(enabled: visible, foreground: scenePhase == .active)
+                }
+                .onChange(of: scenePhase) { _, phase in
+                    library.suggestions.configure(enabled: showSuggestions, foreground: phase == .active)
+                }
                 .onContinueUserActivity(CSSearchableItemActionType) { activity in
                     if let id = activity.userInfo?[CSSearchableItemActivityIdentifier] as? String {
                         library.spotlightNote = UUID(uuidString: id)

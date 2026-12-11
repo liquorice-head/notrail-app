@@ -26,7 +26,7 @@ final class NoteTextAttachment: NSTextAttachment {
         else {
             self.image = NSImage(size: NSSize(width: 280, height: 44), flipped: false) { rect in
                 NSColor.controlBackgroundColor.setFill()
-                NSBezierPath(roundedRect: rect, xRadius: 7, yRadius: 7).fill()
+                NSBezierPath(roundedRect: rect, xRadius: AppLayout.cornerRadius, yRadius: AppLayout.cornerRadius).fill()
                 let style = NSMutableParagraphStyle(); style.lineBreakMode = .byTruncatingMiddle
                 ("📎 " + caption).draw(in: NSRect(x: 10, y: 10, width: 260, height: 25),
                     withAttributes: [.font: NSFont.systemFont(ofSize: 15), .foregroundColor: NSColor.labelColor, .paragraphStyle: style])
@@ -36,12 +36,15 @@ final class NoteTextAttachment: NSTextAttachment {
         #else
         if let image { self.image = UIImage(cgImage: image) }
         else {
-            self.image = UIGraphicsImageRenderer(size: CGSize(width: 280, height: 44)).image { context in
-                UIColor.secondarySystemBackground.setFill()
-                UIBezierPath(roundedRect: CGRect(x: 0, y: 0, width: 280, height: 44), cornerRadius: 7).fill()
+            let traits = UITraitCollection.current
+            let background = UIColor.secondarySystemBackground.resolvedColor(with: traits)
+            let foreground = UIColor.label.resolvedColor(with: traits)
+            self.image = UIGraphicsImageRenderer(size: CGSize(width: 280, height: 44)).image { _ in
+                background.setFill()
+                UIBezierPath(roundedRect: CGRect(x: 0, y: 0, width: 280, height: 44), cornerRadius: AppLayout.cornerRadius).fill()
                 let style = NSMutableParagraphStyle(); style.lineBreakMode = .byTruncatingMiddle
                 ("📎 " + caption).draw(in: CGRect(x: 10, y: 10, width: 260, height: 25),
-                    withAttributes: [.font: UIFont.systemFont(ofSize: 15), .foregroundColor: UIColor.label, .paragraphStyle: style])
+                    withAttributes: [.font: UIFont.systemFont(ofSize: 15), .foregroundColor: foreground, .paragraphStyle: style])
             }
         }
         #endif

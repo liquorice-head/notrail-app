@@ -1,17 +1,23 @@
 import SwiftUI
 
 enum ArticleCaptureFormat: Equatable {
-    case link, article
+    case link, article, trip
 }
 
 struct ArticleFormatPicker: View {
     @Binding var selection: ArticleCaptureFormat
     var hasSelection = false
+    var hasLink = true
+    var allowsArticle = true
 
     var body: some View {
         HStack(spacing: 4) {
-            formatButton(.link, title: hasSelection ? "Selection" : "Link", identifier: "share-capture-link")
-            formatButton(.article, title: "Article", identifier: "share-capture-article")
+            formatButton(.link, title: hasSelection ? "Selection" : hasLink ? "Link" : "Note",
+                         identifier: "share-capture-link")
+            if allowsArticle {
+                formatButton(.article, title: "Article", identifier: "share-capture-article")
+            }
+            formatButton(.trip, title: "Trip", identifier: "share-capture-trip")
         }
         .padding(3)
         .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: AppLayout.cornerRadius))

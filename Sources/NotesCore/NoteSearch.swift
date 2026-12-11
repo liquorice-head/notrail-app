@@ -12,6 +12,7 @@ public struct NoteSearchDocument: Sendable {
         }
         fields = [note.title, MarkdownPlainText.searchableDocument(note.body),
                   note.tags.joined(separator: " "), note.voice?.transcript ?? ""] +
+            (note.voiceRecordings ?? []).compactMap(\.transcript) +
             note.attachments.flatMap { [$0.name, $0.recognizedText ?? ""] } +
             (note.board?.cards.flatMap { [$0.title, $0.details] } ?? []) + (note.trip?.searchableFields ?? [])
     }
@@ -34,6 +35,7 @@ public struct NoteSearchIndex: Sendable {
         init(_ note: Note) {
             body = note.body
             fields = [note.title, note.tags.joined(separator: " "), note.voice?.transcript ?? ""] +
+                (note.voiceRecordings ?? []).compactMap(\.transcript) +
                 note.attachments.flatMap { [$0.name, $0.recognizedText ?? ""] } +
                 (note.board?.cards.flatMap { [$0.title, $0.details] } ?? []) + (note.trip?.searchableFields ?? [])
         }

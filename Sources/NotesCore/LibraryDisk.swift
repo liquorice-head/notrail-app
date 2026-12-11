@@ -266,6 +266,59 @@ public struct LibraryDisk: Sendable {
         }
     }
 
+    /// Add the file, transcript, and recovery receipt to the latest saved note.
+    @discardableResult
+    public func attachVoiceRecording(_ job: VoiceCaptureJob, audio: URL) throws -> (note: Note, previous: Note?) {
+        try withLock {
+            guard job.attachesToNote == true, let id = job.noteID,
+                  var note = try readIfPresent(Note.self, from: record(id, in: notesDirectory)) else {
+                throw Failure.missing
+            }
+            if note.voiceOperationIDs?.contains(job.id) == true { return (note, nil) }
+            guard note.allowsVoiceRecording, !note.attachments.contains(where: { $0.id == job.attachment.id }),
+                  try audio.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else { throw Failure.missing }
+
+            let previous = note
+            let destination = attachmentURL(job.attachment)
+            let manager = FileManager.default
+            let existed = manager.fileExists(atPath: destination.path)
+            if existed {
+                guard manager.contentsEqual(atPath: audio.path, andPath: destination.path) else { throw Failure.missing }
+            } else {
+                try installCloudAttachment(audio, at: destination)
+            }
+            var draft = VoiceDraft(attachmentID: job.attachment.id, language: job.language)
+            if !job.transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                draft.transcript = job.transcript
+                draft.stage = .transcribed
+            }
+            note.attachments.append(job.attachment)
+            note.voiceRecordings = (note.voiceRecordings ?? []) + [draft]
+            note.voiceOperationIDs = (note.voiceOperationIDs ?? []) + [job.id]
+            do {
+                return (try saveNote(note), previous)
+            } catch {
+                if !existed { try? removeIfPresent(destination) }
+                throw error
+            }
+        }
+    }
+
+    /// Finish transcription only while the audio is still attached and awaiting text.
+    public func saveVoiceRecordingTranscript(_ transcript: String, attachmentID: UUID, noteID: UUID) throws -> Note? {
+        try withLock {
+            guard !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  var note = try readIfPresent(Note.self, from: record(noteID, in: notesDirectory)),
+                  note.allowsVoiceRecording, note.attachments.contains(where: { $0.id == attachmentID }),
+                  let index = note.voiceRecordings?.firstIndex(where: {
+                      $0.attachmentID == attachmentID && $0.stage == .recorded
+                  }) else { return nil }
+            note.voiceRecordings?[index].transcript = transcript
+            note.voiceRecordings?[index].stage = .transcribed
+            return try saveNote(note, refreshFrontMatterDates: false)
+        }
+    }
+
     @discardableResult
     public func createTrip(id: UUID = UUID(), title: String, trip: Trip) throws -> Note {
         try withLock {
@@ -297,10 +350,19 @@ public struct LibraryDisk: Sendable {
     @discardableResult
     public func attachToTrip(_ id: UUID, revision: Int, attachment: Attachment, file: URL,
                              _ edit: (inout Trip) throws -> Void) throws -> Note {
-        try withLock { try editTrip(id, revision: revision, adding: (attachment, file), edit) }
+        try attachToTrip(id, revision: revision, attachments: [(attachment, file)], edit)
     }
 
-    private func editTrip(_ id: UUID, revision: Int, title: String? = nil, adding asset: (Attachment, URL)? = nil,
+    /// Install all files referenced by the revised trip, or leave its previous
+    /// metadata and files in place if any part of the write fails.
+    @discardableResult
+    public func attachToTrip(_ id: UUID, revision: Int, attachments: [(Attachment, URL)],
+                             _ edit: (inout Trip) throws -> Void) throws -> Note {
+        try withLock { try editTrip(id, revision: revision, adding: attachments, edit) }
+    }
+
+    private func editTrip(_ id: UUID, revision: Int, title: String? = nil, adding assets: [(Attachment, URL)] = [],
+                          shareOperation: UUID? = nil,
                           _ edit: (inout Trip) throws -> Void) throws -> Note {
         let url = record(id, in: notesDirectory)
         guard let current = try readIfPresent(Note.self, from: url), current.isActive,
@@ -311,21 +373,27 @@ public struct LibraryDisk: Sendable {
         var updated = current
         updated.trip = trip
         if let title { updated.title = title }
+        if let shareOperation { updated.tripShareOperationIDs = (updated.tripShareOperationIDs ?? []) + [shareOperation] }
         let references = trip.referencedAttachmentIDs
         let detached = previous.referencedAttachmentIDs.subtracting(references)
         updated.attachments.removeAll { detached.contains($0.id) }
 
-        if let (attachment, _) = asset {
-            guard references.contains(attachment.id),
-                  !current.attachments.contains(where: { $0.id == attachment.id }) else { throw Failure.invalidTrip }
-            updated.attachments.append(attachment)
-        }
+        let incomingIDs = Set(assets.map { $0.0.id })
+        guard incomingIDs.count == assets.count, incomingIDs.isSubset(of: references),
+              incomingIDs.isDisjoint(with: Set(current.attachments.map(\.id))) else { throw Failure.invalidTrip }
+        updated.attachments.append(contentsOf: assets.map { $0.0 })
         guard updated.hasValidTrip else { throw Failure.invalidTrip }
         guard updated != current else { return current }
 
-        var newFile: URL?
+        let saved = try installingTripFiles(assets) { try saveNote(updated, refreshFrontMatterDates: false) }
+        removeDetachedTripFiles(from: current, ids: detached)
+        return saved
+    }
+
+    private func installingTripFiles<T>(_ assets: [(Attachment, URL)], save: () throws -> T) throws -> T {
+        var newFiles: [URL] = []
         do {
-            if let (attachment, source) = asset {
+            for (attachment, source) in assets {
                 guard try source.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
                     throw Failure.missing
                 }
@@ -338,15 +406,45 @@ public struct LibraryDisk: Sendable {
                     }
                 } else {
                     try installCloudAttachment(source, at: destination)
-                    newFile = destination
+                    newFiles.append(destination)
                 }
             }
-            let saved = try saveNote(updated, refreshFrontMatterDates: false)
-            removeDetachedTripFiles(from: current, ids: detached)
-            return saved
+            return try save()
         } catch {
-            if let newFile { try? removeIfPresent(newFile) }
+            for newFile in newFiles { try? removeIfPresent(newFile) }
             throw error
+        }
+    }
+
+    func importSharedTrip(_ capture: ShareInbox.TripCapture, from directory: URL) throws -> UUID {
+        try withLock {
+            let tripID = capture.tripID
+            let assets = capture.attachments.map { attachment in
+                (attachment, directory.appending(component: attachment.id.uuidString))
+            }
+            if let current = try readIfPresent(Note.self, from: record(tripID, in: notesDirectory)) {
+                // A handoff deletion can fail after the trip was written. The receipt
+                // survives edits, moves, and removal of the imported bookmark.
+                if current.tripShareOperationIDs?.contains(capture.id) == true { return tripID }
+                guard case .existing = capture.destination else { throw Failure.conflict(current) }
+                _ = try editTrip(tripID, revision: current.revision, adding: assets, shareOperation: capture.id) {
+                    try capture.appendBookmark(to: &$0)
+                }
+                return tripID
+            }
+            guard case .new(let draft) = capture.destination, draft.isValid,
+                  try readIfPresent(CloudLibraryItem.self, from: record(tripID, in: deletionsDirectory)) == nil else {
+                throw Failure.missing
+            }
+            var trip = draft.trip
+            try capture.appendBookmark(to: &trip)
+            var note = Note(title: draft.title, trip: trip)
+            note.id = tripID
+            note.tripShareOperationIDs = [capture.id]
+            note.attachments = capture.attachments
+            guard Set(note.attachments.map(\.id)).count == assets.count, note.hasValidTrip else { throw Failure.invalidTrip }
+            _ = try installingTripFiles(assets) { try saveNote(note) }
+            return tripID
         }
     }
 
@@ -924,18 +1022,29 @@ public struct LibraryDisk: Sendable {
             next.folderPinnedAt = previous.folderPinnedAt
         }
         guard next.sealed == nil, previous.sealed == nil else { return .note(next) }
-        if next.trip == nil, let trip = previous.trip {
-            // Older clients decode trips as notes. Preserve the itinerary and
-            // document references when their writes omit the structured fields.
-            next.trip = trip
+        if let trip = previous.trip, next.trip?.wasDecodedFromLegacyFormat != false {
+            // An offline older client may have saved a trip without receiving
+            // its newer cloud representation. Keep sections it could not edit.
+            let retained = next.trip.map { trip.mergingLegacyProjection($0, allowsRemoval: false) } ?? trip
+            next.trip = retained
+            next.tripShareOperationIDs = next.tripShareOperationIDs ?? previous.tripShareOperationIDs
             let incomingIDs = Set(next.attachments.map(\.id))
-            let tripAssets = trip.referencedAttachmentIDs
+            let tripAssets = retained.referencedAttachmentIDs
             next.attachments += previous.attachments.filter {
                 tripAssets.contains($0.id) && !incomingIDs.contains($0.id)
             }
         }
         if next.moveCompletedChecklistItems == nil {
             next.moveCompletedChecklistItems = previous.moveCompletedChecklistItems
+        }
+        // Older clients keep ordinary attachments but omit their transcripts.
+        if let previousRecordings = previous.voiceRecordings {
+            let incomingAudio = Set(next.attachments.map(\.id))
+            let incomingRecordings = Set((next.voiceRecordings ?? []).map(\.attachmentID))
+            let retained = previousRecordings.filter {
+                incomingAudio.contains($0.attachmentID) && !incomingRecordings.contains($0.attachmentID)
+            }
+            if !retained.isEmpty { next.voiceRecordings = (next.voiceRecordings ?? []) + retained }
         }
         if next.hiddenFrontMatterDates == nil {
             next.hiddenFrontMatterDates = previous.hiddenFrontMatterDates
@@ -1218,7 +1327,9 @@ public struct LibraryDisk: Sendable {
 
     private func readNormalizedNotes() throws -> [Note] {
         try readAll(Note.self, in: notesDirectory).map { note in
-            let restored = try restoringInbox(in: note)
+            var decoded = note
+            CloudNoteCompatibility.restore(&decoded)
+            let restored = try restoringInbox(in: decoded)
             var updated = normalizingTripPlacement(in: restored.note)
             guard updated != note else { return note }
             if restored.inbox != nil || updated.folderID == Folder.inbox(in: nil).id { _ = try ensureRootInbox() }
@@ -1376,6 +1487,17 @@ public struct LibraryDisk: Sendable {
 
     private func read<T: Decodable>(_ type: T.Type, from url: URL) throws -> T {
         try JSONDecoder().decode(type, from: Data(contentsOf: url))
+    }
+
+    private func read(_ type: Note.Type, from url: URL) throws -> Note {
+        var note = try JSONDecoder().decode(type, from: Data(contentsOf: url))
+        CloudNoteCompatibility.restore(&note)
+        return note
+    }
+
+    private func readIfPresent(_ type: Note.Type, from url: URL) throws -> Note? {
+        do { return try read(type, from: url) }
+        catch CocoaError.fileReadNoSuchFile { return nil }
     }
 
     private func readIfPresent<T: Decodable>(_ type: T.Type, from url: URL) throws -> T? {

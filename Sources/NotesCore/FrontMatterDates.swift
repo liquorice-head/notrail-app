@@ -46,11 +46,21 @@ public struct NoteFrontMatterEdit: Sendable, Equatable {
 public struct NoteFrontMatterProjection: Sendable {
     public let source: String
     public let yaml: String
-    public let fields: [MarkdownFrontMatter.Field]
+    public var fields: [MarkdownFrontMatter.Field] { fallbackDates + (presentedMatter?.fields ?? []) }
+    public var properties: [NoteFrontMatterProperty] {
+        fallbackDates.map { NoteFrontMatterProperty(key: $0.key, value: $0.value, isEditable: false) }
+            + (presentedMatter?.properties ?? [])
+    }
+    public var canEditProperties: Bool {
+        canProjectDates && (presentedMatter?.allowsPropertyEdits ?? yaml.isEmpty)
+    }
 
     private let stored: NoteFrontMatterEdit
     private let storedMatter: MarkdownFrontMatter?
     private let generated: [FrontMatterDateField: String]
+    private let presentedMatter: MarkdownFrontMatter?
+    private let canProjectDates: Bool
+    private let fallbackDates: [MarkdownFrontMatter.Field]
 
     init(_ note: Note) {
         stored = NoteFrontMatterEdit(body: note.body, hiddenDates: note.hiddenFrontMatterDates,
@@ -74,6 +84,7 @@ public struct NoteFrontMatterProjection: Sendable {
         let ending = matter?.preferredLineEnding ?? "\n"
         let addedLines = missing.compactMap { field in dates[field].map { "\(field.rawValue): \($0)" } }
         let canProject = matter == nil || authoredKeys != nil
+        canProjectDates = canProject
         var base = note.body
         if let legacyUpdated, let updated = dates[.updated], legacyUpdated != updated, !hidden.contains(.updated),
            let replaced = matter?.replacingProjectedSimpleValue(for: FrontMatterDateField.updated.rawValue, with: updated) {
@@ -87,19 +98,20 @@ public struct NoteFrontMatterProjection: Sendable {
             source = base
         }
         let projected = Self.matter(in: source, allowingIncomplete: note.hasIncompleteFrontMatter == true)
+        presentedMatter = canProject ? projected : matter
         generated = canProject ? dates.filter { permitted.contains($0.key) } : [:]
         yaml = projected?.yaml ?? addedLines.joined(separator: ending)
         if canProject {
-            fields = projected?.fields ?? []
+            fallbackDates = []
         } else {
             // Keep ambiguous imported or incomplete source byte-for-byte.
             // The section still shows system metadata that has no visible key.
             let authored = matter?.fields ?? []
             let visibleKeys = Set(authored.map { $0.key.trimmingCharacters(in: CharacterSet(charactersIn: "\"'")) })
-            fields = permitted.compactMap { field in
+            fallbackDates = permitted.compactMap { field -> MarkdownFrontMatter.Field? in
                 guard !visibleKeys.contains(field.rawValue), let value = dates[field] else { return nil }
                 return MarkdownFrontMatter.Field(key: field.rawValue, value: value)
-            } + authored
+            }
         }
     }
 
@@ -136,6 +148,17 @@ public struct NoteFrontMatterProjection: Sendable {
         guard let edited = current?.settingUncheckedYAML(yaml) ?? MarkdownFrontMatter.settingYAML(yaml, in: baseline)
         else { return nil }
         return editingSource(edited, displayedSource: baseline)
+    }
+
+    public func editingProperties(_ properties: [NoteFrontMatterProperty],
+                                  displayedYAML: String) -> NoteFrontMatterEdit? {
+        let displayedSource = Self.matter(in: source, allowingIncomplete: false)?.settingUncheckedYAML(displayedYAML)
+            ?? MarkdownFrontMatter.settingYAML(displayedYAML, in: source)
+        guard canEditProperties, let displayedSource, matchesDisplayedSource(displayedSource),
+              let yaml = MarkdownFrontMatter.editingProperties(properties, in: displayedYAML,
+                  lineEnding: storedMatter?.preferredLineEnding ?? "\n")
+        else { return nil }
+        return editingYAML(yaml, displayedYAML: displayedYAML)
     }
 
     public func editingSource(_ edited: String, displayedSource: String? = nil) -> NoteFrontMatterEdit {

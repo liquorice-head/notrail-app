@@ -175,12 +175,14 @@ struct NoteAudioAttachment: View {
     let attachment: Attachment
     let url: URL
     let perform: (NoteAttachmentAction) -> Void
+    private let embedded: Bool
     private var filename: String { attachment.name }
 
-    init(attachment: Attachment, url: URL, playback: NoteAudioPlayback = NoteAudioPlayback(),
+    init(attachment: Attachment, url: URL, playback: NoteAudioPlayback = NoteAudioPlayback(), embedded: Bool = false,
          perform: @escaping (NoteAttachmentAction) -> Void) {
         self.attachment = attachment
         self.url = url
+        self.embedded = embedded
         self.perform = perform
         _playback = State(initialValue: playback)
     }
@@ -199,17 +201,8 @@ struct NoteAudioAttachment: View {
                 .accessibilityIdentifier("audio-play-pause")
                 .disabled(activity.isRecording || playback.isSeeking)
                 VStack(alignment: .leading, spacing: 4) {
-                    Button { perform(.open) } label: {
-                        HStack {
-                            Text(filename).lineLimit(1)
-                            Spacer()
-                            Image(systemName: "arrow.up.right.square").font(.caption)
-                        }.contentShape(.rect)
-                    }
-                    .buttonStyle(.plain).font(.subheadline.weight(.medium))
-                    .accessibilityIdentifier("audio-attachment-actions")
-                    .contextMenu {
-                        NoteAttachmentMenuActions(attachment: attachment, perform: perform)
+                    if !embedded {
+                        NoteAudioFileButton(attachment: attachment, iconOnly: false, perform: perform)
                     }
                     Slider(value: Binding(get: { playback.position }, set: { playback.seek(to: $0) }),
                            in: 0...max(0.001, playback.duration), onEditingChanged: playback.setSeeking)
@@ -227,8 +220,8 @@ struct NoteAudioAttachment: View {
             }
             if let message = playback.message { Text(message).font(.footnote).foregroundStyle(.secondary) }
         }
-        .padding(12)
-        .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 12))
+        .padding(embedded ? 0 : 12)
+        .background(.quaternary.opacity(embedded ? 0 : 0.45), in: RoundedRectangle(cornerRadius: AppLayout.cornerRadius))
         .task(id: url) {
             playback.load(url)
             while !Task.isCancelled {
@@ -254,5 +247,34 @@ struct NoteAudioAttachment: View {
             playback.load(url, reload: true)
         }
         #endif
+    }
+}
+
+struct NoteAudioFileButton: View {
+    let attachment: Attachment
+    let iconOnly: Bool
+    let perform: (NoteAttachmentAction) -> Void
+
+    var body: some View {
+        Button { perform(.open) } label: {
+            HStack {
+                if !iconOnly {
+                    Text(attachment.name).lineLimit(1)
+                    Spacer()
+                }
+                Image(systemName: "arrow.up.right.square")
+                    .font(iconOnly ? .subheadline : .caption)
+                    .foregroundStyle(iconOnly ? .secondary : .primary)
+            }
+            .frame(minWidth: iconOnly ? 36 : nil, minHeight: iconOnly ? 36 : nil)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .font(.subheadline.weight(.medium))
+        .accessibilityLabel(attachment.name)
+        .accessibilityIdentifier("audio-attachment-actions")
+        .contextMenu {
+            NoteAttachmentMenuActions(attachment: attachment, perform: perform)
+        }
     }
 }
