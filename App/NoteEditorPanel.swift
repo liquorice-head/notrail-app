@@ -2,6 +2,13 @@ import SwiftUI
 
 enum NoteEditorPanelMetrics {
     static let horizontalInset: CGFloat = 16
+    #if os(iOS)
+    static let textToolbarHeight: CGFloat = 50
+    #else
+    static let textToolbarHeight: CGFloat = 44
+    #endif
+
+    static var menuCornerRadius: CGFloat { textToolbarHeight / 2 }
 
     static func maximumHeight(in viewport: CGSize, toolbarHeight: CGFloat, spacing: CGFloat, bottomInset: CGFloat) -> CGFloat {
         let topInset: CGFloat = 10
@@ -67,7 +74,7 @@ struct NoteEditorPanel<Content: View>: View {
 
     var body: some View {
         if width > 0 && height > 0 {
-            let shape = RoundedRectangle(cornerRadius: AppLayout.cornerRadius)
+            let shape = RoundedRectangle(cornerRadius: NoteEditorPanelMetrics.menuCornerRadius)
             let panel = ScrollView {
                 content
                 .frame(maxWidth: .infinity, alignment: .leading)

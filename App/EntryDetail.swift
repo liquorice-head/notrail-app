@@ -1011,7 +1011,7 @@ struct EntryDetail: View {
             .scrollDismissesKeyboard(.interactively)
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if canvasEdit != nil || isTextToolbarExpanded {
-                    Color.clear.frame(height: isTextToolbarExpanded ? textToolbarHeight + 6 : 54)
+                    Color.clear.frame(height: isTextToolbarExpanded ? NoteEditorPanelMetrics.textToolbarHeight + 6 : 54)
                         .allowsHitTesting(false)
                 }
             }
@@ -1089,14 +1089,6 @@ struct EntryDetail: View {
         #endif
     }
 
-    private var textToolbarHeight: CGFloat {
-        #if os(iOS)
-        50
-        #else
-        44
-        #endif
-    }
-
     private var visibleEditorPanel: EditorPanel? {
         if editorPanel == .insert && isTextToolbarExpanded && library.isUnlocked(id) { return nil }
         return editorPanel
@@ -1127,8 +1119,9 @@ struct EntryDetail: View {
         let compactWidth: CGFloat = 228
         #endif
         let spacing: CGFloat = 6
+        let toolbarHeight = NoteEditorPanelMetrics.textToolbarHeight
         let width = max(0, viewport.width - 2 * horizontalInset)
-        let height = NoteEditorPanelMetrics.maximumHeight(in: viewport, toolbarHeight: textToolbarHeight,
+        let height = NoteEditorPanelMetrics.maximumHeight(in: viewport, toolbarHeight: toolbarHeight,
                                                           spacing: spacing, bottomInset: bottomInset)
         return VStack(alignment: .leading, spacing: spacing) {
             ZStack(alignment: .bottomLeading) {
@@ -1139,7 +1132,7 @@ struct EntryDetail: View {
                 }
             }
             .animation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.85), value: visibleEditorPanel)
-            formatBar(availableWidth: width, compactWidth: compactWidth, height: textToolbarHeight, expanded: expanded)
+            formatBar(availableWidth: width, compactWidth: compactWidth, height: toolbarHeight, expanded: expanded)
         }
         .padding(.leading, horizontalInset)
         .padding(.bottom, bottomInset)
@@ -1870,7 +1863,7 @@ struct EntryDetail: View {
     private func tableMenu(_ menu: NoteTableSession.Menu, table: MarkdownTable, viewport: CGSize) -> some View {
         let row = menu.axis == .row
         let width = min(268, max(0, viewport.width - 16))
-        let bottom = max(8, viewport.height - textToolbarHeight - 16)
+        let bottom = max(8, viewport.height - NoteEditorPanelMetrics.textToolbarHeight - 16)
         let height = min(row ? 157 : 211, bottom - 8)
         let preferredY = (row ? menu.anchor.maxY : menu.tableBottom) + 5
         let y = max(8, min(preferredY, bottom - height))

@@ -54,6 +54,7 @@ struct TripDetail: View {
     @State private var dayAttachmentPreview: URL?
     @State private var selectedDay: String?
     @State private var dateScrollEdges = DateScrollEdges()
+    @State private var dateHeaderOrigin: CGFloat?
     @State private var dateHeaderDistance = DayScrollLayout.shiftStart
     @State private var editingTrip = false
     @State private var showingTripActions = false
@@ -91,9 +92,11 @@ struct TripDetail: View {
     private enum DocumentKind { case booking, markdown }
 
     private enum DayScrollLayout {
+        static let contentSpace = "trip-scroll-content"
         static let spacing: CGFloat = 20
         static let bottomPadding: CGFloat = 26
         static let dateChipHeight: CGFloat = 53
+        static let pinnedDatesBottomGap: CGFloat = 10
         static let pinnedDistance: CGFloat = 12
         static let shiftStart: CGFloat = 100
         static let shiftEnd: CGFloat = 45
@@ -181,7 +184,7 @@ struct TripDetail: View {
 
     private var tripContent: some View {
         GeometryReader { viewport in
-            tripScroller(height: viewport.size.height + navigationOverlap)
+            tripScroller(height: viewport.size.height + navigationOverlap, bottomInset: viewport.safeAreaInsets.bottom)
         }
         #if os(iOS)
         .toolbarBackgroundVisibility(navigationOverlap > 0 ? .hidden : .automatic, for: .navigationBar)
@@ -304,7 +307,7 @@ struct TripDetail: View {
         }
     }
 
-    private func tripScroller(height: CGFloat) -> some View {
+    private func tripScroller(height: CGFloat, bottomInset: CGFloat) -> some View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: DayScrollLayout.spacing, pinnedViews: .sectionHeaders) {
@@ -319,9 +322,8 @@ struct TripDetail: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.vertical, 4)
                         .onGeometryChange(for: CGFloat.self) { geometry in
-                            let top = geometry.frame(in: .scrollView(axis: .vertical)).maxY + DayScrollLayout.spacing
-                            return max(0, min(DayScrollLayout.shiftStart, top))
-                        } action: { dateHeaderDistance = $0 }
+                            geometry.frame(in: .named(DayScrollLayout.contentSpace)).maxY + DayScrollLayout.spacing
+                        } action: { dateHeaderOrigin = $0 }
                     if tab == .itinerary {
                         Section {
                             selectedDayCard
@@ -334,6 +336,7 @@ struct TripDetail: View {
                                 .background {
                                     Rectangle().fill(canvas)
                                         .padding(.horizontal, compact ? -17 : -31)
+                                        .padding(.bottom, -DayScrollLayout.pinnedDatesBottomGap)
                                         .opacity(datesAtTop ? 1 : 0)
                                         .allowsHitTesting(false)
                                 }
@@ -351,8 +354,18 @@ struct TripDetail: View {
                 .padding(.bottom, DayScrollLayout.bottomPadding)
                 .frame(maxWidth: 790)
                 .frame(maxWidth: .infinity)
+                .coordinateSpace(name: DayScrollLayout.contentSpace)
             }
+            .onScrollGeometryChange(for: CGFloat.self) { geometry in
+                // The lazy tab bar can leave the viewport before a fast scroll settles.
+                guard let dateHeaderOrigin else { return DayScrollLayout.shiftStart }
+                let scrolled = geometry.contentOffset.y + geometry.contentInsets.top
+                return max(0, min(DayScrollLayout.shiftStart, dateHeaderOrigin - scrolled))
+            } action: { _, distance in dateHeaderDistance = distance }
+            // Extend the clip through the bottom safe area while preserving the scroll layout.
+            .padding(.bottom, bottomInset)
             .clipped()
+            .padding(.bottom, -bottomInset)
             .padding(.top, -navigationOverlap)
             .background {
                 if note.background == nil && library.appearance.noteBackground == nil {

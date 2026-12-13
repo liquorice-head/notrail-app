@@ -485,7 +485,7 @@ struct NoteDrawingControls: View {
                     case .settings:
                         NoteDrawingToolSettings(session: session)
                             .frame(maxHeight: panelHeight, alignment: .bottomLeading)
-                            .glassEffect(.regular, in: .rect(cornerRadius: AppLayout.cornerRadius))
+                            .glassEffect(.regular, in: .rect(cornerRadius: NoteEditorPanelMetrics.menuCornerRadius))
                             .transition(panelTransition)
                     case nil:
                         EmptyView()
