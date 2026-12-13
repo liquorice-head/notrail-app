@@ -24,7 +24,7 @@ public struct NoteListPreview: Sendable {
             ? lines.dropFirst() : lines[...]
         let line = content.first { NoteAttachmentReference.id(in: MarkdownParagraphLayout.split(String($0)).text) == nil }
         text = line.map {
-            String(MarkdownPlainText.inline(MarkdownParagraphLayout.split(String($0)).text).prefix(170))
+            String(MarkdownPlainText.inline(MarkdownBlock.removingEditorMetadata(fromSummaryLine: String($0))).prefix(170))
                 .trimmingCharacters(in: CharacterSet(charactersIn: "#>*- "))
         } ?? ""
     }

@@ -1,6 +1,6 @@
+import CoreText
 import NotesCore
 import SwiftUI
-import UIKit
 import WidgetKit
 
 @main
@@ -8,6 +8,7 @@ struct NotrailTripWidgets: WidgetBundle {
     var body: some Widget {
         TripPlanWidget()
         TripBookingWidget()
+        NoteChecklistWidget()
     }
 }
 
@@ -28,13 +29,14 @@ private struct TripPlanWidget: Widget {
 private struct TripBookingWidget: Widget {
     var body: some WidgetConfiguration {
         AppIntentConfiguration(kind: TripWidgetKind.booking, intent: TripWidgetConfiguration.self,
-                               provider: TripWidgetProvider()) { entry in
+                               provider: TripWidgetProvider(isBooking: true)) { entry in
             TripBookingWidgetView(entry: entry)
                 .containerBackground(for: .widget) { TripWidgetBackground() }
         }
         .configurationDisplayName("Next Booking")
         .description("See the next flight, train, check-in, or ticket for your trip.")
         .supportedFamilies([.systemSmall, .systemMedium])
+        .contentMarginsDisabled()
     }
 }
 
@@ -44,7 +46,7 @@ private struct TripWidgetBackground: View {
     var body: some View {
         ZStack {
             ContainerRelativeShape()
-                .fill(scheme == .dark ? Color(uiColor: .secondarySystemBackground) : Color(uiColor: .systemBackground))
+                .fill(.background)
             LinearGradient(colors: [.accentColor.opacity(scheme == .dark ? 0.13 : 0.08), .clear],
                            startPoint: .topLeading, endPoint: .bottomTrailing)
         }
@@ -66,26 +68,41 @@ struct TripWidgetEntry: TimelineEntry {
         bookings = trip.map { TripWidgetBookingSchedule.upcoming(in: $0, at: date, calendar: calendar) } ?? []
     }
 
+    static func bookingSample(at date: Date, calendar: Calendar = .current) -> Self {
+        let tomorrow = Trip.dateKey(for: calendar.date(byAdding: .day, value: 1, to: date) ?? date, calendar: calendar)
+        let flights = [
+            Trip.Booking(kind: .flight, title: "Tbilisi to Istanbul", startDate: tomorrow, endDate: tomorrow,
+                         startTime: "07:35", endTime: "09:25", origin: "TBS", destination: "IST", flightNumber: "TK 379"),
+            Trip.Booking(kind: .flight, title: "Istanbul to Lisbon", startDate: tomorrow, endDate: tomorrow,
+                         startTime: "11:50", endTime: "14:00", origin: "IST", destination: "LIS", flightNumber: "TK 1759"),
+        ]
+        var note = Note(title: "Lisbon Weekend")
+        note.trip = Trip(destination: "Lisbon, Portugal", startDate: tomorrow, endDate: tomorrow, bookings: flights)
+        return Self(date: date, trip: TripWidgetTrip(note: note), calendar: calendar)
+    }
+
     static func sample(at date: Date, calendar: Calendar = .current) -> Self {
         let today = Trip.dateKey(for: date, calendar: calendar)
         let tomorrow = Trip.dateKey(for: calendar.date(byAdding: .day, value: 1, to: date) ?? date, calendar: calendar)
         let end = Trip.dateKey(for: calendar.date(byAdding: .day, value: 4, to: date) ?? date, calendar: calendar)
-        let reservation = Attachment(name: "Confirmation.pdf", type: "com.adobe.pdf")
+        let reservation = Attachment(name: "Museum tickets.pdf", type: "com.adobe.pdf")
         let trip = Trip(destination: "Lisbon, Portugal", startDate: today, endDate: end,
                         days: [today: Trip.Day(markdown: """
                         - [ ] Drop off bags
                           09:00 · Casa do Pátio
+                          [Hotel map](<geo:38.7111,-9.1298>)
                         - [ ] Tile museum
                           10:30 · Museu Nacional do Azulejo
-                          [Museum tickets](<https://example.com/museum>)
-                        - [ ] Riverside walk
-                          Praça do Comércio
-                          [Find the square](<geo:38.7078,-9.1369>)
+                          [Museum map](<geo:38.7242,-9.1130>)
+                          [Museum tickets](<attachment:\(reservation.id.uuidString)>)
+                        - [ ] Ferry ride
+                          12:30 · Cais do Sodré
+                          [Ferry timetable](<https://example.com/ferry>)
                         - [ ] Pick up transit cards
                           Santa Apolónia station
                         - [ ] Dinner in Alfama
                           19:30 · Reservation for two
-                          [Confirmation](<attachment:\(reservation.id.uuidString)>)
+                          [Restaurant map](<geo:38.7102,-9.1291>)
                         - [x] Download offline maps
                         """)],
                         bookings: [
@@ -94,6 +111,8 @@ struct TripWidgetEntry: TimelineEntry {
                                          flightNumber: "TP 671"),
                             Trip.Booking(kind: .hotel, title: "Casa do Pátio", startDate: tomorrow, endDate: end,
                                          startTime: "15:00", endTime: "11:00", address: "Alfama, Lisbon"),
+                            Trip.Booking(kind: .ticket, title: "Museum tickets", startDate: end,
+                                         startTime: "10:30", attachmentID: reservation.id),
                         ])
         var note = Note(title: "Lisbon Weekend", body: "")
         note.trip = trip
@@ -103,16 +122,18 @@ struct TripWidgetEntry: TimelineEntry {
 }
 
 private struct TripWidgetProvider: AppIntentTimelineProvider {
+    var isBooking = false
+
     func placeholder(in context: Context) -> TripWidgetEntry {
-        .sample(at: .now)
+        isBooking ? .bookingSample(at: .now) : .sample(at: .now)
     }
 
     func snapshot(for configuration: TripWidgetConfiguration, in context: Context) async -> TripWidgetEntry {
         let now = Date()
-        if context.isPreview { return .sample(at: now) }
+        if context.isPreview { return placeholder(in: context) }
         let trips = (try? TripWidgetStore.shared()?.trips()) ?? []
         let id = configuration.trip.flatMap { UUID(uuidString: $0.id) }
-        return TripWidgetEntry(date: now, trip: TripWidgetTrip.selected(from: trips, pinnedID: id, on: now))
+        return entry(at: now, trips: trips, pinnedID: id, calendar: .current)
     }
 
     func timeline(for configuration: TripWidgetConfiguration, in context: Context) async -> Timeline<TripWidgetEntry> {
@@ -131,11 +152,18 @@ private struct TripWidgetProvider: AppIntentTimelineProvider {
 
         let dates = [now] + Array(upcoming.prefix(48))
         let entries = dates.map { date in
-            TripWidgetEntry(date: date,
-                            trip: TripWidgetTrip.selected(from: trips, pinnedID: id, on: date, calendar: calendar),
-                            calendar: calendar)
+            entry(at: date, trips: relevantTrips, pinnedID: id, calendar: calendar)
         }
         return Timeline(entries: entries, policy: .atEnd)
+    }
+
+    private func entry(at date: Date, trips: [TripWidgetTrip], pinnedID: UUID?, calendar: Calendar) -> TripWidgetEntry {
+        let selected = TripWidgetTrip.selected(from: trips, pinnedID: pinnedID, on: date, calendar: calendar)
+        let activeTrip = isBooking && pinnedID == nil ? trips.first { trip in
+            TripWidgetBookingSchedule.upcoming(in: trip, at: date, calendar: calendar)
+                .first?.isInTransit(at: date) == true
+        } : nil
+        return TripWidgetEntry(date: date, trip: activeTrip ?? selected, calendar: calendar)
     }
 }
 
@@ -146,17 +174,56 @@ private struct TripPlanWidgetView: View {
     private var isSmall: Bool { family == .systemSmall }
     private var isLarge: Bool { family == .systemLarge }
     private var completed: Int { entry.items.filter(\.isCompleted).count }
+    private let smallItemFontSize: CGFloat = 14
+
+    private enum Resource: String, Identifiable {
+        case location, ticket, attachment, link
+
+        var id: Self { self }
+
+        var symbol: String {
+            switch self {
+            case .location: "mappin.circle.fill"
+            case .ticket: "ticket.fill"
+            case .attachment: "paperclip"
+            case .link: "link"
+            }
+        }
+
+        var label: LocalizedStringKey {
+            switch self {
+            case .location: "Location"
+            case .ticket: "Ticket"
+            case .attachment: "Attachment"
+            case .link: "Link"
+            }
+        }
+    }
+
+    private func resources(for item: TripWidgetItem) -> [Resource] {
+        var resources: [Resource] = []
+        if item.hasLocation == true { resources.append(.location) }
+        if item.hasTicket == true { resources.append(.ticket) }
+        if item.hasAttachment { resources.append(.attachment) }
+        if item.hasLink { resources.append(.link) }
+        return resources
+    }
+
     private func displayedItems(fitting size: CGSize) -> [TripWidgetItem] {
         let ordered = entry.items.filter { !$0.isCompleted } + entry.items.filter(\.isCompleted)
         let count: Int
         switch family {
         case .systemSmall:
-            let font = UIFont.systemFont(ofSize: 14, weight: .medium)
-            count = ordered.prefix(3).allSatisfy { item in
-                let hasResource = item.hasAttachment || item.hasLocation == true || item.hasLink
-                let availableWidth = size.width - (hasResource ? 37 : 24)
-                return (item.title as NSString).size(withAttributes: [.font: font]).width <= availableWidth
-            } ? 3 : 2
+            let font = CTFontCreateUIFontForLanguage(.system, smallItemFontSize, nil)
+                ?? CTFontCreateWithName("Helvetica" as CFString, smallItemFontSize, nil)
+            let fits = ordered.prefix(3).allSatisfy { item in
+                let icons = resources(for: item).count
+                let availableWidth = size.width - 24 - CGFloat(icons * 14)
+                let title = NSAttributedString(string: item.title,
+                                               attributes: [NSAttributedString.Key(kCTFontAttributeName as String): font])
+                return CTLineGetTypographicBounds(CTLineCreateWithAttributedString(title), nil, nil, nil) * 0.92 <= availableWidth
+            }
+            count = fits ? 3 : 2
         case .systemMedium: count = 4
         default: count = min(8, max(1, Int((size.height - 48) / 40)))
         }
@@ -194,8 +261,7 @@ private struct TripPlanWidgetView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .privacySensitive()
-                .widgetURL(entry.day.map { TripWidgetLink.day(tripID: trip.id, date: $0) }
-                           ?? TripWidgetLink.trip(trip.id))
+                .widgetURL(defaultLink(to: trip))
             } else {
                 emptyState("No upcoming trips", symbol: "map")
             }
@@ -205,10 +271,19 @@ private struct TripPlanWidgetView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
+    private func defaultLink(to trip: TripWidgetTrip) -> URL {
+        if !isSmall, let day = entry.day { return TripWidgetLink.day(tripID: trip.id, date: day) }
+        return TripWidgetLink.trip(trip.id)
+    }
+
     @ViewBuilder private func header(_ trip: TripWidgetTrip) -> some View {
         if isSmall {
             VStack(alignment: .leading, spacing: 1) {
-                title(trip)
+                HStack(spacing: 4) {
+                    title(trip)
+                    Spacer(minLength: 0)
+                    openTrip(trip)
+                }
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
                     dayLabel(trip)
                     Spacer(minLength: 0)
@@ -234,16 +309,35 @@ private struct TripPlanWidgetView: View {
                 Spacer(minLength: 0)
                 if !isLarge { dayLabel(trip) }
                 progress
+                openTrip(trip)
             }
             .padding(.bottom, isLarge ? 3 : 0)
         }
     }
 
+    @ViewBuilder private func openTrip(_ trip: TripWidgetTrip) -> some View {
+        if isSmall {
+            openTripIcon
+        } else {
+            Link(destination: TripWidgetLink.trip(trip.id)) { openTripIcon }
+                .buttonStyle(.plain)
+        }
+    }
+
+    private var openTripIcon: some View {
+        Image(systemName: "arrow.up.right.circle.fill")
+            .font(.system(size: isSmall ? 20 : 23, weight: .medium))
+            .symbolRenderingMode(.hierarchical)
+            .foregroundStyle(Color.accentColor)
+            .widgetAccentable()
+            .accessibilityLabel("Open Trip")
+    }
+
     private func title(_ trip: TripWidgetTrip) -> some View {
         Text(trip.title)
-            .font(.system(size: isSmall ? 17 : isLarge ? 22 : 18, weight: .semibold))
+            .font(.system(size: isSmall ? 16 : isLarge ? 22 : 18, weight: .semibold))
             .lineLimit(1)
-            .minimumScaleFactor(0.85)
+            .minimumScaleFactor(0.76)
             .accessibilityAddTraits(.isHeader)
     }
 
@@ -293,177 +387,61 @@ private struct TripPlanWidgetView: View {
             .accessibilityLabel(item.isCompleted ? "Mark incomplete" : "Mark complete")
             .accessibilityValue(Text(item.title))
 
-            Link(destination: TripWidgetLink.item(tripID: tripID, date: day, itemID: item.id)) {
-                HStack(spacing: isSmall ? 3 : 6) {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(item.title)
-                            .font(.system(size: isSmall ? 15 : isLarge ? 18 : 16, weight: .medium))
-                            .foregroundStyle(item.isCompleted ? .secondary : .primary)
-                            .lineLimit(multiline ? 2 : 1)
-                            .minimumScaleFactor(isSmall ? 0.92 : 1)
-                        if isLarge, let detail = item.summary {
-                            Text(detail)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                    }
-                    Spacer(minLength: 0)
-                    if family == .systemMedium, let detail = item.summary {
-                        Text(detail)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .layoutPriority(-1)
-                    }
-                    resourceIcons(item)
+            if isSmall {
+                itemLabel(item, height: height, multiline: multiline)
+            } else {
+                Link(destination: TripWidgetLink.item(tripID: tripID, date: day, itemID: item.id)) {
+                    itemLabel(item, height: height, multiline: multiline)
                 }
-                .frame(maxWidth: .infinity, minHeight: height, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-        }
-    }
-
-    @ViewBuilder private func resourceIcons(_ item: TripWidgetItem) -> some View {
-        if isSmall {
-            if item.hasAttachment {
-                resourceIcon("paperclip", label: "Attachment")
-            } else if item.hasLocation == true {
-                resourceIcon("mappin", label: "Location")
-            } else if item.hasLink {
-                resourceIcon("link", label: "Link")
-            }
-        } else {
-            HStack(spacing: 5) {
-                if item.hasLocation == true { resourceIcon("mappin", label: "Location") }
-                if item.hasLink { resourceIcon("link", label: "Link") }
-                if item.hasAttachment { resourceIcon("paperclip", label: "Attachment") }
+                .buttonStyle(.plain)
             }
         }
     }
 
-    private func resourceIcon(_ symbol: String, label: LocalizedStringKey) -> some View {
-        Image(systemName: symbol)
-            .font(.system(size: isSmall ? 10 : 13, weight: .medium))
-            .foregroundStyle(.secondary)
-            .accessibilityLabel(Text(label))
-    }
-}
-
-private struct TripBookingWidgetView: View {
-    @Environment(\.widgetFamily) private var family
-    let entry: TripWidgetEntry
-
-    var body: some View {
-        if let trip = entry.trip, let next = entry.bookings.first {
-            VStack(alignment: .leading, spacing: 7) {
-                Text("Next Booking")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.tint)
-                    .widgetAccentable()
-                Link(destination: TripWidgetLink.booking(tripID: trip.id, bookingID: next.booking.id)) {
-                    feature(next)
-                }
-                if family != .systemSmall, let following = entry.bookings.dropFirst().first {
-                    Divider()
-                    Link(destination: TripWidgetLink.booking(tripID: trip.id, bookingID: following.booking.id)) {
-                        HStack(spacing: 5) {
-                            Image(systemName: symbol(following.booking.kind)).accessibilityHidden(true)
-                            Text(following.booking.service ?? following.booking.title).lineLimit(1)
-                            Spacer(minLength: 4)
-                            schedule(following).lineLimit(1)
-                        }
+    private func itemLabel(_ item: TripWidgetItem, height: CGFloat, multiline: Bool) -> some View {
+        HStack(spacing: isSmall ? 3 : 6) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(item.title)
+                    .font(.system(size: isSmall ? smallItemFontSize : isLarge ? 18 : 16, weight: .medium))
+                    .foregroundStyle(item.isCompleted ? .secondary : .primary)
+                    .lineLimit(multiline ? 2 : 1)
+                    .minimumScaleFactor(isSmall ? 0.92 : 1)
+                if isLarge, let detail = item.summary {
+                    Text(detail)
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    }
-                }
-                Spacer(minLength: 0)
-            }
-            .frame(maxWidth: .infinity, alignment: .topLeading)
-            .privacySensitive()
-            .widgetURL(TripWidgetLink.booking(tripID: trip.id, bookingID: next.booking.id))
-        } else {
-            emptyState("No upcoming bookings", symbol: "ticket")
-                .widgetURL(entry.trip.map { TripWidgetLink.trip($0.id) })
-        }
-    }
-
-    private func feature(_ event: TripWidgetBookingEvent) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Image(systemName: symbol(event.booking.kind))
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.tint)
-                    .widgetAccentable()
-                    .accessibilityHidden(true)
-                Text(event.booking.service ?? event.booking.title)
-                    .font(family == .systemSmall ? .headline : .title3.weight(.semibold))
-                    .lineLimit(family == .systemSmall ? 2 : 1)
-                if family != .systemSmall {
-                    Spacer(minLength: 4)
-                    schedule(event)
-                        .font(.subheadline.weight(.semibold).monospacedDigit())
                         .lineLimit(1)
                 }
             }
-            if let route = route(event.booking) {
-                Text(route).font(.caption).lineLimit(1).foregroundStyle(.secondary)
-            } else if let address = event.booking.address {
-                Text(address).font(.caption).lineLimit(2).foregroundStyle(.secondary)
-            }
-            if family == .systemSmall {
-                schedule(event)
-                    .font(.caption.weight(.semibold).monospacedDigit())
+            Spacer(minLength: 0)
+            if family == .systemMedium, let detail = item.summary {
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                     .lineLimit(1)
+                    .layoutPriority(-1)
             }
-            if let action = actionLabel(event) {
-                Text(action).font(.caption2).lineLimit(1).foregroundStyle(.secondary)
-            }
+            resourceIcons(item)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .foregroundStyle(.primary)
+        .frame(maxWidth: .infinity, minHeight: height, alignment: .leading)
         .contentShape(Rectangle())
     }
 
-    private func schedule(_ event: TripWidgetBookingEvent) -> Text {
-        let day = Trip.calendarDate(event.civilDate)?.formatted(.dateTime.month(.abbreviated).day()) ?? event.civilDate
-        if let time = event.localTime {
-            return Text("\(day) · \(time)")
+    private func resourceIcons(_ item: TripWidgetItem) -> some View {
+        HStack(spacing: isSmall ? 3 : 7) {
+            ForEach(resources(for: item)) { resource in
+                Image(systemName: resource.symbol)
+                    .font(.system(size: isSmall ? 11 : 14, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel(Text(resource.label))
+            }
         }
-        return Text(day)
-    }
-
-    private func route(_ booking: TripWidgetBooking) -> String? {
-        let endpoints = [booking.origin, booking.destination].compactMap(\.self).filter { !$0.isEmpty }
-        return endpoints.isEmpty ? nil : endpoints.joined(separator: " → ")
-    }
-
-    private func actionLabel(_ event: TripWidgetBookingEvent) -> LocalizedStringKey? {
-        switch event.action {
-        case .depart: event.startsAt <= entry.date ? "In transit" : nil
-        case .checkIn: "Check-in"
-        case .checkOut: "Check-out"
-        case .pickUp: "Pickup"
-        case .returnCar: "Return"
-        case .ticket, .booking: nil
-        }
-    }
-
-    private func symbol(_ kind: Trip.Booking.Kind) -> String {
-        switch kind {
-        case .flight: "airplane"
-        case .train: "train.side.front.car"
-        case .hotel: "bed.double"
-        case .carRental: "car.side"
-        case .ticket: "ticket"
-        case .other: "calendar"
-        }
+        .fixedSize()
     }
 }
 
 @MainActor
-private func emptyState(_ title: LocalizedStringKey, symbol: String) -> some View {
+func emptyState(_ title: LocalizedStringKey, symbol: String) -> some View {
     VStack(alignment: .leading, spacing: 8) {
         Image(systemName: symbol)
             .font(.title2.weight(.medium))

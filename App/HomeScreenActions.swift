@@ -3,6 +3,16 @@ import Combine
 import UIKit
 
 final class HomeScreenAppDelegate: NSObject, UIApplicationDelegate {
+    var library: LibraryModel?
+
+    func application(
+        _ application: UIApplication,
+        willFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+    ) -> Bool {
+        library?.startChecklistReminderNotifications()
+        return true
+    }
+
     func application(
         _ application: UIApplication,
         configurationForConnecting session: UISceneSession,

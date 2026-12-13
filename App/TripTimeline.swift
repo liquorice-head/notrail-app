@@ -25,6 +25,7 @@ struct TripTimeline: View {
     @Environment(LibraryModel.self) private var library
     @Environment(\.openURL) private var openURL
     @Environment(\.locale) private var locale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private enum Section {
         case prose([MarkdownBlock])
@@ -325,6 +326,8 @@ struct TripTimeline: View {
         Image(systemName: bookmarksMode ? "bookmark" : done ? "checkmark.circle.fill" : "circle")
             .font(.system(size: showsConnector ? 21 : 16, weight: .medium))
             .foregroundStyle(done ? accent : Color.secondary)
+            .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: done)
             .frame(width: 25, height: 29)
             .accessibilityHidden(true)
     }

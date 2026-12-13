@@ -115,13 +115,9 @@ extension Trip.Day {
     }
 
     private mutating func renameLegacyItem(_ id: UUID, title: String) {
-        var lines = editableLines
-        guard let line = lines.firstIndex(where: { $0.id == id }),
-              let label = Self.literalLines(title).first, !label.isEmpty else { return }
-        let prefix = String(Self.indentation(of: lines[line].text))
-        let completed = markdownChecklistItems.first { $0.id == id }?.isCompleted == true
-        lines[line].text = prefix + (completed ? "- [x] " : "- [ ] ") + label
-        _ = install(lines, retaining: explicitItemIDs)
+        let normalized = Self.normalizedLines(title).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let firstLine = normalized.components(separatedBy: "\n").first else { return }
+        _ = editChecklistItem(id, title: firstLine, resourceChanges: [:], appendedDetails: [])
     }
 
     private mutating func removeLegacyItemIfPlain(_ id: UUID) {
@@ -342,12 +338,29 @@ extension Trip.Day {
               appendedDetails.allSatisfy({ !$0.contains(where: \.isNewline) }) else { return false }
 
         var lines = editableLines
+        var retainedDetails: [String] = []
         let titleChanged = label != item.title
         if titleChanged {
             let original = lines[item.line].text
             let plain = MarkdownParagraphLayout.split(original).text
             guard let markerEnd = plain.firstIndex(of: "]") else { return false }
-            lines[item.line].text = String(plain[...markerEnd]) + " " + WebClipNote.markdownLiteral(label)
+            let titleSource = item.titleSource.trimmingCharacters(in: .whitespaces)
+            let attachments = NoteAttachmentReference.matches(in: titleSource)
+            let title: String
+            if attachments.count == 1, let attachment = attachments.first,
+               attachment.range == titleSource.startIndex..<titleSource.endIndex {
+                title = titleSource[..<attachment.label.lowerBound] + WebClipNote.markdownLiteral(label)
+                    + titleSource[attachment.label.upperBound...]
+            } else {
+                // Carry inline files into the item's resource lines when its title is replaced.
+                let recognized = Set(attachments.map(\.id))
+                guard Self.attachmentReferences(in: "- [ ] " + titleSource).isSubset(of: recognized) else {
+                    return false
+                }
+                retainedDetails = attachments.map { String(titleSource[$0.range]) }
+                title = WebClipNote.markdownLiteral(label)
+            }
+            lines[item.line].text = String(plain[...markerEnd]) + " " + title
                 + String(original.dropFirst(plain.count))
         }
 
@@ -367,7 +380,7 @@ extension Trip.Day {
         }
 
         let indent = String(Self.indentation(of: lines[item.line].text)) + "  "
-        let details = appendedDetails.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        let details = retainedDetails + appendedDetails.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         if !details.isEmpty {
             lines.insert(contentsOf: details.map { EditableLine(text: indent + $0, id: nil) }, at: insertion)
         }
@@ -535,9 +548,7 @@ extension Trip.Day {
     static func attachmentReferences(in source: String) -> Set<UUID> {
         var ids: Set<UUID> = []
         for block in MarkdownBlock.parse(source) where block.kind != .code {
-            for line in block.text.components(separatedBy: "\n") {
-                if let id = NoteAttachmentReference.id(in: line) { ids.insert(id) }
-            }
+            ids.formUnion(NoteAttachmentReference.matches(in: block.text).map(\.id))
             guard let parsed = try? AttributedString(markdown: block.text,
                 options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) else { continue }
             for run in parsed.runs {

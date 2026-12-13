@@ -57,11 +57,30 @@ public enum LibraryBackup {
         guard !manager.fileExists(atPath: destination.path) else { throw CocoaError(.fileWriteFileExists) }
         try manager.createDirectory(at: destination, withIntermediateDirectories: true)
         do {
-            let snapshot = try disk.snapshot()
-            let noteAssets: [Attachment] = snapshot.notes.flatMap { note in
+            let (snapshot, damagedRecords) = try disk.snapshotForBackup()
+            let folderIDs = Set(snapshot.folders.map(\.id))
+            // A synchronized folder can be missing locally, and a damaged
+            // folder could not be decoded. Keep these placement fixes in the
+            // export so the live records can retain their original references.
+            var folders = snapshot.folders
+            for index in folders.indices {
+                if let id = folders[index].parentID, !folderIDs.contains(id) {
+                    folders[index].parentID = nil
+                    folders[index].sortOrder = nil
+                }
+            }
+            var notes = snapshot.notes
+            for index in notes.indices {
+                if let id = notes[index].folderID, !folderIDs.contains(id) {
+                    notes[index].folderID = nil
+                    notes[index].folderPinID = nil
+                    notes[index].folderPinnedAt = nil
+                }
+            }
+            let noteAssets: [Attachment] = notes.flatMap { note in
                 note.attachments + (note.background?.assets ?? [])
             }
-            let folderAssets: [Attachment] = snapshot.folders.flatMap { $0.background?.assets ?? [] }
+            let folderAssets: [Attachment] = folders.flatMap { $0.background?.assets ?? [] }
             let referenced = noteAssets + folderAssets + (snapshot.appearance?.assets ?? [])
             let assets = Set(referenced.map(\.id))
             let assetsDirectory = destination.appending(component: "Attachments", directoryHint: .isDirectory)
@@ -78,15 +97,15 @@ public enum LibraryBackup {
                 let data = try Data(contentsOf: target)
                 entries.append(.init(id: id, byteCount: data.count, sha256: digest(data)))
             }
-            let folders = Dictionary(uniqueKeysWithValues: snapshot.folders.map { ($0.id, $0) })
-            for note in snapshot.notes {
+            let foldersByID = Dictionary(uniqueKeysWithValues: folders.map { ($0.id, $0) })
+            for note in notes {
                 var directory = notesDirectory
                 if note.trashedAt != nil { directory.append(component: "Trash") }
                 else if note.archivedAt != nil { directory.append(component: "Archive") }
                 var path: [Folder] = []
                 var cursor = note.folderID
                 var visited = Set<UUID>()
-                while let id = cursor, visited.insert(id).inserted, let folder = folders[id] {
+                while let id = cursor, visited.insert(id).inserted, let folder = foldersByID[id] {
                     path.insert(folder, at: 0)
                     cursor = folder.parentID
                 }
@@ -111,13 +130,22 @@ public enum LibraryBackup {
                 try Data(markdown.utf8).write(to: directory.appending(component: name), options: .atomic)
             }
             let manifest = LibraryBackupManifest(formatVersion: 1, exportedAt: .now,
-                                                  folders: snapshot.folders, notes: snapshot.notes,
+                                                  folders: folders, notes: notes,
                                                   appearance: snapshot.appearance, assets: entries)
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             try encoder.encode(manifest).write(to: destination.appending(component: "manifest.json"), options: .atomic)
-            try Data("The Markdown files are for reading. For exact restoration of metadata and attachments, open this folder in Notrail.\n".utf8)
-                .write(to: destination.appending(component: "README.txt"), options: .atomic)
+            var readme = "The Markdown files are for reading. For exact restoration of metadata and attachments, open this folder in Notrail.\n"
+            if !damagedRecords.isEmpty {
+                let recovery = destination.appending(component: "Recovery", directoryHint: .isDirectory)
+                for (path, data) in damagedRecords {
+                    let file = recovery.appending(path: path)
+                    try manager.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try data.write(to: file, options: .atomic)
+                }
+                readme += "\nThis backup contains the readable library records. Recovery contains the original bytes of damaged records for manual recovery. Notrail does not restore those records or files referenced only by them.\n"
+            }
+            try Data(readme.utf8).write(to: destination.appending(component: "README.txt"), options: .atomic)
             return manifest
         } catch {
             try? manager.removeItem(at: destination)

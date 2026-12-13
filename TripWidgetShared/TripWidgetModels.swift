@@ -34,23 +34,74 @@ struct TripWidgetItem: Codable, Equatable, Identifiable, Sendable {
     var isCompleted: Bool
     let hasLink: Bool
     let hasAttachment: Bool
+    let hasTicket: Bool?
     let hasLocation: Bool?
     let summary: String?
 
-    init(_ item: Trip.MarkdownChecklistItem) {
+    init(_ item: Trip.MarkdownChecklistItem, titleSource: String, details: ArraySlice<MarkdownBlock>,
+         place: Trip.Place?, attachments: Set<UUID>, ticketAttachments: Set<UUID>) {
         id = item.id
         title = item.title.compactWidgetText
         isCompleted = item.isCompleted
-        hasLink = item.detailLines.contains { $0.contains("https://") || $0.contains("http://") }
-        hasAttachment = !item.attachmentIDs.isEmpty
-        hasLocation = item.detailLines.contains { $0.contains("geo:") }
-        summary = item.detailLines.lazy
+
+        let lines = details.lazy.filter { $0.kind != .code }.flatMap {
+            $0.text.components(separatedBy: "\n")
+        }
+        let source = [titleSource] + lines
+        let urls = source.flatMap(Self.links)
+        var references = Set(source.compactMap { NoteAttachmentReference.id(in: $0) })
+        for url in urls where url.scheme?.lowercased() == "attachment" {
+            if let id = UUID(uuidString: String(url.absoluteString.dropFirst("attachment:".count))) {
+                references.insert(id)
+            }
+        }
+        let availableReferences = references.intersection(attachments)
+        hasAttachment = !availableReferences.subtracting(ticketAttachments).isEmpty
+        hasTicket = !availableReferences.isDisjoint(with: ticketAttachments)
+        let locationURLs = Set(urls.filter(Self.isLocation))
+        hasLocation = !locationURLs.isEmpty || (place.map {
+            $0.coordinate != nil || !$0.address.compactWidgetText.isEmpty
+        } ?? false)
+        hasLink = urls.contains { url in
+            guard !locationURLs.contains(url) else { return false }
+            return NoteInternalLink.noteID(in: url) != nil
+                || ["http", "https", "tel", "mailto"].contains(url.scheme?.lowercased() ?? "")
+        }
+        summary = lines.lazy
             .filter { line in
-                !line.isEmpty && !line.hasPrefix("#") && !line.hasPrefix("- [")
-                    && !line.contains("](") && !line.contains("://") && !line.contains("geo:")
+                !line.isEmpty && !line.contains("](") && !line.contains("://") && !line.contains("geo:")
             }
             .map { MarkdownPlainText.inline($0).compactWidgetText }
             .first { !$0.isEmpty }
+    }
+
+    private static let linkDetector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+
+    private static func links(in source: String) -> [URL] {
+        guard let parsed = try? AttributedString(markdown: source,
+            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) else { return [] }
+        return parsed.runs.flatMap { run -> [URL] in
+            if let link = run.link { return [link] }
+            guard run.inlinePresentationIntent?.contains(.code) != true else { return [] }
+            let text = String(parsed[run.range].characters)
+            guard text.contains("://") else { return [] }
+            return linkDetector?.matches(in: text, range: NSRange(text.startIndex..., in: text))
+                .compactMap(\.url) ?? []
+        }
+    }
+
+    private static func isLocation(_ url: URL) -> Bool {
+        if Trip.Coordinate(mapURL: url) != nil || TripMapShareLink.isShortURL(url) { return true }
+        guard ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+              let host = url.host?.lowercased() else { return false }
+        switch host {
+        case "maps.apple.com", "maps.google.com", "openstreetmap.org", "www.openstreetmap.org":
+            return true
+        case "google.com", "www.google.com", "yandex.com", "www.yandex.com", "yandex.ru", "www.yandex.ru":
+            return url.path == "/maps" || url.path.hasPrefix("/maps/")
+        default:
+            return false
+        }
     }
 }
 
@@ -70,10 +121,28 @@ struct TripWidgetTrip: Codable, Equatable, Identifiable, Sendable {
         destination = trip.destination.compactWidgetText
         startDate = trip.startDate
         endDate = trip.endDate
+        let attachments = Set(note.attachments.map(\.id))
+        let ticketKinds: Set<Trip.Booking.Kind> = [.ticket, .flight, .train]
+        let ticketAttachments = Set(trip.bookings.filter { ticketKinds.contains($0.kind) }.compactMap(\.attachmentID))
         days = trip.days.filter { $0.key >= trip.startDate && $0.key <= trip.endDate }.mapValues {
-            $0.markdownChecklistItems.map(TripWidgetItem.init).filter { !$0.title.isEmpty }
+            Self.items(in: $0, attachments: attachments, ticketAttachments: ticketAttachments)
         }
         bookings = trip.bookings.map(TripWidgetBooking.init)
+    }
+
+    private static func items(in plan: Trip.Day, attachments: Set<UUID>, ticketAttachments: Set<UUID>) -> [TripWidgetItem] {
+        let blocks = MarkdownBlock.parse(plan.markdownSource)
+        let positions = Dictionary(uniqueKeysWithValues: blocks.enumerated().map { ($0.element.id, $0.offset) })
+        let places = Dictionary(plan.places.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return plan.markdownChecklistItems.compactMap { item in
+            guard let position = positions[item.line], !item.title.compactWidgetText.isEmpty else { return nil }
+            let details = blocks.dropFirst(position + 1).prefix { block in
+                if case .checklist = block.kind { return false }
+                return block.raw.first?.isWhitespace == true
+            }
+            return TripWidgetItem(item, titleSource: blocks[position].text, details: details,
+                                  place: places[item.id], attachments: attachments, ticketAttachments: ticketAttachments)
+        }
     }
 
     func day(on now: Date, calendar: Calendar = .current) -> String? {
@@ -134,10 +203,15 @@ struct TripWidgetBookingEvent: Identifiable, Equatable, Sendable {
     let action: Action
     let startsAt: Date
     let endsAt: Date
+    let scheduledArrival: Date?
     let civilDate: String
     let localTime: String?
 
     var id: String { booking.id.uuidString + ":" + action.rawValue }
+
+    func isInTransit(at date: Date) -> Bool {
+        action == .depart && localTime != nil && startsAt <= date && date < endsAt
+    }
 }
 
 enum TripWidgetBookingSchedule {
@@ -147,12 +221,37 @@ enum TripWidgetBookingSchedule {
 
     static func upcoming(in trip: TripWidgetTrip, at now: Date, calendar: Calendar = .current) -> [TripWidgetBookingEvent] {
         events(for: trip, calendar: calendar).filter { $0.endsAt > now }.sorted {
-            let firstInTransit = $0.action == .depart && $0.startsAt <= now
-            let secondInTransit = $1.action == .depart && $1.startsAt <= now
+            let firstInTransit = $0.isInTransit(at: now)
+            let secondInTransit = $1.isInTransit(at: now)
             if firstInTransit != secondInTransit { return firstInTransit }
             if $0.startsAt != $1.startsAt { return $0.startsAt < $1.startsAt }
             return $0.id < $1.id
         }
+    }
+
+    static func connection(after departure: TripWidgetBookingEvent, in events: [TripWidgetBookingEvent]) -> TripWidgetBookingEvent? {
+        guard departure.action == .depart, let arrival = departure.scheduledArrival,
+              let interchange = endpointKey(departure.booking.destination, kind: departure.booking.kind) else { return nil }
+        return events.first { event in
+            event.action == .depart && event.id != departure.id && event.localTime != nil
+                && event.startsAt >= arrival && event.startsAt.timeIntervalSince(arrival) < 86_400
+                && endpointKey(event.booking.origin, kind: event.booking.kind) == interchange
+        }
+    }
+
+    private static func endpointKey(_ location: String?, kind: Trip.Booking.Kind) -> String? {
+        guard let location, !location.isEmpty else { return nil }
+        if kind == .flight {
+            let uppercased = location.uppercased()
+            if uppercased.utf8.count == 3 && uppercased.utf8.allSatisfy({ (65...90).contains($0) }) {
+                return uppercased
+            }
+            if let open = uppercased.lastIndex(of: "("), uppercased.hasSuffix(")") {
+                let code = uppercased[uppercased.index(after: open)..<uppercased.index(before: uppercased.endIndex)]
+                if code.utf8.count == 3 && code.utf8.allSatisfy({ (65...90).contains($0) }) { return String(code) }
+            }
+        }
+        return location.uppercased()
     }
 
     private static func events(
@@ -178,22 +277,25 @@ enum TripWidgetBookingSchedule {
         if let day = booking.startDate,
            let starts = instant(day: day, time: booking.startTime, zone: departureZone),
            let dayEnd = endOfDay(day, zone: departureZone) {
+            var scheduledEnd: Date?
             var ends = dayEnd
             if action == .depart || action == .ticket || action == .booking {
-                if let arrivalDay = booking.endDate ?? booking.startDate {
-                    let arrival = booking.endTime.flatMap { instant(day: arrivalDay, time: $0, zone: arrivalZone) }
-                        ?? (booking.endDate == nil ? nil : endOfDay(arrivalDay, zone: arrivalZone))
-                    if let arrival, arrival > starts {
-                        ends = arrival
-                    } else if let arrival, booking.endDate == nil,
+                let arrivalDay = booking.endDate ?? day
+                if let arrival = booking.endTime.flatMap({ instant(day: arrivalDay, time: $0, zone: arrivalZone) }) {
+                    if arrival > starts {
+                        scheduledEnd = arrival
+                    } else if booking.endDate == nil,
                               let next = gregorian(arrivalZone).date(byAdding: .day, value: 1, to: arrival), next > starts {
-                        ends = next
+                        scheduledEnd = next
                     }
                 }
+                let approximateEnd = booking.endDate.flatMap { endOfDay($0, zone: arrivalZone) }
+                ends = scheduledEnd ?? approximateEnd.flatMap { $0 > starts ? $0 : nil } ?? dayEnd
             }
 
             events.append(TripWidgetBookingEvent(
                 booking: booking, action: action, startsAt: starts, endsAt: ends,
+                scheduledArrival: transportsPassengers && booking.startTime != nil ? scheduledEnd : nil,
                 civilDate: day, localTime: booking.startTime
             ))
         }
@@ -205,6 +307,7 @@ enum TripWidgetBookingSchedule {
             events.append(TripWidgetBookingEvent(
                 booking: booking, action: action == .checkIn ? .checkOut : .returnCar,
                 startsAt: starts, endsAt: booking.endTime == nil ? dayEnd : min(dayEnd, starts.addingTimeInterval(300)),
+                scheduledArrival: nil,
                 civilDate: day, localTime: booking.endTime
             ))
         }

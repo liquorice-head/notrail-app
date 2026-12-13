@@ -1,6 +1,138 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Pending Changes": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Изменения в очереди"
+          }
+        }
+      }
+    },
+    "Last Successful Sync": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Последняя успешная синхронизация"
+          }
+        }
+      }
+    },
+    "iCloud is temporarily unavailable. Changes are saved on this device.": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "iCloud временно недоступен. Изменения сохранены на этом устройстве."
+          }
+        }
+      }
+    },
+    "This library is linked to another Apple Account.": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Эта библиотека связана с другим Аккаунтом Apple."
+          }
+        }
+      }
+    },
+    "Notrail couldn’t read its local sync data.": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось прочитать локальные данные синхронизации Notrail."
+          }
+        }
+      }
+    },
+    "Some changes couldn’t be uploaded. They are saved on this device.": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Часть изменений не удалось отправить. Они сохранены на этом устройстве."
+          }
+        }
+      }
+    },
+    "Some changes couldn’t be downloaded from iCloud.": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Часть изменений не удалось загрузить из iCloud."
+          }
+        }
+      }
+    },
+    "Sync is paused for conflicting edits. Both versions were preserved.": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Синхронизация конфликтующих правок приостановлена. Обе версии сохранены."
+          }
+        }
+      }
+    },
+    "Syncing…": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Синхронизация…"
+          }
+        }
+      }
+    },
+    "Retry Sync": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Повторить синхронизацию"
+          }
+        }
+      }
+    },
+    "Unknown": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Неизвестно"
+          }
+        }
+      }
+    },
+    "Unavailable": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Недоступно"
+          }
+        }
+      }
+    },
     "Save to": {
       "extractionState": "manual",
       "localizations": {
@@ -19,6 +151,127 @@
           "stringUnit": {
             "state": "translated",
             "value": "День поездки"
+          }
+        }
+      }
+    },
+    "Day Map": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Карта дня"
+          }
+        }
+      }
+    },
+    "Full Screen": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Во весь экран"
+          }
+        }
+      }
+    },
+    "Exit Full Screen": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выйти из полноэкранного режима"
+          }
+        }
+      }
+    },
+    "Center on My Location": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Перейти к моему местоположению"
+          }
+        }
+      }
+    },
+    "My Location": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Моё местоположение"
+          }
+        }
+      }
+    },
+    "Close Place": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Закрыть карточку места"
+          }
+        }
+      }
+    },
+    "Allow location access for Notrail in Settings to see your position on the map.": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Разрешите Notrail доступ к геопозиции в настройках, чтобы видеть своё местоположение на карте."
+          }
+        }
+      }
+    },
+    "Your current location is unavailable.": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось определить ваше местоположение."
+          }
+        }
+      }
+    },
+    "No places on the map": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "На карте нет мест"
+          }
+        }
+      }
+    },
+    "Add a map link or coordinates to a plan item.": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Добавьте ссылку на карту или координаты в один из пунктов плана."
+          }
+        }
+      }
+    },
+    "Show All Stops": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Показать все точки"
           }
         }
       }
@@ -8163,6 +8416,74 @@
         }
       }
     },
+    "Enter the note password to save the offline edit in Version History.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter the note password to save the offline edit in Version History."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Введите пароль заметки, чтобы сохранить правки, сделанные офлайн, в истории версий."
+          }
+        }
+      }
+    },
+    "Recover Edit": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recover Edit"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Восстановить правки"
+          }
+        }
+      }
+    },
+    "Recover Offline Edit": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recover Offline Edit"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Восстановить правки офлайн"
+          }
+        }
+      }
+    },
+    "The iCloud conflict changed. Check the note and try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The iCloud conflict changed. Check the note and try again."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Конфликт iCloud изменился. Проверьте заметку и повторите попытку."
+          }
+        }
+      }
+    },
     "Note Password": {
       "extractionState": "manual",
       "localizations": {
@@ -10179,6 +10500,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Создана папка"
+          }
+        }
+      }
+    },
+    "Some library records could not be read. Notrail kept the original files.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Some library records could not be read. Notrail kept the original files."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось прочитать некоторые записи библиотеки. Notrail сохранил исходные файлы."
           }
         }
       }
@@ -14231,6 +14569,385 @@
           "stringUnit": {
             "state": "translated",
             "value": "В этой ссылке не удалось найти координаты."
+          }
+        }
+      }
+    },
+    "Apply Changes": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Применить изменения"
+          }
+        }
+      }
+    },
+    "Check the trip headings, dates, and Notrail markers in this Markdown file.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Проверьте заголовки, даты и служебные метки Notrail в этом файле Markdown."
+          }
+        }
+      }
+    },
+    "Couldn’t Save Trip Markdown": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось сохранить Markdown поездки"
+          }
+        }
+      }
+    },
+    "Discard Changes": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Отменить изменения"
+          }
+        }
+      }
+    },
+    "Discard Markdown Changes?": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Отменить изменения в Markdown?"
+          }
+        }
+      }
+    },
+    "Export Markdown": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Экспорт Markdown"
+          }
+        }
+      }
+    },
+    "No changes to apply.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Нет изменений."
+          }
+        }
+      }
+    },
+    "Open in Markdown": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Открыть в Markdown"
+          }
+        }
+      }
+    },
+    "Review removed items and attachments before applying.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Проверьте, какие пункты и вложения будут удалены."
+          }
+        }
+      }
+    },
+    "Review Trip Changes": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Изменения в поездке"
+          }
+        }
+      }
+    },
+    "The trip has changed. Export a fresh copy before applying edits.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Поездка изменилась. Экспортируйте её заново, прежде чем применять правки."
+          }
+        }
+      }
+    },
+    "This Markdown file belongs to a different trip.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Этот файл Markdown относится к другой поездке."
+          }
+        }
+      }
+    },
+    "This Markdown file links to attachments that are missing from this trip.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "В файле Markdown есть ссылки на вложения, которых нет в этой поездке."
+          }
+        }
+      }
+    },
+    "This Markdown file uses a newer trip format.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Файл Markdown использует более новый формат поездок."
+          }
+        }
+      }
+    },
+    "This trip is unavailable.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Эта поездка недоступна."
+          }
+        }
+      }
+    },
+    "Trip Details": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Данные поездки"
+          }
+        }
+      }
+    },
+    "Trip Markdown": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Markdown поездки"
+          }
+        }
+      }
+    },
+    "Reminder": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Напоминание"
+          }
+        }
+      }
+    },
+    "Date and Time": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Дата и время"
+          }
+        }
+      }
+    },
+    "Notification": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Уведомление"
+          }
+        }
+      }
+    },
+    "Notifications": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Уведомления"
+          }
+        }
+      }
+    },
+    "At the scheduled time": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "В назначенное время"
+          }
+        }
+      }
+    },
+    "5 minutes before": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "За 5 минут"
+          }
+        }
+      }
+    },
+    "15 minutes before": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "За 15 минут"
+          }
+        }
+      }
+    },
+    "30 minutes before": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "За 30 минут"
+          }
+        }
+      }
+    },
+    "1 hour before": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "За 1 час"
+          }
+        }
+      }
+    },
+    "1 day before": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "За 1 день"
+          }
+        }
+      }
+    },
+    "Remove Notification": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Убрать уведомление"
+          }
+        }
+      }
+    },
+    "Add Notification": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Добавить уведомление"
+          }
+        }
+      }
+    },
+    "Remove Reminder": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Удалить напоминание"
+          }
+        }
+      }
+    },
+    "Notifications are paused while this item is complete.": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Уведомления приостановлены, пока пункт выполнен."
+          }
+        }
+      }
+    },
+    "Choose a future time for at least one notification.": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выберите время в будущем хотя бы для одного уведомления."
+          }
+        }
+      }
+    },
+    "This checklist item changed": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Пункт чек-листа изменился"
+          }
+        }
+      }
+    },
+    "Close the reminder and reopen the checklist item to try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Закройте напоминание и снова откройте пункт чек-листа."
+          }
+        }
+      }
+    },
+    "Enable Notrail notifications in System Settings to receive checklist reminders.": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Чтобы получать напоминания из чек-листов, разрешите уведомления Notrail в системных настройках."
+          }
+        }
+      }
+    },
+    "Checklist Reminder": {
+      "extractionState": "manual",
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Напоминание из чек-листа"
           }
         }
       }

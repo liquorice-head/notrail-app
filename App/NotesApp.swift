@@ -33,7 +33,7 @@ struct NotesPrototypeApp: App {
     }
 
     private static func makeLibrary() -> LibraryModel {
-        return LibraryModel(shareInbox: ShareInbox.shared(), allowsCloudSync: true)
+        return LibraryModel(shareInbox: ShareInbox.shared(), allowsCloudSync: true, allowsChecklistNotifications: true)
     }
 
     private var window: some Scene {
@@ -49,11 +49,16 @@ struct NotesPrototypeApp: App {
                 .appTheme(theme, darkAppearance: darkAppearance, lightAppearance: lightAppearance,
                           accent: Palette.color(accent))
                 .modifier(TripWidgetsLifecycle(library: library))
+                .modifier(NoteChecklistWidgetLifecycle(library: library))
                 .onChange(of: showSuggestions, initial: true) { _, visible in
                     library.suggestions.configure(enabled: visible, foreground: scenePhase == .active)
                 }
                 .onChange(of: scenePhase) { _, phase in
                     library.suggestions.configure(enabled: showSuggestions, foreground: phase == .active)
+                    if phase == .active { library.reconcileChecklistReminderNotifications() }
+                    #if os(iOS)
+                    if phase == .background { library.finishChecklistReminderNotificationChangesInBackground() }
+                    #endif
                 }
                 .onContinueUserActivity(CSSearchableItemActionType) { activity in
                     if let id = activity.userInfo?[CSSearchableItemActivityIdentifier] as? String {

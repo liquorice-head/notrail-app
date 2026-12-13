@@ -25,10 +25,7 @@ public struct NoteAttachmentRemoval: Sendable {
         if voice != nil { note.voice = nil }
         note.voiceRecordings?.removeAll { $0.attachmentID == id }
         if note.voiceRecordings?.isEmpty == true { note.voiceRecordings = nil }
-        for block in MarkdownBlock.parse(note.body).reversed()
-            where block.kind != .code && block.kind != .table && NoteAttachmentReference.id(in: block.text) == id {
-            note.body = block.replacing(in: note.body, with: "")
-        }
+        note.body = NoteAttachmentReference.removing(id, from: note.body)
     }
 
     public func restore(to note: inout Note) {

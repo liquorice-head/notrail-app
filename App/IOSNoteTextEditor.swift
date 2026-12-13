@@ -31,6 +31,9 @@ struct IOSNoteTextEditor: UIViewRepresentable {
     var onPasteAttachments: (([NSItemProvider]) -> Void)?
     var excludesBodyTitle = true
     var hideCompletedChecklistItems = false
+    var checklistAccent: UIColor?
+    var checklistRemindersEnabled = false
+    var onChecklistReminder: (MarkdownBlock) -> Void = { _ in }
     var bodyTitleGap: CGFloat = 0
     var onBodyTitleBottom: ((CGFloat?) -> Void)?
     var useSharedLinkCache = true
@@ -100,7 +103,9 @@ struct IOSNoteTextEditor: UIViewRepresentable {
         var linkAnchors: [NoteLinkPresentation.Anchor] = []
         let inlineLinks = NoteInlineLinkLayout()
         var checklistButtons: [(UIButton, NSRange)] = []
+        private var reminderControls: [(button: UIButton, caption: UILabel?, prefix: NSRange, range: NSRange)] = []
         var toggleChecklist: ((Int) -> Void)?
+        var openChecklistReminder: ((Int) -> Void)?
         var updatingComposition = false
 
         var motionLayer: CALayer? { window == nil ? nil : layer }
@@ -326,7 +331,7 @@ struct IOSNoteTextEditor: UIViewRepresentable {
                 button.tag = part.block.id
                 NativeNoteMotion.resetCompletedButton(button.layer)
                 button.setImage(UIImage(systemName: done ? "checkmark.circle.fill" : "circle"), for: .normal)
-                button.tintColor = done ? .tintColor : .secondaryLabel
+                button.tintColor = done ? nil : .secondaryLabel
                 button.accessibilityLabel = AppLocalization.locale.localized(done ? "Mark as Incomplete" : "Mark as Complete")
                 button.accessibilityValue = String(part.text.characters)
                 button.accessibilityIdentifier = "checklist-item-\(part.block.id)"
@@ -341,6 +346,63 @@ struct IOSNoteTextEditor: UIViewRepresentable {
             setNeedsLayout()
         }
         @objc private func tappedChecklist(_ button: UIButton) { toggleChecklist?(button.tag) }
+        func installChecklistReminderControls(_ document: MacNoteDocument, presentation: NoteLinkPresentation?,
+                                    enabled: Bool) {
+            for control in reminderControls {
+                control.button.removeFromSuperview()
+                control.caption?.removeFromSuperview()
+            }
+            reminderControls = []
+            guard enabled else { return }
+            reminderControls = document.parts.compactMap { part in
+                guard case .checklist = part.block.kind, presentation?.isVisible(part.range) != false else { return nil }
+                let summary = ChecklistReminderLayout.summary(for: part.block)
+                let button = UIButton(type: .system)
+                button.tag = part.block.id
+                button.setImage(UIImage(systemName: "info.circle",
+                                        withConfiguration: UIImage.SymbolConfiguration(pointSize: 18)), for: .normal)
+                button.tintColor = .secondaryLabel
+                button.accessibilityLabel = AppLocalization.text("Reminder") + ", " + part.block.text
+                button.accessibilityIdentifier = "checklist-reminder-\(part.block.id)"
+                button.accessibilityValue = summary
+                button.addTarget(self, action: #selector(tappedChecklistReminder(_:)), for: .touchUpInside)
+                addSubview(button)
+                let caption = summary.map { summary in
+                    let label = UILabel()
+                    label.text = "◷  " + summary
+                    label.font = reminderCaptionFont
+                    label.textColor = tintColor
+                    label.isUserInteractionEnabled = false
+                    label.isAccessibilityElement = false
+                    addSubview(label)
+                    return label
+                }
+                let prefix = NSRange(location: part.range.location, length: part.content.location - part.range.location)
+                return (button, caption, presentation?.displayRange(prefix) ?? prefix,
+                        presentation?.displayRange(part.range) ?? part.range)
+            }
+        }
+
+        @objc private func tappedChecklistReminder(_ button: UIButton) { openChecklistReminder?(button.tag) }
+
+        var reminderCaptionFont: UIFont { .preferredFont(forTextStyle: .caption1, compatibleWith: traitCollection) }
+        var reminderCaptionHeight: CGFloat { max(17, ceil(reminderCaptionFont.lineHeight)) }
+
+        func reminderCaptionBottom() -> CGFloat? {
+            guard let last = reminderControls.last(where: { $0.caption != nil }) else { return nil }
+            return reminderCaptionTop(for: last.range) + reminderCaptionHeight
+        }
+
+        private func reminderCaptionTop(for range: NSRange) -> CGFloat {
+            ChecklistReminderLayout.captionTop(for: range, layout: layoutManager, container: textContainer)
+                + textContainerInset.top
+        }
+
+        override func tintColorDidChange() {
+            super.tintColorDidChange()
+            for control in reminderControls { control.caption?.textColor = tintColor }
+        }
+
         override func layoutSubviews() {
             super.layoutSubviews()
             let width = max(1, bounds.width)
@@ -380,6 +442,14 @@ struct IOSNoteTextEditor: UIViewRepresentable {
                                       width: 24, height: max(24, rect.height))
             }
             for (button, range) in checklistButtons { button.frame = checklistFrame(for: range) }
+            for control in reminderControls {
+                let mark = checklistFrame(for: control.prefix)
+                control.button.frame = CGRect(x: bounds.width - 44, y: mark.midY - 22, width: 44, height: 44)
+                if let caption = control.caption {
+                    caption.frame = CGRect(x: mark.minX + 25, y: reminderCaptionTop(for: control.range),
+                                           width: max(0, bounds.width - mark.minX - 69), height: reminderCaptionHeight)
+                }
+            }
             inlineLinks.layout(in: self)
         }
         func checklistFrame(for range: NSRange) -> CGRect {
@@ -415,7 +485,8 @@ struct IOSNoteTextEditor: UIViewRepresentable {
             if let target = touch.view,
                linkButtons.contains(where: { target.isDescendant(of: $0) })
                 || inlineLinks.views.contains(where: { target.isDescendant(of: $0) })
-                || checklistButtons.contains(where: { target.isDescendant(of: $0.0) }) {
+                || checklistButtons.contains(where: { target.isDescendant(of: $0.0) })
+                || reminderControls.contains(where: { target.isDescendant(of: $0.button) }) {
                 return false
             }
             return structuralTap?(touch.location(in: self), false) == true
@@ -572,7 +643,13 @@ struct IOSNoteTextEditor: UIViewRepresentable {
             }
             let display = NSMutableAttributedString(attributedString: presentation?.attributed ?? document.attributed)
             for part in document.parts {
-                if case .checklist = part.block.kind, presentation?.isVisible(part.range) != false {
+                if case .checklist(let done) = part.block.kind, presentation?.isVisible(part.range) != false {
+                    if owner.checklistRemindersEnabled {
+                        let fullRange = presentation?.displayRange(part.range) ?? part.range
+                        let showsCaption = !done && part.block.checklistReminder != nil
+                        ChecklistReminderLayout.addSpace(in: display, at: fullRange,
+                                                          captionHeight: showsCaption ? view.reminderCaptionHeight : 0)
+                    }
                     let range = NSRange(location: part.range.location, length: part.content.location - part.range.location)
                     display.addAttribute(.foregroundColor, value: UIColor.clear, range: presentation?.displayRange(range) ?? range)
                 }
@@ -594,6 +671,7 @@ struct IOSNoteTextEditor: UIViewRepresentable {
             view.quoteAnchors = presentation?.quoteAnchors ?? []
             view.codeBlocks.install(presentation?.codeAnchors ?? [], in: view)
             view.installChecklistButtons(document, presentation: presentation)
+            view.installChecklistReminderControls(document, presentation: presentation, enabled: owner.checklistRemindersEnabled)
             view.tableEditing = owner.tableEditing
             view.tableRows = NoteTextTableLayout.rows(in: document, map: { presentation?.displayRange($0) ?? $0 }).filter { $0.range.length > 0 }
             let width = view.bounds.width
@@ -807,6 +885,19 @@ struct IOSNoteTextEditor: UIViewRepresentable {
         return editor
     }
 
+    func checklistAccent(_ color: Color?) -> Self {
+        var copy = self
+        copy.checklistAccent = color.map(UIColor.init)
+        return copy
+    }
+
+    func checklistReminders(enabled: Bool, onOpen: @escaping (MarkdownBlock) -> Void) -> Self {
+        var copy = self
+        copy.checklistRemindersEnabled = enabled
+        copy.onChecklistReminder = onOpen
+        return copy
+    }
+
     func hidingCompletedChecklistItems(_ hidden: Bool) -> Self {
         var copy = self
         copy.hideCompletedChecklistItems = hidden
@@ -893,6 +984,11 @@ struct IOSNoteTextEditor: UIViewRepresentable {
             guard let coordinator, let view else { return }
             coordinator.toggleHeading(row, in: view)
         }
+        view.openChecklistReminder = { [weak coordinator = context.coordinator] row in
+            guard let coordinator,
+                  let part = coordinator.document.parts.first(where: { $0.block.id == row }) else { return }
+            coordinator.owner.onChecklistReminder(part.block)
+        }
         view.toggleChecklist = { [weak coordinator, weak view] row in
             guard let coordinator, let view,
                   let part = coordinator.document.parts.first(where: { $0.block.id == row }) else { return }
@@ -908,6 +1004,7 @@ struct IOSNoteTextEditor: UIViewRepresentable {
         let tap = UITapGestureRecognizer(target: view, action: #selector(TextView.tappedStructure(_:)))
         tap.delegate = view
         view.addGestureRecognizer(tap)
+        view.tintColor = checklistAccent
         coordinator.install(liveMarkdown?() ?? markdown, in: view)
         return editor
     }
@@ -916,6 +1013,8 @@ struct IOSNoteTextEditor: UIViewRepresentable {
         // Queued SwiftUI renders can still contain text from before native input.
         let markdown = liveMarkdown?() ?? markdown
         let coordinator = context.coordinator
+        let checklistRemindersChanged = coordinator.owner.checklistRemindersEnabled != checklistRemindersEnabled
+        if coordinator.owner.checklistAccent != checklistAccent { view.tintColor = checklistAccent }
         coordinator.owner = self
         view.tableEditing = tableEditing
         if !view.tableRows.isEmpty { view.setNeedsLayout() }
@@ -938,7 +1037,7 @@ struct IOSNoteTextEditor: UIViewRepresentable {
                 || coordinator.imageSignature != images.mapValues({ ObjectIdentifier($0) })
                 || coordinator.hiddenSignature != hiddenImages || coordinator.useSharedLinkCacheSignature != useSharedLinkCache
                 || coordinator.attachmentColorScheme != colorScheme
-                || coordinator.hideCompletedChecklistItemsSignature != hideCompletedChecklistItems {
+                || coordinator.hideCompletedChecklistItemsSignature != hideCompletedChecklistItems || checklistRemindersChanged {
                 coordinator.install(markdown, in: view)
             }
         }
@@ -1005,6 +1104,7 @@ struct IOSNoteTextEditor: UIViewRepresentable {
         }
         var height = max(36, ceil(view.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height))
         height = max(height, ceil(view.codeBlocks.requiredHeight(in: view)))
+        if let bottom = view.reminderCaptionBottom() { height = max(height, ceil(bottom) + 8) }
         if let bottom = view.inlineLinks.bottom(in: view) {
             height = max(height, ceil(bottom) + 8)
         }

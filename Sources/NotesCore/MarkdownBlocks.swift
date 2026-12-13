@@ -66,18 +66,32 @@ public struct MarkdownBlock: Identifiable, Equatable, Sendable {
     public let text: String
     public let kind: Kind
     public let layout: MarkdownParagraphLayout
+    public let checklistReminder: ChecklistReminder?
     public var id: Int { lines.lowerBound }
 
     /// An editable blank line omitted by the block parser's reading view.
     public static func emptyParagraph(at line: Int) -> Self {
         precondition(line >= 0 && line < Int.max)
-        return Self(lines: line..<(line + 1), raw: "", text: "", kind: .paragraph, layout: .init())
+        return Self(lines: line..<(line + 1), raw: "", text: "", kind: .paragraph, layout: .init(),
+                    checklistReminder: nil)
     }
 
     public var rawWithoutLayout: String {
         guard kind.supportsParagraphLayout else { return raw }
         let start = raw.lastIndex(of: "\n").map { raw.index(after: $0) } ?? raw.startIndex
         return raw[..<start] + MarkdownParagraphLayout.split(String(raw[start...])).text
+    }
+
+    public var rawWithoutLayoutOrChecklistReminder: String {
+        let line = rawWithoutLayout
+        return checklistReminder == nil ? line : ChecklistReminder.split(line).text
+    }
+
+    /// Compact library summaries read a single source line instead of parsing the whole note.
+    static func removingEditorMetadata(fromSummaryLine line: String) -> String {
+        let prose = MarkdownParagraphLayout.split(line).text
+        guard ChecklistReminder.mayExist(in: prose), case .checklist? = structure(prose)?.0 else { return prose }
+        return ChecklistReminder.split(prose).text
     }
 
     public static func parse(_ source: String) -> [Self] {
@@ -93,6 +107,7 @@ public struct MarkdownBlock: Identifiable, Equatable, Sendable {
             var text: String
             let formatted = MarkdownParagraphLayout.split(line)
             var layout: MarkdownParagraphLayout?
+            var checklistReminder: ChecklistReminder?
             if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
                 kind = .code
                 let fence = String(trimmed.prefix(while: { $0 == trimmed.first }))
@@ -113,6 +128,13 @@ public struct MarkdownBlock: Identifiable, Equatable, Sendable {
             } else if let structure = structure(formatted.text) {
                 kind = structure.0
                 text = structure.1
+                if case .checklist = kind {
+                    let reminder = ChecklistReminder.split(formatted.text)
+                    if let value = reminder.reminder, let prose = Self.structure(reminder.text) {
+                        text = prose.1
+                        checklistReminder = value
+                    }
+                }
                 layout = kind.supportsParagraphLayout ? formatted.layout : nil
                 index += 1
             } else {
@@ -133,7 +155,7 @@ public struct MarkdownBlock: Identifiable, Equatable, Sendable {
                 text = content.joined(separator: "\n")
             }
             blocks.append(Self(lines: start..<index, raw: lines[start..<index].joined(separator: "\n"),
-                               text: text, kind: kind, layout: layout ?? .init()))
+                               text: text, kind: kind, layout: layout ?? .init(), checklistReminder: checklistReminder))
         }
         return blocks
     }
@@ -142,6 +164,20 @@ public struct MarkdownBlock: Identifiable, Equatable, Sendable {
         var original = source.components(separatedBy: "\n")
         guard lines.upperBound <= original.count, original[lines].joined(separator: "\n") == raw else { return source }
         original.replaceSubrange(lines, with: value.components(separatedBy: "\n"))
+        return original.joined(separator: "\n")
+    }
+
+    /// Returns nil when the original row has changed since the editor opened it.
+    public func settingChecklistReminder(_ value: ChecklistReminder?, in source: String) -> String? {
+        guard case .checklist = kind else { return nil }
+        var original = source.components(separatedBy: "\n")
+        guard lines.upperBound <= original.count, original[id].utf8.elementsEqual(raw.utf8),
+              Self.parse(source).contains(where: { $0.id == id && $0.kind == kind }) else { return nil }
+        guard checklistReminder != value else { return source }
+        let formatted = MarkdownParagraphLayout.split(raw)
+        let prose = ChecklistReminder.split(formatted.text).text
+        let update = value?.applying(to: prose) ?? prose
+        original[id] = formatted.layout?.applying(to: update) ?? update
         return original.joined(separator: "\n")
     }
 

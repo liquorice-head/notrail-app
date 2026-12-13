@@ -39,6 +39,7 @@ final class LibraryModel {
     private var pending = Set<UUID>()
     private var saveTasks: [UUID: Task<Void, Never>] = [:]
     private var openNotes: [UUID: OpenNote] = [:]
+    private var cloudProtectionConflicts: Set<UUID> = []
     @ObservationIgnored private var loadTask: Task<Void, Never>?
     @ObservationIgnored private var indexTask: Task<Void, Never>?
     @ObservationIgnored private var generation = 0
@@ -46,11 +47,19 @@ final class LibraryModel {
     @ObservationIgnored private var publishedShareCatalog: ShareInbox.Catalog?
     private static let shareLog = Logger(subsystem: "com.liquorice.notesprototype", category: "ShareExtension")
     @ObservationIgnored private let allowsCloudSync: Bool
+    @ObservationIgnored private let checklistNotifications: ChecklistReminderNotifications?
     @ObservationIgnored private lazy var cloud: CloudLibrary? = {
         guard allowsCloudSync else { return nil }
-        return CloudLibrary(disk: disk) { [weak self] in await self?.refresh() }
+        return CloudLibrary(disk: disk) { [weak self] in
+            await self?.refresh()
+            await self?.refreshCloudProtectionConflicts()
+        }
     }()
     @ObservationIgnored private var cloudScan: Task<Void, Never>?
+    #if os(macOS)
+    @ObservationIgnored private var diskChanges: MacLibraryChanges?
+    @ObservationIgnored private var diskChangeTask: Task<Void, Never>?
+    #endif
     @ObservationIgnored private var searchIndex = NoteSearchIndex()
 
     private struct OpenNote {
@@ -60,16 +69,74 @@ final class LibraryModel {
     }
 
     init(disk: LibraryDisk = LibraryDisk(root: LibraryDisk.defaultRoot()), shareInbox: ShareInbox? = nil,
-         allowsCloudSync: Bool = false) {
+         allowsCloudSync: Bool = false, allowsChecklistNotifications: Bool = false,
+         checklistNotificationReportURL: URL? = nil) {
         self.disk = disk
         suggestions = LibrarySuggestions(disk: disk)
         self.shareInbox = shareInbox
         self.allowsCloudSync = allowsCloudSync
+        checklistNotifications = allowsChecklistNotifications
+            ? ChecklistReminderNotifications(reportURL: checklistNotificationReportURL) : nil
     }
+
+    func startChecklistReminderNotifications() {
+        checklistNotifications?.start { [weak self] id in
+            guard let self, !ready || record(id).map({ $0.isActive && $0.sealed == nil }) == true else { return }
+            spotlightNote = id
+        }
+    }
+
+    func requestChecklistReminderNotifications(for id: UUID) async -> Bool {
+        flush(id)
+        guard !pending.contains(id), let note = record(id), note.isActive, note.sealed == nil,
+              ChecklistReminder.mayExist(in: note.body), let checklistNotifications else { return false }
+        return await checklistNotifications.requestAuthorization()
+    }
+
+    func reconcileChecklistReminderNotifications() {
+        if ready { checklistNotifications?.reconcile() }
+    }
+
+    var isReconcilingChecklistReminderNotifications: Bool { checklistNotifications?.isReconciling == true }
+
+    func finishChecklistReminderNotificationChanges() async {
+        await checklistNotifications?.waitForReconciliation()
+    }
+
+    #if os(iOS)
+    func finishChecklistReminderNotificationChangesInBackground() {
+        guard let checklistNotifications else { return }
+        flushAll()
+        guard checklistNotifications.isReconciling else { return }
+        CloudSyncBackground.run(name: "Update checklist reminders") {
+            await checklistNotifications.waitForReconciliation()
+        }
+    }
+    #endif
 
     func startCloudSync(fetch: Bool = false) {
         guard let cloud else { return }
-        Task { await cloud.activate(fetch: fetch) }
+        Task {
+            await cloud.activate(fetch: fetch)
+            await refreshCloudProtectionConflicts()
+        }
+    }
+
+    func cloudSyncStatus() async -> CloudSyncStatus {
+        await cloud?.status() ?? CloudSyncStatus()
+    }
+
+    func retryCloudSync() async {
+        await cloud?.retrySync()
+        await refreshCloudProtectionConflicts()
+    }
+
+    private func refreshCloudProtectionConflicts() async {
+        cloudProtectionConflicts = await cloud?.status().protectionConflicts ?? []
+    }
+
+    func hasCloudProtectionConflict(_ id: UUID) -> Bool {
+        return cloudProtectionConflicts.contains(id)
     }
 
     private func queueCloudChanges() {
@@ -111,7 +178,7 @@ final class LibraryModel {
             // Settings can change the appearance while a Mac window is opening.
             loaded.appearance = snapshot.appearance ?? loaded.appearance
             // Do not upload defaults from a fresh installation over cloud choices.
-            if loaded.appearance == nil {
+            if loaded.appearance == nil, !loaded.damagedRecordPaths.contains("appearance.json") {
                 let defaults = UserDefaults.standard
                 let theme = defaults.string(forKey: AppTheme.preference) ?? "system"
                 let accent = defaults.string(forKey: "accent") ?? "system"
@@ -123,9 +190,18 @@ final class LibraryModel {
                     catch { self.error = AppLocalization.message(for: error) }
                 }
             }
+            showLibraryDamage(loaded)
             snapshot = loaded
             suggestions.replaceNotes(loaded.notes)
             ready = true
+            checklistNotifications?.replaceNotes(with: loaded.notes)
+            #if os(macOS)
+            if allowsCloudSync {
+                diskChanges = MacLibraryChanges(disk: disk) { [weak self] in
+                    self?.scheduleExternalLibraryRefresh()
+                }
+            }
+            #endif
             publishShareFolders()
             prepareStartupSearch(loaded.notes)
             indexNotes(loaded.notes)
@@ -134,6 +210,18 @@ final class LibraryModel {
             self.error = AppLocalization.message(for: error)
         }
     }
+
+    #if os(macOS)
+    private func scheduleExternalLibraryRefresh() {
+        guard diskChangeTask == nil else { return }
+        diskChangeTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(350))
+            guard let self, !Task.isCancelled else { return }
+            diskChangeTask = nil
+            await refresh(queueUnchangedCloudItems: true)
+        }
+    }
+    #endif
 
     private func prepareStartupSearch(_ notes: [Note]) {
         let stamp = generation
@@ -144,7 +232,7 @@ final class LibraryModel {
         }
     }
 
-    func refresh() async {
+    func refresh(queueUnchangedCloudItems: Bool = false) async {
         if !ready { await loadTask?.value }
         guard ready else { return }
         let disk = disk
@@ -160,20 +248,24 @@ final class LibraryModel {
             }.value
             showShareImportError(shareError)
             guard generation == stamp else { return }
+            showLibraryDamage(fresh)
+            checklistNotifications?.replaceNotes(with: fresh.notes)
             if snapshot == fresh {
                 searchIndex = preparedSearch
                 publishShareFolders()
+                // An externally restored file can unblock an upload without changing metadata.
+                if queueUnchangedCloudItems { queueCloudChanges() }
                 return
             }
             let current = Dictionary(uniqueKeysWithValues: snapshot.notes.map { ($0.id, $0) })
-            let merged = fresh.notes.map { note in pending.contains(note.id) ? current[note.id] ?? note : note }
+            var merged = fresh.notes.map { note in pending.contains(note.id) ? current[note.id] ?? note : note }
+            merged += snapshot.notes.filter { pending.contains($0.id) && fresh.hasDamagedNoteRecord($0.id) }
             let changed = merged.filter { $0.revision != current[$0.id]?.revision }
             let removed = Set(current.keys).subtracting(merged.map(\.id))
             let foldersChanged = snapshot.folders != fresh.folders
-            snapshot.folders = fresh.folders
-            snapshot.defaultSaveFolderID = fresh.defaultSaveFolderID
-            snapshot.appearance = fresh.appearance
-            snapshot.notes = merged
+            var updated = fresh
+            updated.notes = merged
+            snapshot = updated
             suggestions.replaceNotes(merged)
             publishShareFolders()
             searchIndex = preparedSearch
@@ -184,7 +276,7 @@ final class LibraryModel {
                 saveTasks.removeValue(forKey: id)?.cancel()
                 pending.remove(id)
                 voiceStatus[id] = nil
-                KeychainVault.remove(id)
+                if !fresh.hasDamagedNoteRecord(id) { KeychainVault.remove(id) }
             }
             indexNotes(foldersChanged ? merged : changed, removing: removed)
             queueCloudChanges()
@@ -194,11 +286,19 @@ final class LibraryModel {
     }
 
     private nonisolated static func readLibrary(_ disk: LibraryDisk, inbox: ShareInbox?) throws -> (LibrarySnapshot, String?) {
-        _ = try disk.ensureTripsFolder()
+        do { _ = try disk.ensureTripsFolder() }
+        catch is DecodingError {
+            // The snapshot will report the damaged record without replacing it.
+        }
         var shareError: String?
         do { try inbox?.drain(into: disk) }
         catch { shareError = AppLocalization.message(for: error) }
         return (try disk.snapshot(), shareError)
+    }
+
+    private func showLibraryDamage(_ loaded: LibrarySnapshot) {
+        guard !loaded.damagedRecordPaths.isEmpty, loaded.damagedRecordPaths != snapshot.damagedRecordPaths else { return }
+        error = AppLocalization.text("Some library records could not be read. Notrail kept the original files.")
     }
 
     private func showShareImportError(_ message: String?) {
@@ -278,12 +378,18 @@ final class LibraryModel {
     func toggleTripBookingDocument(_ item: Trip.BookingDocumentItem, tripID: UUID) {
         guard let note = record(tripID), note.isActive else { return }
         do {
+            var changed = false
             try updateTrip(tripID, revision: note.revision) { trip in
-                guard trip.setBookingDocumentCompleted(item.id, attachmentID: item.attachmentID,
-                                                       isCompleted: !item.isCompleted) else {
+                guard let booking = trip.bookings.first(where: { $0.id == item.id }),
+                      booking.attachmentID == item.attachmentID else {
                     throw TripItemEditError.itemUnavailable
                 }
+                let isCompleted = booking.completedDocumentAttachmentID == item.attachmentID
+                guard isCompleted == item.isCompleted else { return }
+                changed = trip.setBookingDocumentCompleted(item.id, attachmentID: item.attachmentID,
+                                                           isCompleted: !isCompleted)
             }
+            if changed { AppHaptics.play(.selection) }
         } catch {
             self.error = AppLocalization.message(for: error)
         }
@@ -709,6 +815,7 @@ final class LibraryModel {
             for id in removed { searchIndex.remove(id) }
             for note in fresh.notes where !note.isActive || note.sealed != nil { searchIndex.remove(note.id) }
             snapshot = fresh
+            checklistNotifications?.replaceNotes(with: fresh.notes)
             suggestions.replaceNotes(fresh.notes)
             publishShareFolders()
             generation += 1
@@ -858,6 +965,7 @@ final class LibraryModel {
     }
 
     func protect(_ id: UUID, password: String, remember: Bool) async {
+        guard !hasCloudProtectionConflict(id) else { return }
         flush(id)
         guard !pending.contains(id), let note = record(id), note.trashedAt == nil, note.sealed == nil else { return }
         do {
@@ -905,8 +1013,33 @@ final class LibraryModel {
         for id in Array(openNotes.keys) { closeLock(id) }
     }
 
+    func resolveCloudProtectionConflict(_ id: UUID, password: String) async throws -> Bool {
+        flush(id)
+        guard !pending.contains(id), let cloud else { throw LibraryDisk.Failure.lockUnavailable }
+        do {
+            let (note, key) = try await cloud.resolveProtectionConflict(id, password: password)
+            guard let envelope = note.sealed else { throw CloudLibrary.ProtectionRecoveryError.conflictChanged }
+            let decrypted = try Vault.open(note, key: key)
+            if !pending.contains(id), (try? disk.note(id).revision) == note.revision {
+                put(note, saved: false)
+                openNotes[id] = OpenNote(note: decrypted, key: key, salt: envelope.salt)
+                indexNote(note)
+            } else {
+                await refresh()
+            }
+            await refreshCloudProtectionConflicts()
+            return true
+        } catch CryptoKitError.authenticationFailure {
+            return false
+        } catch CloudLibrary.ProtectionRecoveryError.conflictChanged {
+            await refreshCloudProtectionConflicts()
+            throw CloudLibrary.ProtectionRecoveryError.conflictChanged
+        }
+    }
+
     func removeProtection(_ id: UUID, password: String) async throws -> Bool {
         guard !password.isEmpty else { return false }
+        guard !hasCloudProtectionConflict(id) else { throw CloudLibrary.ProtectionRecoveryError.conflictChanged }
         flush(id)
         guard !pending.contains(id) else { throw LibraryDisk.Failure.lockUnavailable }
         guard isUnlocked(id), let note = record(id), let envelope = note.sealed else {
@@ -943,7 +1076,10 @@ final class LibraryModel {
         suggestions.update(note)
         if note.trip != nil { publishShareFolders() }
         generation += 1
-        if saved { queueCloudChanges() }
+        if saved {
+            if ready { checklistNotifications?.update(note) }
+            queueCloudChanges()
+        }
     }
 
     private func indexNote(_ note: Note) { indexNotes([note]) }

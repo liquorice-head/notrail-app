@@ -8,13 +8,13 @@ struct LibraryWordmark: View {
             LibraryBrandMark()
                 .frame(width: size * 0.88, height: size * 0.88)
                 .alignmentGuide(.firstTextBaseline) { $0[.bottom] - size * 0.10 }
-            Text(verbatim: "otes")
+            Text(verbatim: "otrail")
                 .font(.system(size: size, weight: .bold))
                 .foregroundStyle(.primary)
         }
         .fixedSize()
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: "Notes"))
+        .accessibilityLabel(Text(verbatim: "Notrail"))
         .accessibilityAddTraits(.isHeader)
         .accessibilityIdentifier("library-wordmark")
     }

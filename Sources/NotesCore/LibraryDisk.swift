@@ -27,6 +27,10 @@ public struct LibraryDisk: Sendable {
     private var defaultSaveFolderURL: URL { root.appending(component: "default-save-folder.json") }
     private var mcpWriteAccessURL: URL { root.appending(component: "mcp-write-access.json") }
 
+    var cloudItemDirectories: [URL] {
+        [notesDirectory, foldersDirectory, attachmentsDirectory, deletionsDirectory]
+    }
+
     public init(root: URL) {
         self.root = root
     }
@@ -45,15 +49,72 @@ public struct LibraryDisk: Sendable {
     }
 
     public func snapshot(now: Date = .now) throws -> LibrarySnapshot {
+        try withLock { try readSnapshot(now: now) }
+    }
+
+    func snapshotForBackup() throws -> (snapshot: LibrarySnapshot, damagedRecords: [String: Data]) {
         try withLock {
+            let snapshot = try readSnapshot(now: .now)
+            var damagedRecords: [String: Data] = [:]
+            for path in snapshot.damagedRecordPaths {
+                damagedRecords[path] = try Data(contentsOf: root.appending(path: path))
+            }
+            return (snapshot, damagedRecords)
+        }
+    }
+
+    private func readSnapshot(now: Date) throws -> LibrarySnapshot {
+        do {
             var result = LibrarySnapshot()
             result.appearance = try readIfPresent(LibraryAppearance.self, from: appearanceURL)
-            result.folders = try provisionRootInbox().filter { !$0.isDeleted }.sorted(by: Folder.orderedBefore)
+            let folders = try provisionRootInbox()
+            result.folders = folders.filter { !$0.isDeleted }.sorted(by: Folder.orderedBefore)
             result.defaultSaveFolderID = try configuredSaveFolder()?.id ?? Folder.inbox(in: nil).id
-            let notes = try readNormalizedNotes()
+            let notes = try readNormalizedNotes(redirectingThrough: folders)
             result.notes = try purgeExpired(notes, now: now).sorted { $0.modified > $1.modified }
             return result
+        } catch is DecodingError {
+            return try readRecoverableSnapshot(now: now)
         }
+    }
+
+    /// A damaged record stays on disk. Avoid migrations and attachment pruning
+    /// while the library cannot account for every record that might own a file.
+    private func readRecoverableSnapshot(now: Date) throws -> LibrarySnapshot {
+        var result = LibrarySnapshot()
+        func available<T: Decodable>(_ type: T.Type, at url: URL, path: String) throws -> T? {
+            do { return try readIfPresent(type, from: url) }
+            catch is DecodingError {
+                result.damagedRecordPaths.insert(path)
+                return nil
+            }
+        }
+        func records<T: Decodable>(_ type: T.Type, in directory: URL) throws -> [T] {
+            try recordURLs(in: directory).compactMap {
+                try available(type, at: $0, path: directory.lastPathComponent + "/" + $0.lastPathComponent)
+            }
+        }
+
+        result.appearance = try available(LibraryAppearance.self, at: appearanceURL, path: appearanceURL.lastPathComponent)
+        let configured = try available(UUID.self, at: defaultSaveFolderURL, path: defaultSaveFolderURL.lastPathComponent)
+        result.folders = try records(Folder.self, in: foldersDirectory).filter { !$0.isDeleted && !$0.isRetiredInbox }
+        result.notes = try records(Note.self, in: notesDirectory).compactMap { note -> Note? in
+            guard note.expiresAt.map({ $0 > now }) ?? true else { return nil }
+            var decoded = note
+            CloudNoteCompatibility.restore(&decoded)
+            return try normalizingTripPlacement(in: restoringInbox(in: decoded).note)
+        }.sorted { $0.modified > $1.modified }
+
+        let inbox = Folder.inbox(in: nil)
+        if !result.folders.contains(where: { $0.id == inbox.id }) { result.folders.append(inbox) }
+        if !result.folders.contains(where: \.isTrips),
+           result.notes.contains(where: { $0.trip != nil }) ||
+           result.damagedRecordPaths.contains("Folders/\(Folder.tripsID.uuidString).json") {
+            result.folders.append(.trips)
+        }
+        result.folders.sort(by: Folder.orderedBefore)
+        result.defaultSaveFolderID = result.folders.first { $0.id == configured && !$0.isTrips }?.id ?? inbox.id
+        return result
     }
 
     public func note(_ id: UUID) throws -> Note {
@@ -467,11 +528,18 @@ public struct LibraryDisk: Sendable {
         if current == nil && note.revision != 0 { throw Failure.missing }
         guard note.hasValidTrip, current?.trip == nil || note.trip != nil else { throw Failure.invalidTrip }
         if note.trip != nil { _ = try ensureStoredTripsFolder() }
-        if let folder = note.folderID,
-           try readIfPresent(Folder.self, from: record(folder, in: foldersDirectory)).map({ !$0.isDeleted }) != true {
-            throw Failure.invalidFolder
-        }
         var updated = note
+        if let folderID = updated.folderID {
+            let folder = try readIfPresent(Folder.self, from: record(folderID, in: foldersDirectory))
+            let isRestoring = current?.trashedAt != nil && updated.trashedAt == nil
+            if isRestoring, let folder, folder.isDeleted || folder.isRetiredInbox {
+                try redirectNote(&updated, from: folder)
+            } else if isRestoring, folder == nil {
+                updated.folderID = nil
+            } else if folder?.isDeleted != false {
+                throw Failure.invalidFolder
+            }
+        }
         updated.createdAt = current?.creationDate ?? note.creationDate
         if updated.folderPinID != updated.folderID { updated.folderPinID = nil }
         updated.modified = .now
@@ -515,7 +583,12 @@ public struct LibraryDisk: Sendable {
                 source = try Vault.open(stored, key: key)
             } else { source = stored }
             guard let version = source.versions?.first(where: { $0.id == versionID }) else { throw Failure.missing }
-            var copy = Note(title: version.title + titleSuffix, body: version.body, folderID: source.folderID)
+            let available = stored.sealed == nil ? source.attachments.filter { attachment in
+                (try? attachmentURL(attachment).resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+            } : []
+            let restored = NoteAttachmentReference.restoring(in: version.body, available: Set(available.map(\.id)))
+            var copy = Note(title: version.title + titleSuffix, body: restored.body, folderID: source.folderID)
+            copy.attachments = available.filter { restored.attached.contains($0.id) }
             copy.hiddenFrontMatterDates = version.hiddenFrontMatterDates
             copy.automaticFrontMatterUpdated = version.automaticFrontMatterUpdated
             copy.hasIncompleteFrontMatter = version.hasIncompleteFrontMatter
@@ -868,8 +941,9 @@ public struct LibraryDisk: Sendable {
                     } else if folder.isRetiredInbox {
                         folder.deletedAt = .now
                     } else if let parentID = folder.parentID,
-                              let removed = availableFolders[parentID], removed.isRetiredInbox || removed.replacementInboxID != nil {
+                              let removed = availableFolders[parentID], removed.isDeleted || removed.isRetiredInbox || removed.replacementInboxID != nil {
                         folder.parentID = try folderDestination(afterRemoving: removed)
+                        folder.sortOrder = nil
                     }
                     let url = record(folder.id, in: foldersDirectory)
                     try write(folder, to: url)
@@ -882,7 +956,7 @@ public struct LibraryDisk: Sendable {
                     }
                     note = normalized
                     if let id = note.folderID, let removed = availableFolders[id],
-                       removed.isRetiredInbox || removed.replacementInboxID != nil {
+                       removed.isDeleted || removed.isRetiredInbox || removed.replacementInboxID != nil {
                         try redirectNote(&note, from: removed)
                     }
                     let url = record(note.id, in: notesDirectory)
@@ -942,7 +1016,7 @@ public struct LibraryDisk: Sendable {
     public func cloudItems() throws -> [CloudLibraryItem] {
         try withLock {
             let folders = try provisionRootInbox()
-            let notes = try purgeExpired(readNormalizedNotes(), now: .now)
+            let notes = try purgeExpired(readNormalizedNotes(redirectingThrough: folders), now: .now)
             let deletions = try readAll(CloudLibraryItem.self, in: deletionsDirectory)
             let appearance = try readIfPresent(LibraryAppearance.self, from: appearanceURL)
             return try Self.cloudProjection(notes: notes, folders: folders, deletions: deletions, appearance: appearance)
@@ -1070,7 +1144,9 @@ public struct LibraryDisk: Sendable {
         return .note(next)
     }
 
-    public func mergeFromCloud(_ source: CloudLibraryItem, previousVersion: String?, files: [URL]) throws {
+    public func mergeFromCloud(_ source: CloudLibraryItem, previousVersion: String?, files: [URL],
+                               previousNoteState: CloudNoteMergeBase? = nil, protectionKey: Data? = nil,
+                               sourceRecordVersion: String? = nil, expectedLocalRevision: Int? = nil) throws {
         try withLock {
             var incoming = source.restoringLegacyMetadata
             var incomingInbox: Folder?
@@ -1108,6 +1184,10 @@ public struct LibraryDisk: Sendable {
                 }
             case .note(let note):
                 local = try cloudNote(note.id)
+                if let expectedLocalRevision {
+                    guard case .note(let previous) = local else { throw Failure.missing }
+                    guard previous.revision == expectedLocalRevision else { throw Failure.conflict(previous) }
+                }
                 if case .note(let previous) = local, previous.trip != nil, note.sealed != nil { return }
                 let placement = try restoringInbox(in: note)
                 incoming = .note(placement.note)
@@ -1141,7 +1221,40 @@ public struct LibraryDisk: Sendable {
             let diverged = localVersion != nil && localVersion != previousVersion && localVersion != sourceVersion
             if case .folder(let previous) = local, previous.isDeleted,
                case .folder(let next) = incoming, !next.isDeleted { return }
-            if case .note(var next) = incoming, case .note(let previous) = local,
+            var resolvedNoteConflict = false
+            if diverged, case .note(let next) = incoming, case .note(let previous) = local {
+                let base = previousNoteState.flatMap { $0.id == next.id ? $0 : nil }
+                let mixedProtection = (next.sealed == nil) != (previous.sealed == nil)
+                // The original server digest can differ from the canonical encoding of a legacy note.
+                // Keep a newer local edit when the server replays the already acknowledged ancestor.
+                if (sourceRecordVersion ?? sourceVersion) == previousVersion { return }
+                if mixedProtection, base?.isProtected != true {
+                    // Without the user's key the unprotected edit cannot become encrypted history.
+                    // The caller keeps the server record and pauses uploads for this note.
+                    guard let protectionKey else { throw CloudNoteMergeConflict.protectionChanged }
+                    let protected = next.sealed == nil ? previous : next
+                    let edit = next.sealed == nil ? next : previous
+                    incoming = .note(try protected.resolvingProtectionConflict(with: edit, key: protectionKey))
+                    resolvedNoteConflict = true
+                } else if let base {
+                    let localWins = (previous.modified, localVersion ?? "") > (next.modified, sourceVersion)
+                    let preferred = localWins ? previous : next
+                    let alternative = localWins ? next : previous
+                    if let merged = try preferred.mergingStructuredConflict(from: alternative, base: base) {
+                        incoming = .note(merged)
+                        resolvedNoteConflict = true
+                    }
+                } else if previousVersion != nil,
+                          (next.board != nil && previous.board != nil && next.board != previous.board
+                           || next.trip != nil && previous.trip != nil && next.trip?.bookings != previous.trip?.bookings) {
+                    // A legacy version-only receipt cannot distinguish a new entry from a deletion.
+                    throw CloudNoteMergeConflict.missingStructuredBase
+                }
+                if resolvedNoteConflict, case .note(let resolved) = incoming {
+                    incomingInbox = resolved.folderID == Folder.inbox(in: nil).id ? Folder.inbox(in: nil) : nil
+                }
+            }
+            if !resolvedNoteConflict, case .note(var next) = incoming, case .note(let previous) = local,
                next.sealed == nil, previous.sealed == nil {
                 let differentText = !next.title.utf8.elementsEqual(previous.title.utf8)
                     || !next.body.utf8.elementsEqual(previous.body.utf8)
@@ -1160,7 +1273,7 @@ public struct LibraryDisk: Sendable {
                 next.mergeVersions(from: previous, includeCurrentBodies: diverged && differentText)
                 incoming = .note(next)
             }
-            if case .note(var next) = incoming, case .note(let previous) = local,
+            if !resolvedNoteConflict, case .note(var next) = incoming, case .note(let previous) = local,
                let nextEnvelope = next.sealed, let previousEnvelope = previous.sealed {
                 let differentCiphertext = nextEnvelope != previousEnvelope
                 let retainBranches = diverged && differentCiphertext
@@ -1182,7 +1295,7 @@ public struct LibraryDisk: Sendable {
                (local.modified, localVersion) >= (incoming.modified, incomingVersion) {
                 return
             }
-            if !acceptsFolderTombstone, let local, let localVersion,
+            if !resolvedNoteConflict, !acceptsFolderTombstone, let local, let localVersion,
                localVersion != previousVersion, localVersion != incomingVersion,
                (local.modified, localVersion) > (incoming.modified, incomingVersion) {
                 return
@@ -1193,8 +1306,12 @@ public struct LibraryDisk: Sendable {
             for file in files {
                 guard try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else { throw Failure.missing }
             }
-            for (source, attachment) in zip(files, incoming.attachments) {
-                try installCloudAttachment(source, at: attachmentURL(attachment))
+            let retainedAssetURLs = Set(incoming.attachments.map(attachmentURL))
+            for (file, attachment) in zip(files, source.attachments) {
+                let destination = attachmentURL(attachment)
+                if retainedAssetURLs.contains(destination) {
+                    try installCloudAttachment(file, at: destination)
+                }
             }
             switch incoming {
             case .folder(var folder):
@@ -1325,12 +1442,15 @@ public struct LibraryDisk: Sendable {
         _ = try readNormalizedNotes()
     }
 
-    private func readNormalizedNotes() throws -> [Note] {
-        try readAll(Note.self, in: notesDirectory).map { note in
+    private func readNormalizedNotes(redirectingThrough folders: [Folder] = []) throws -> [Note] {
+        let removedFolders = Dictionary(folders.filter(\.isDeleted).map { ($0.id, $0) },
+                                        uniquingKeysWith: { first, _ in first })
+        return try readAll(Note.self, in: notesDirectory).map { note in
             var decoded = note
             CloudNoteCompatibility.restore(&decoded)
             let restored = try restoringInbox(in: decoded)
             var updated = normalizingTripPlacement(in: restored.note)
+            if let id = updated.folderID, let removed = removedFolders[id] { try redirectNote(&updated, from: removed) }
             guard updated != note else { return note }
             if restored.inbox != nil || updated.folderID == Folder.inbox(in: nil).id { _ = try ensureRootInbox() }
             if updated.trip != nil { _ = try ensureStoredTripsFolder() }
@@ -1506,9 +1626,12 @@ public struct LibraryDisk: Sendable {
     }
 
     private func readAll<T: Decodable>(_ type: T.Type, in directory: URL) throws -> [T] {
+        try recordURLs(in: directory).map { try read(type, from: $0) }
+    }
+
+    private func recordURLs(in directory: URL) throws -> [URL] {
         try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)
             .filter { $0.pathExtension == "json" }
-            .map { try read(type, from: $0) }
     }
 
     private func write<T: Encodable>(_ value: T, to url: URL) throws {

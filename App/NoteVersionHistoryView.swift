@@ -55,6 +55,8 @@ struct NoteVersionHistoryView: View {
                 }
             }
         }
+        .onChange(of: selected) { restored = false }
+        .onChange(of: path) { restored = false }
         #if os(macOS)
         .frame(minWidth: 650, minHeight: 480)
         #endif

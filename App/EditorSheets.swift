@@ -3,7 +3,7 @@ import SwiftUI
 
 struct LockForm: View {
     enum Mode: String, Identifiable {
-        case protect, unlock, removeProtection
+        case protect, unlock, removeProtection, recoverCloudEdit
         var id: Self { self }
 
         var title: LocalizedStringKey {
@@ -11,6 +11,7 @@ struct LockForm: View {
             case .protect: "Protect Note"
             case .unlock: "Unlock"
             case .removeProtection: "Remove Protection"
+            case .recoverCloudEdit: "Recover Offline Edit"
             }
         }
 
@@ -19,6 +20,7 @@ struct LockForm: View {
             case .protect: "Protect"
             case .unlock: "Open"
             case .removeProtection: "Remove"
+            case .recoverCloudEdit: "Recover Edit"
             }
         }
     }
@@ -37,6 +39,9 @@ struct LockForm: View {
     var body: some View {
         NavigationStack {
             Form {
+                if mode == .recoverCloudEdit {
+                    Text("Enter the note password to save the offline edit in Version History.")
+                }
                 SecureField(mode == .protect ? "Password (at least 8 characters)" : "Note Password", text: $password)
                 if mode == .protect {
                     SecureField("Confirm Password", text: $confirmation)
@@ -64,6 +69,15 @@ struct LockForm: View {
                             case .unlock:
                                 if await library.unlock(id, password: password) { dismiss() }
                                 else { errorMessage = AppLocalization.text("Incorrect password.") }
+                            case .recoverCloudEdit:
+                                do {
+                                    if try await library.resolveCloudProtectionConflict(id, password: password) { dismiss() }
+                                    else { errorMessage = AppLocalization.text("Incorrect password.") }
+                                } catch CloudLibrary.ProtectionRecoveryError.conflictChanged {
+                                    errorMessage = AppLocalization.text("The iCloud conflict changed. Check the note and try again.")
+                                } catch {
+                                    errorMessage = AppLocalization.message(for: error)
+                                }
                             case .removeProtection:
                                 do {
                                     if try await library.removeProtection(id, password: password) { dismiss() }

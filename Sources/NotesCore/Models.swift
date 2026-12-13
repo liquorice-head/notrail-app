@@ -269,7 +269,7 @@ public struct Note: Codable, Identifiable, Equatable, Sendable {
         if !trimmed.isEmpty { return trimmed }
         let prose = MarkdownFrontMatter.body(in: body)
         if let first = prose.split(whereSeparator: \.isNewline).first(where: { $0.trimmingCharacters(in: .whitespaces) != "***" }) {
-            let headline = MarkdownParagraphLayout.split(String(first)).text
+            let headline = MarkdownBlock.removingEditorMetadata(fromSummaryLine: String(first))
                 .trimmingCharacters(in: CharacterSet(charactersIn: "#>*- "))
             if !headline.isEmpty { return String(MarkdownPlainText.inline(headline).prefix(80)) }
         }
@@ -290,7 +290,7 @@ public struct Note: Codable, Identifiable, Equatable, Sendable {
         let previewLine = titleInBody == true || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? lines.dropFirst().first : lines.first
         return previewLine.map {
-            String(MarkdownPlainText.inline(MarkdownParagraphLayout.split(String($0)).text).prefix(170))
+            String(MarkdownPlainText.inline(MarkdownBlock.removingEditorMetadata(fromSummaryLine: String($0))).prefix(170))
                 .trimmingCharacters(in: CharacterSet(charactersIn: "#>*- "))
         } ?? ""
     }
@@ -325,6 +325,12 @@ public struct LibrarySnapshot: Equatable, Sendable {
     public var defaultSaveFolderID: UUID?
     public var folders: [Folder] = []
     public var notes: [Note] = []
+    public internal(set) var damagedRecordPaths: Set<String> = []
     public var activeNotes: [Note] { notes.filter(\.isActive) }
+
+    public func hasDamagedNoteRecord(_ id: UUID) -> Bool {
+        damagedRecordPaths.contains("Notes/\(id.uuidString).json")
+    }
+
     public init() {}
 }

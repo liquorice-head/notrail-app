@@ -327,8 +327,9 @@ private struct TripDayWorkspace: View {
     }
 
     private func toggle(_ task: MarkdownBlock) {
-        let updated = task.togglingChecklist(in: draft.source, moveCompletedToEnd: false)
-        record(updated, before: selection, after: selection)
+        guard let change = task.checklistToggle(in: draft.source, moveCompletedToEnd: false) else { return }
+        record(change.body, before: selection, after: selection)
+        AppHaptics.play(.selection)
     }
 
     private func editTask(_ task: MarkdownBlock) {

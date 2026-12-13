@@ -1,8 +1,7 @@
 import CryptoKit
 import Foundation
 
-/// A text checkpoint. Attachments remain part of the live note and are not copied
-/// into a restored text version.
+/// A text checkpoint. Restoration can reuse referenced files that the live note still owns.
 public struct NoteVersion: Codable, Equatable, Identifiable, Sendable {
     public let id: UUID
     public let capturedAt: Date

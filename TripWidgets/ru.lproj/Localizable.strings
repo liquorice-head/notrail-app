@@ -14,6 +14,11 @@
 "Mark complete" = "Отметить выполненным";
 "Check-in" = "Заселение";
 "In transit" = "В пути";
+"Time remaining" = "Осталось в пути";
+"Connection" = "Пересадка";
+"Then" = "Далее";
+"Open Trip" = "Открыть поездку";
+"Ticket" = "Билет";
 "Check-out" = "Выезд";
 "Pickup" = "Получение";
 "Return" = "Возврат";
@@ -23,3 +28,25 @@
 "Attachment" = "Вложение";
 "Location" = "Место";
 "Link" = "Ссылка";
+
+"Checklist" = "Чеклист";
+"See the checklist and reminders from a note you choose." = "Чеклист и напоминания из выбранной заметки.";
+"Choose Note" = "Выберите заметку";
+"Choose a note for this checklist widget." = "Выберите заметку для виджета чеклиста.";
+"Note" = "Заметка";
+"Cabin Bag" = "Ручная кладь";
+"Check in online" = "Регистрация на рейс";
+"Pack a charger" = "Взять зарядку";
+"Download tickets" = "Скачать билеты";
+"Charge headphones" = "Зарядить наушники";
+"Fill the water bottle" = "Набрать воды";
+"Set aside passport" = "Отложить паспорт";
+"%lld of %lld complete" = "Выполнено %lld из %lld";
+"Complete" = "Выполнено";
+"Incomplete" = "Не выполнено";
+"Reminder" = "Напоминание";
+"No checklist items" = "В заметке нет задач";
+"This note is unavailable." = "Заметка недоступна.";
+"Choose a note in widget settings." = "Выберите заметку в настройках виджета.";
+
+"Arrives %@" = "Прибытие %@";

@@ -55,7 +55,12 @@ struct TripDetail: View {
     @State private var dateScrollEdges = DateScrollEdges()
     @State private var editingTrip = false
     @State private var showingTripActions = false
+    @State private var markdownSession: TripMarkdownSession?
+    @State private var markdownExport: NoteExportFile?
+    @State private var exportingMarkdown = false
+    @State private var markdownError: String?
     @State private var pickingDocument = false
+    @State private var documentKind: DocumentKind = .booking
     @State private var choosingBookingPhoto = false
     @State private var bookingPhoto: PhotosPickerItem?
     @State private var enteringBookingManually = false
@@ -80,6 +85,8 @@ struct TripDetail: View {
     let note: Note
     let trip: Trip
     let onTag: (String) -> Void
+
+    private enum DocumentKind { case booking, markdown }
 
     private var accent: Color { Palette.color(library.appearance.accent) ?? .accentColor }
     private var accentWash: Color { accent.opacity(colorScheme == .dark ? 0.17 : 0.12) }
@@ -115,7 +122,10 @@ struct TripDetail: View {
 
     var body: some View {
         Group {
-            if let editingLocation, note.isActive {
+            if let markdownSession, note.isActive {
+                TripMarkdownEditor(session: markdownSession, accent: accent) { self.markdownSession = nil }
+                    .id(markdownSession.id)
+            } else if let editingLocation, note.isActive {
                 TripDayEditor(note: note, location: editingLocation, accent: accent) { self.editingLocation = nil }
                     .id(editingLocation)
             } else {
@@ -135,7 +145,7 @@ struct TripDetail: View {
     private var tripContent: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 20, pinnedViews: .sectionHeaders) {
+                LazyVStack(alignment: .leading, spacing: 20) {
                     if let cover = trip.cover {
                         TripCoverHeader(cover: cover, file: coverFile(cover), compact: compact,
                                         change: note.isActive ? { choosingCover = true } : nil)
@@ -234,8 +244,24 @@ struct TripDetail: View {
                 mutateTrip { $0.cover = nil }
             }
         }
-        .fileImporter(isPresented: $pickingDocument, allowedContentTypes: [.item]) { result in
-            stageBookingFile(result)
+        .fileImporter(isPresented: $pickingDocument,
+                      allowedContentTypes: documentKind == .booking ? [.item] : [.markdown, .plainText]) { result in
+            switch documentKind {
+            case .booking: stageBookingFile(result)
+            case .markdown: importTripMarkdown(result)
+            }
+        }
+        .fileExporter(isPresented: $exportingMarkdown, document: markdownExport,
+                      contentType: .markdown, defaultFilename: markdownExport?.filename) { result in
+            markdownExport = nil
+            if case .failure(let error) = result { markdownError = tripMarkdownMessage(for: error) }
+        }
+        .alert("Trip Markdown", isPresented: Binding(
+            get: { markdownError != nil }, set: { if !$0 { markdownError = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(markdownError ?? "")
         }
         .photosPicker(isPresented: $choosingBookingPhoto, selection: $bookingPhoto,
                       matching: .images, preferredItemEncoding: .current)
@@ -344,13 +370,31 @@ struct TripDetail: View {
             } else {
                 tripCommand("Remove Cover", icon: "photo.badge.minus") { removingCover = true }
             }
+            Divider().padding(.vertical, 3)
+            tripCommand("Open in Markdown", icon: "chevron.left.forwardslash.chevron.right", id: "trip-open-markdown") {
+                withTripMarkdown { current, source in
+                    markdownSession = TripMarkdownSession(note: current, source: source)
+                }
+            }
+            tripCommand("Export Markdown", icon: "square.and.arrow.up", id: "trip-export-markdown") {
+                withTripMarkdown { current, source in
+                    markdownExport = NoteExportFile(data: Data(source.utf8), format: .markdown,
+                                                    filename: NoteExportFile.Format.markdown.filename(current.title, fallback: "Trip"))
+                    exportingMarkdown = true
+                }
+            }
+            tripCommand("Import Markdown", icon: "square.and.arrow.down", id: "trip-import-markdown") {
+                documentKind = .markdown
+                pickingDocument = true
+            }
         }
         .padding(10)
-        .frame(width: 190, alignment: .leading)
+        .frame(width: 218, alignment: .leading)
     }
 
-    private func tripCommand(_ title: LocalizedStringKey, icon: String, action: @escaping () -> Void) -> some View {
-        Button {
+    @ViewBuilder private func tripCommand(_ title: LocalizedStringKey, icon: String, id: String? = nil,
+                             action: @escaping () -> Void) -> some View {
+        let button = Button {
             showingTripActions = false
             action()
         } label: {
@@ -361,6 +405,30 @@ struct TripDetail: View {
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)
+        if let id { button.accessibilityIdentifier(id) } else { button }
+    }
+
+    private func withTripMarkdown(_ action: (Note, String) -> Void) {
+        do {
+            guard let current = library.record(note.id) else { throw LibraryDisk.Failure.missing }
+            try action(current, TripMarkdownDocument.export(current))
+        } catch {
+            markdownError = tripMarkdownMessage(for: error)
+        }
+    }
+
+    private func importTripMarkdown(_ result: Result<URL, Error>) {
+        do {
+            let url = try result.get()
+            let accessed = url.startAccessingSecurityScopedResource()
+            defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+            let source = try String(contentsOf: url, encoding: .utf8)
+            guard let current = library.record(note.id) else { throw LibraryDisk.Failure.missing }
+            _ = try TripMarkdownDocument.importDraft(source, updating: current)
+            markdownSession = TripMarkdownSession(note: current, source: source, isImported: true)
+        } catch {
+            markdownError = tripMarkdownMessage(for: error)
+        }
     }
 
     @ViewBuilder private var tripTags: some View {
@@ -417,10 +485,12 @@ struct TripDetail: View {
 
     private func tabButton(_ option: TripTab) -> some View {
         Button {
+            let changed = tab != option
             showingAddBookingActions = false
             showingTripActions = false
             reorderingDay = false
             tab = option
+            if changed { AppHaptics.play(.selection) }
         } label: {
             tabLabel(option)
                 .font((compact ? Font.caption : .subheadline).weight(.semibold))
@@ -463,8 +533,10 @@ struct TripDetail: View {
                     let today = Trip.dateKey(for: .now, calendar: calendar)
                     if trip.dateKeys.contains(today) {
                         Button {
+                            let changed = activeDay != today
                             reorderingDay = false
                             show(.day(today))
+                            if changed { AppHaptics.play(.selection) }
                         } label: {
                             Text("Today")
                                 .font(.subheadline.weight(.semibold))
@@ -502,6 +574,7 @@ struct TripDetail: View {
                         Button {
                             selectedDay = key
                             reorderingDay = false
+                            if !isSelected { AppHaptics.play(.selection) }
                         } label: {
                             VStack(spacing: 2) {
                                 Text(date, format: .dateTime.weekday(.abbreviated))
@@ -560,8 +633,14 @@ struct TripDetail: View {
         let location = Trip.ItemLocation.day(key)
         let day = trip.day(at: location) ?? Trip.Day()
         let source = day.markdownSource
+        let blocks = MarkdownBlock.parse(source)
         let bookingDocuments = trip.bookingDocuments(on: key)
-        let topLevelTaskCount = MarkdownBlock.parse(source).filter {
+        // The timeline presents standalone paragraph links as file buttons.
+        let authoredFileButtons = blocks.filter { $0.kind == .paragraph }.flatMap { block in
+            block.text.components(separatedBy: "\n").compactMap { NoteAttachmentReference.id(in: $0) }
+        }
+        let timelineFiles = Set(bookingDocuments.map(\.attachmentID)).union(authoredFileButtons)
+        let topLevelTaskCount = blocks.filter {
             if case .checklist = $0.kind { return $0.raw.first?.isWhitespace != true }
             return false
         }.count
@@ -618,8 +697,12 @@ struct TripDetail: View {
 
             if !arrivals.isEmpty || !checkouts.isEmpty {
                 Divider()
-                ForEach(arrivals) { bookingRow($0, context: .start) }
-                ForEach(checkouts) { bookingRow($0, context: .end) }
+                ForEach(arrivals) { booking in
+                    bookingRow(booking, context: .start, documentInTimeline: booking.attachmentID.map(timelineFiles.contains) == true)
+                }
+                ForEach(checkouts) { booking in
+                    bookingRow(booking, context: .end, documentInTimeline: booking.attachmentID.map(timelineFiles.contains) == true)
+                }
             }
             if !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !bookingDocuments.isEmpty {
                 Divider()
@@ -676,23 +759,15 @@ struct TripDetail: View {
 
     private var preparation: some View {
         planCard {
-            HStack {
-                Text("Preparation").font(.title3.weight(.semibold))
-                    .accessibilityAddTraits(.isHeader)
-                Spacer(minLength: 8)
-                if note.isActive {
-                    Button("Add Item", systemImage: "plus") { itemEditor = .init(location: .preparation) }
-                        .buttonStyle(.borderedProminent)
-                        .accessibilityIdentifier("trip-add-preparation-item")
-                    Menu {
-                        Button("Edit Checklist", systemImage: "pencil") { editingLocation = .preparation }
-                            .accessibilityIdentifier("trip-edit-preparation")
-                    } label: {
-                        Image(systemName: "ellipsis").frame(width: 44, height: 44).contentShape(.rect)
-                    }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .accessibilityLabel("Preparation Actions")
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    preparationTitle.fixedSize()
+                    Spacer(minLength: 12)
+                    if note.isActive { preparationActions.fixedSize() }
+                }
+                VStack(alignment: .leading, spacing: 10) {
+                    preparationTitle
+                    if note.isActive { preparationActions }
                 }
             }
             if trip.preparation.markdownSource.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -703,6 +778,22 @@ struct TripDetail: View {
                              openAttachment: previewDayAttachment, showsConnector: false,
                              openTask: { chooseOpen($0, in: .preparation) })
             }
+        }
+    }
+
+    private var preparationTitle: some View {
+        Text("Preparation").font(.title3.weight(.semibold))
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private var preparationActions: some View {
+        HStack(spacing: 8) {
+            Button("Add Item", systemImage: "plus") { itemEditor = .init(location: .preparation) }
+                .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("trip-add-preparation-item")
+            Button("Edit Checklist", systemImage: "pencil") { editingLocation = .preparation }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("trip-edit-preparation")
         }
     }
 
@@ -719,10 +810,16 @@ struct TripDetail: View {
 
     private func toggle(_ task: MarkdownBlock, at location: Trip.ItemLocation) {
         guard let item = trip.day(at: location)?.markdownChecklistItems.first(where: { $0.line == task.id }) else { return }
-        mutateTrip { trip in
-            guard var day = trip.day(at: location),
-                  day.setChecklistItem(item.id, isCompleted: !item.isCompleted) else { return }
-            _ = trip.setDay(day, at: location)
+        do {
+            var changed = false
+            try library.updateTrip(note.id, revision: note.revision) { trip in
+                guard var day = trip.day(at: location),
+                      day.setChecklistItem(item.id, isCompleted: !item.isCompleted) else { return }
+                changed = trip.setDay(day, at: location)
+            }
+            if changed { AppHaptics.play(.selection) }
+        } catch {
+            library.error = AppLocalization.message(for: error)
         }
     }
 
@@ -1017,7 +1114,10 @@ struct TripDetail: View {
         VStack(alignment: .leading, spacing: 3) {
             bookingCommand("Enter Manually", icon: "square.and.pencil") { enteringBookingManually = true }
             bookingCommand("Photo Library", icon: "photo.on.rectangle") { choosingBookingPhoto = true }
-            bookingCommand("Add from Files", icon: "folder") { pickingDocument = true }
+            bookingCommand("Add from Files", icon: "folder") {
+                documentKind = .booking
+                pickingDocument = true
+            }
         }
         .padding(10)
         .frame(width: 200, alignment: .leading)
@@ -1032,7 +1132,7 @@ struct TripDetail: View {
 
     private enum BookingContext { case list, start, end }
 
-    private func bookingRow(_ booking: Trip.Booking, context: BookingContext) -> some View {
+    private func bookingRow(_ booking: Trip.Booking, context: BookingContext, documentInTimeline: Bool = false) -> some View {
         let time = context == .start ? booking.startTime : context == .end ? booking.endTime : nil
         let title: String = if booking.kind == .hotel && context == .start {
             locale.localized("Check in at \(booking.title)")
@@ -1070,7 +1170,7 @@ struct TripDetail: View {
                         }
                     }
                 }
-            } else if let attachmentID = booking.attachmentID {
+            } else if !documentInTimeline, let attachmentID = booking.attachmentID {
                 Button {
                     openAttachment(attachmentID)
                 } label: {
@@ -1079,6 +1179,7 @@ struct TripDetail: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityHint("Open original document")
+                .accessibilityIdentifier("trip-day-summary-document-\(booking.id.uuidString)")
             } else {
                 eventRow(time: time, icon: icon, title: title, caption: caption, seat: booking.seat, alignedToTimeline: context != .list)
             }
@@ -1103,6 +1204,7 @@ struct TripDetail: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
                 if let caption, !caption.isEmpty {
                     Text(caption).font(.caption).foregroundStyle(.secondary)
                 }

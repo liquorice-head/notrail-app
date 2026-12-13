@@ -10,6 +10,10 @@ final class MacLibraryLifecycle: NSObject, NSApplicationDelegate {
 
     var library: LibraryModel?
 
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        library?.startChecklistReminderNotifications()
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         Self.updateController.startUpdater()
     }
@@ -19,6 +23,13 @@ final class MacLibraryLifecycle: NSObject, NSApplicationDelegate {
         if let text = sender.keyWindow?.firstResponder as? NSTextView, text.hasMarkedText() { text.unmarkText() }
         sender.keyWindow?.makeFirstResponder(nil)
         guard library?.prepareForTermination() != false else { return .terminateCancel }
+        if let library, library.isReconcilingChecklistReminderNotifications {
+            Task {
+                await library.finishChecklistReminderNotificationChanges()
+                sender.reply(toApplicationShouldTerminate: true)
+            }
+            return .terminateLater
+        }
         return .terminateNow
     }
 

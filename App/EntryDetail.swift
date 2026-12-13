@@ -37,6 +37,12 @@ struct EntryDetail: View {
                                  insertedRecording: insertion?.noteID == id ? insertion?.attachment.attachment.id : nil)
     }
 
+    private struct ChecklistReminderSelection: Identifiable {
+        let id = UUID()
+        let noteID: UUID
+        let block: MarkdownBlock
+    }
+
     private struct FileInsertion {
         let id = UUID()
         let noteID: UUID
@@ -56,6 +62,7 @@ struct EntryDetail: View {
     @Environment(\.libraryActionsMenu) private var libraryActionsMenu
     #if os(macOS)
     @Environment(\.macLibrarySearchControl) private var macLibrarySearchControl
+    @State private var macHistoryToolbarVisible = false
     #else
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
@@ -67,6 +74,7 @@ struct EntryDetail: View {
     @State private var markdown = false
     @State private var frontMatterDraft: NoteFrontMatterDraft?
     @State private var completedChecklistItemsHidden = false
+    @State private var checklistReminderSelection: ChecklistReminderSelection?
     @State private var markdownBodyFocused = false
     @State private var markdownEditorRequest: MacNoteEditorRequest?
     @State private var find: NoteFind?
@@ -143,6 +151,13 @@ struct EntryDetail: View {
 
     var body: some View {
         attachmentContent
+            .sheet(item: $checklistReminderSelection) { selection in
+                ChecklistReminderEditor(
+                    item: String(NoteInlineText.render(selection.block.text).characters),
+                    reminder: selection.block.checklistReminder,
+                    isComplete: selection.block.kind == .checklist(true)
+                ) { saveChecklistReminder($0, for: selection) }
+            }
             .fileExporter(isPresented: $attachmentExport.exporting, document: attachmentExport.file,
                           contentType: attachmentExport.type, defaultFilename: attachmentExport.filename) { result in
                 if case .failure(let error) = result { library.error = AppLocalization.message(for: error) }
@@ -185,7 +200,18 @@ struct EntryDetail: View {
                         .modifier(PersonalizedBackground(background: note.background ?? library.appearance.noteBackground))
                         .focusedSceneValue(\.noteKeyboardActions, keyboardActions)
                         .toolbar { options(for: note) }
-                        #if os(iOS)
+                        #if os(macOS)
+                        .task(id: showsHistoryToolbar) {
+                            let visible = showsHistoryToolbar
+                            if !reduceMotion {
+                                // Let AppKit update the adjacent native toolbar items first.
+                                do { try await Task.sleep(for: .milliseconds(16)) }
+                                catch { return }
+                            }
+                            guard !Task.isCancelled else { return }
+                            macHistoryToolbarVisible = visible
+                        }
+                        #else
                         .toolbarBackgroundVisibility(.hidden, for: .navigationBar)
                         #endif
                 }
@@ -279,6 +305,7 @@ struct EntryDetail: View {
             }
         }
         .onChange(of: id) { previous, _ in
+            checklistReminderSelection = nil
             tableSession.clear()
             closeSpeechPresentation()
             editorPanel = nil
@@ -1294,9 +1321,8 @@ struct EntryDetail: View {
                                  prepare: prepareInlinePaste)
             .headingFolding(excludingBodyTitle: note.titleInBody == true)
             .hidingCompletedChecklistItems(completedChecklistItemsHidden)
-            #if os(macOS)
+            .checklistReminders(enabled: canEditChecklistReminders(for: note), onOpen: openChecklistReminder)
             .checklistAccent(appearanceAccent)
-            #endif
             .bodyTitleMetadata(gap: usesBodyTitleMetadata(note) ? titleMetadataHeight + 12 : 0) { bottom in
                 bodyTitleBottom = bottom
             }
@@ -2099,6 +2125,7 @@ struct EntryDetail: View {
             && !librarySearchFocused && !tagsFocused && !editingLink
             && lockMode == nil && !showPresenter && !attachFiles && !choosingPhoto && preview == nil
             && !exportingNote && noteExportTask == nil && !moving && frontMatterDraft == nil
+            && checklistReminderSelection == nil
             && !attachmentExport.exporting && !attachmentExport.busy
     }
 
@@ -2449,22 +2476,12 @@ struct EntryDetail: View {
     @ToolbarContentBuilder private func options(for note: Note) -> some ToolbarContent {
         #if os(macOS)
         ToolbarSpacer(.flexible, placement: .primaryAction)
-        #endif
-        if !tagsFocused && note.sealed == nil && note.board == nil &&
-            (inlineDrawing != nil || isEditing || editHistory.canUndo || editHistory.canRedo) {
-            ToolbarItemGroup(placement: .primaryAction) {
-                Button("Undo", systemImage: "arrow.uturn.backward") { stepHistory(.undo) }
-                    .disabled(inlineDrawing.map { $0.undo.isEmpty } ?? !editHistory.canUndo)
-                    .accessibilityIdentifier("undo-note-edit")
-                Button(AppLocalization.redo, systemImage: "arrow.uturn.forward") { stepHistory(.redo) }
-                    .disabled(inlineDrawing.map { $0.redo.isEmpty } ?? !editHistory.canRedo)
-                    .accessibilityIdentifier("redo-note-edit")
+        if note.sealed == nil && note.board == nil {
+            ToolbarItem(placement: .primaryAction) {
+                historyToolbar
             }
-            #if os(macOS)
             ToolbarSpacer(.fixed, placement: .primaryAction)
-            #endif
         }
-        #if os(macOS)
         ToolbarItem(placement: .primaryAction) {
             macLibrarySearchControl
         }
@@ -2494,7 +2511,14 @@ struct EntryDetail: View {
         }
         #else
         if note.sealed == nil && note.board == nil {
-            ToolbarItem(placement: .primaryAction) { editorModeButton }
+            ToolbarItem(placement: .primaryAction) {
+                HStack(spacing: 0) {
+                    historyToolbar
+                    editorModeButton
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 17, weight: .semibold))
+            }
         }
         if isEditing && libraryActionsMenu != nil {
             ToolbarItem(placement: .primaryAction) { noteMenu(note) }
@@ -2513,6 +2537,69 @@ struct EntryDetail: View {
         #endif
     }
 
+    private var showsHistoryToolbar: Bool {
+        !tagsFocused && (inlineDrawing != nil || isEditing || editHistory.canUndo || editHistory.canRedo)
+    }
+
+    private var historyToolbar: some View {
+        let shown = showsHistoryToolbar
+        #if os(macOS)
+        let expanded = reduceMotion ? shown : macHistoryToolbarVisible
+        let buttonSize: CGFloat = 35
+        let height: CGFloat = 28
+        let spacing: CGFloat = 4
+        // AppKit needs a nonzero intrinsic width to keep the toolbar item mounted.
+        let collapsedWidth: CGFloat = 1
+        #else
+        let expanded = shown
+        let buttonSize: CGFloat = 44
+        let height: CGFloat = 44
+        let spacing: CGFloat = 0
+        let collapsedWidth: CGFloat = 0
+        #endif
+        let width = expanded ? buttonSize * 2 + spacing : collapsedWidth
+        let controls = HStack(spacing: spacing) {
+            Button {
+                stepHistory(.undo)
+            } label: {
+                Label("Undo", systemImage: "arrow.uturn.backward")
+                    .frame(width: buttonSize, height: height)
+                    .contentShape(.rect)
+            }
+            .disabled(inlineDrawing.map { $0.undo.isEmpty } ?? !editHistory.canUndo)
+            .accessibilityIdentifier("undo-note-edit")
+            Button {
+                stepHistory(.redo)
+            } label: {
+                Label(AppLocalization.redo, systemImage: "arrow.uturn.forward")
+                    .frame(width: buttonSize, height: height)
+                    .contentShape(.rect)
+            }
+            .disabled(inlineDrawing.map { $0.redo.isEmpty } ?? !editHistory.canRedo)
+            .accessibilityIdentifier("redo-note-edit")
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.plain)
+        .fixedSize()
+
+        return ZStack(alignment: .trailing) {
+            #if os(macOS)
+            controls.opacity(expanded ? 1 : 0)
+            #else
+            if shown { controls.transition(.opacity) }
+            #endif
+        }
+        #if os(macOS)
+        .modifier(NoteHistoryToolbarWidth(width: width, height: height))
+        #else
+        .frame(width: width, height: height, alignment: .trailing)
+        #endif
+        .clipped()
+        .allowsHitTesting(shown)
+        .accessibilityHidden(!shown)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.24), value: expanded)
+    }
+
     private var editorModeButton: some View {
         Button {
             endEditing()
@@ -2525,8 +2612,10 @@ struct EntryDetail: View {
                 .labelStyle(.iconOnly)
                 #if os(macOS)
                 .frame(width: 35, height: 28)
-                .contentShape(Rectangle())
+                #else
+                .frame(width: 44, height: 44)
                 #endif
+                .contentShape(.rect)
         }
         .help(markdown ? "Visual Editor" : "Markdown")
         .accessibilityIdentifier("editor-mode")
@@ -2547,6 +2636,15 @@ struct EntryDetail: View {
 
     @ViewBuilder private func noteMenuContents(_ note: Note) -> some View {
         noteQuickActions(note)
+        if note.trashedAt == nil, library.hasCloudProtectionConflict(id) {
+            Section {
+                Button("Recover Offline Edit", systemImage: "lock") {
+                    endEditing()
+                    lockMode = .recoverCloudEdit
+                }
+                .accessibilityIdentifier("recover-cloud-edit")
+            }
+        }
         if !markdown && note.sealed == nil {
             Section {
                 Button("Note Information", systemImage: "info.circle") { openNoteInformation(for: note.id) }
@@ -2598,7 +2696,8 @@ struct EntryDetail: View {
                 if unlocked {
                     Button("Lock", systemImage: "lock.fill") { endEditing(); library.closeLock(id) }
                         .accessibilityIdentifier("lock-note")
-                } else if note.sealed == nil && note.board == nil && note.voice == nil &&
+                } else if !library.hasCloudProtectionConflict(id) &&
+                            note.sealed == nil && note.board == nil && note.voice == nil &&
                             note.attachments.isEmpty && note.background?.assets.isEmpty != false {
                     #if os(macOS)
                     let title: LocalizedStringKey = "Protect with Password"
@@ -2697,8 +2796,10 @@ struct EntryDetail: View {
                 .accessibilityIdentifier("note-background")
         }
         if library.isUnlocked(id) {
-            Button("Remove Protection", systemImage: "lock.open") { endEditing(); lockMode = .removeProtection }
-                .accessibilityIdentifier("remove-note-protection")
+            if !library.hasCloudProtectionConflict(id) {
+                Button("Remove Protection", systemImage: "lock.open") { endEditing(); lockMode = .removeProtection }
+                    .accessibilityIdentifier("remove-note-protection")
+            }
         } else {
             Button("Move", systemImage: "folder") { finishCanvasEdit(); moving = true }
             if note.board == nil && markdown { attachmentActions }
@@ -2936,6 +3037,35 @@ struct EntryDetail: View {
         AppHaptics.play(.lightImpact)
     }
 
+    private func canEditChecklistReminders(for note: Note) -> Bool {
+        note.isActive && note.sealed == nil && !library.isUnlocked(note.id)
+    }
+
+    private func openChecklistReminder(_ block: MarkdownBlock) {
+        endEditing()
+        guard let note = library.editableNote(id), canEditChecklistReminders(for: note),
+              let current = MarkdownBlock.parse(note.body).first(where: { $0.id == block.id && $0.raw == block.raw }) else { return }
+        editorPanel = nil
+        checklistReminderSelection = .init(noteID: id, block: current)
+    }
+
+    private func saveChecklistReminder(_ reminder: ChecklistReminder?, for selection: ChecklistReminderSelection) -> Bool {
+        guard selection.noteID == id, let note = library.editableNote(id), canEditChecklistReminders(for: note),
+              let body = selection.block.settingChecklistReminder(reminder, in: note.body) else { return false }
+        if body != note.body {
+            guard updateText({ $0.body = body }) != nil else { return false }
+            library.flush(id)
+        }
+        if reminder != nil, selection.block.kind == .checklist(false) {
+            Task {
+                if !(await library.requestChecklistReminderNotifications(for: selection.noteID)), selection.noteID == id {
+                    library.error = AppLocalization.text("Enable Notrail notifications in System Settings to receive checklist reminders.")
+                }
+            }
+        }
+        return true
+    }
+
     private func checklistSorting(for noteID: UUID) -> Binding<Bool> {
         Binding(
             get: { library.editableNote(noteID)?.moveCompletedChecklistItems ?? legacyChecklistSorting },
@@ -3013,7 +3143,7 @@ struct EntryDetail: View {
                   moveCompletedToEnd: note.moveCompletedChecklistItems ?? legacyChecklistSorting,
                   preservingRow: bodyTitleBlock(note)?.id) else { return nil }
         finishCanvasEdit()
-        updateText { $0.body = toggle.body }
+        guard updateText({ $0.body = toggle.body }) != nil else { return nil }
         AppHaptics.play(.selection)
         return toggle
     }
@@ -3243,3 +3373,19 @@ struct EntryDetail: View {
         }
     }
 }
+
+#if os(macOS)
+private nonisolated struct NoteHistoryToolbarWidth: ViewModifier, Animatable {
+    var width: CGFloat
+    let height: CGFloat
+
+    var animatableData: CGFloat {
+        get { width }
+        set { width = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        content.frame(width: width, height: height, alignment: .trailing)
+    }
+}
+#endif

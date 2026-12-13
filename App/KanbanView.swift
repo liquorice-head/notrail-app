@@ -132,7 +132,7 @@ struct KanbanView<TagRow: View>: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(10)
-                    .background(.background, in: RoundedRectangle(cornerRadius: 12))
+                    .background(.background, in: RoundedRectangle(cornerRadius: AppLayout.cornerRadius))
                     .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
@@ -146,7 +146,7 @@ struct KanbanView<TagRow: View>: View {
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.quaternary, in: RoundedRectangle(cornerRadius: 18))
+        .background(.quaternary, in: RoundedRectangle(cornerRadius: AppLayout.cornerRadius))
         .dropDestination(for: String.self) { items, _ in
             guard let raw = items.first, let cardID = UUID(uuidString: raw),
                   let board = library.record(id)?.board,

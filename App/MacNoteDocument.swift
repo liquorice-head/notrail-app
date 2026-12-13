@@ -244,9 +244,15 @@ struct MacNoteDocument {
             edit.kind = .paragraph
             value = AttributedString()
         }
+        // Inserting a row before all of an existing item's text leaves its
+        // identity and completion state with that text.
+        let reminderLine = first.block.checklistReminder != nil && first.block.id == last.block.id && firstOffset == 0
+            && lastOffset == 0 && !suffix.characters.isEmpty
+            ? inserted.characters.prefix(while: \.isNewline).count : 0
         var lines = source.components(separatedBy: "\n")
         lines.replaceSubrange(first.block.lines.lowerBound..<last.block.lines.upperBound,
-                              with: (retainedImageBefore + Self.serialized(edit, text: value) + retainedImageAfter).components(separatedBy: "\n"))
+                              with: (retainedImageBefore + Self.serialized(edit, text: value, reminderLine: reminderLine)
+                                     + retainedImageAfter).components(separatedBy: "\n"))
         var body = lines.joined(separator: "\n")
         if case .ordered = edit.kind, replacement.contains("\n") || first.block.id != last.block.id {
             body = Self.renumbered(body, from: first.block.id)
@@ -257,7 +263,7 @@ struct MacNoteDocument {
         let start = next.parts.first { $0.block.id == first.block.id }?.range.location ?? first.range.location
         var beforeCaret = prefix
         beforeCaret.append(inserted)
-        let offset = MacNoteDocument(Self.serialized(edit, text: beforeCaret)).attributed.length
+        let offset = MacNoteDocument(Self.serialized(edit, text: beforeCaret, reminderLine: reminderLine)).attributed.length
         return (body, min(next.attributed.length, start + MacNoteDocument(retainedImageBefore).attributed.length + offset))
     }
 
@@ -328,12 +334,25 @@ struct MacNoteDocument {
     }
 
     func pastingMarkdown(_ markdown: String, in range: NSRange) -> (body: String, caret: Int)? {
-        let fragment = MarkdownFrontMatter.body(in: markdown)
+        var fragment = MarkdownFrontMatter.body(in: markdown)
         guard range.location >= 0, NSMaxRange(range) <= attributed.length,
               !fragment.isEmpty || markdown.isEmpty else { return nil }
         if part(at: range.location)?.attachmentID != nil || part(at: NSMaxRange(range))?.attachmentID != nil {
             guard let removed = replacing(range, with: "") else { return nil }
             return MacNoteDocument(removed.body).pastingMarkdown(markdown, in: NSRange(location: removed.caret, length: 0))
+        }
+        if ChecklistReminder.mayExist(in: fragment) {
+            // A cut can move a reminder intact. A copy of a row that still
+            // exists in the destination must not claim the same identity.
+            let retained = parts.filter { range.location > $0.range.location || NSMaxRange(range) < NSMaxRange($0.range) }
+            var reminderIDs = Set(retained.compactMap { $0.block.checklistReminder?.id })
+            var lines = fragment.components(separatedBy: "\n")
+            for block in MarkdownBlock.parse(fragment) {
+                if let id = block.checklistReminder?.id, !reminderIDs.insert(id).inserted {
+                    lines[block.id] = block.layout.applying(to: block.rawWithoutLayoutOrChecklistReminder)
+                }
+            }
+            fragment = lines.joined(separator: "\n")
         }
         if range == NSRange(location: 0, length: attributed.length) {
             let body = frontMatter?.replacingBody(with: fragment) ?? fragment
@@ -355,7 +374,10 @@ struct MacNoteDocument {
                   let suffix = Self.slice(last.text, range: NSRange(location: after, length: last.content.length - after)) else { return nil }
             let edit = NoteCanvasEdit(block: first.block, body: source, blocks: [])
             let head = prefix.characters.isEmpty ? "" : Self.serialized(edit, text: prefix) + "\n\n"
-            let tail = suffix.characters.isEmpty ? "" : "\n\n" + Self.serialized(NoteCanvasEdit(block: last.block, body: source, blocks: []), text: suffix)
+            let keepTailReminder = first.block.id != last.block.id || prefix.characters.isEmpty
+            let tail = suffix.characters.isEmpty ? "" : "\n\n" + Self.serialized(
+                NoteCanvasEdit(block: last.block, body: source, blocks: []), text: suffix,
+                reminderLine: keepTailReminder ? 0 : nil)
             var lines = source.components(separatedBy: "\n")
             let preceding = Array(lines[..<first.block.id])
             lines.replaceSubrange(first.block.lines.lowerBound..<last.block.lines.upperBound,
@@ -518,7 +540,7 @@ struct MacNoteDocument {
         return (lines.joined(separator: "\n"), range)
     }
 
-    private static func serialized(_ original: NoteCanvasEdit, text: AttributedString) -> String {
+    private static func serialized(_ original: NoteCanvasEdit, text: AttributedString, reminderLine: Int? = 0) -> String {
         var edit = original
         edit.text = text
         let plain = String(text.characters)
@@ -530,10 +552,10 @@ struct MacNoteDocument {
             return inline.components(separatedBy: "\n").enumerated().map { index, line in
                 let marker: String = switch edit.kind {
                 case .ordered: "\(edit.listNumber(at: index)). "
-                case .checklist(let done): index == 0 && done ? "- [x] " : "- [ ] "
+                case .checklist(let done): index == (reminderLine ?? 0) && done ? "- [x] " : "- [ ] "
                 default: "- "
                 }
-                return edit.layout.applying(to: indentation + marker + line)
+                return edit.formattedListLine(indentation + marker + line, preservingReminder: index == reminderLine)
             }.joined(separator: "\n")
         case .paragraph where plain.allSatisfy(\.isWhitespace): return inline
         case .heading(let level) where !plain.isEmpty && plain.allSatisfy({ $0 == " " || $0 == "\t" }):

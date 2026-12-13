@@ -1,6 +1,5 @@
 import NotesCore
 import SwiftUI
-#if os(iOS)
 import OSLog
 import WidgetKit
 
@@ -87,10 +86,3 @@ struct TripWidgetsLifecycle: ViewModifier {
         return false
     }
 }
-#else
-struct TripWidgetsLifecycle: ViewModifier {
-    let library: LibraryModel
-
-    func body(content: Content) -> some View { content }
-}
-#endif

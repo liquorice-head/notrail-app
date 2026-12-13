@@ -71,6 +71,18 @@ struct NoteCanvasEdit {
         firstListNumber + min(offset, Int.max - firstListNumber)
     }
 
+    private var checklistReminder: ChecklistReminder? {
+        guard case .checklist = kind else { return nil }
+        return original?.checklistReminder
+    }
+
+    func formattedListLine(_ line: String, preservingReminder: Bool) -> String {
+        guard preservingReminder, let reminder = checklistReminder else {
+            return layout.applying(to: line)
+        }
+        return layout.applying(to: reminder.applying(to: line))
+    }
+
     var markdown: String {
         if kind == .code {
             let content = String(text.characters)
@@ -92,7 +104,7 @@ struct NoteCanvasEdit {
             ? original?.text ?? ""
             : NoteInlineText.markdown(text)
         let content = value.trimmingCharacters(in: .newlines)
-        guard !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return "" }
+        guard checklistReminder != nil || !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return "" }
         let indentation = original.map { String($0.raw.prefix { $0 == " " || $0 == "\t" }) } ?? ""
         switch kind {
         case .paragraph:
@@ -107,14 +119,15 @@ struct NoteCanvasEdit {
             }.joined(separator: "\n")
         case .bullet, .ordered, .checklist:
             return content.components(separatedBy: "\n").enumerated().map { offset, line in
-                guard !line.trimmingCharacters(in: .whitespaces).isEmpty else { return line }
+                guard (offset == 0 && checklistReminder != nil) || !line.trimmingCharacters(in: .whitespaces).isEmpty
+                else { return line }
                 let prefix: String
                 switch kind {
                 case .checklist(let done): prefix = done && offset == 0 ? "- [x] " : "- [ ] "
                 case .ordered: prefix = "\(listNumber(at: offset)). "
                 default: prefix = "- "
                 }
-                return layout.applying(to: indentation + prefix + line)
+                return formattedListLine(indentation + prefix + line, preservingReminder: offset == 0)
             }.joined(separator: "\n")
         case .code, .table, .divider:
             return content

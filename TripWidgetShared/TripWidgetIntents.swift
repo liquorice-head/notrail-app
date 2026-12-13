@@ -1,4 +1,3 @@
-#if os(iOS)
 import AppIntents
 import WidgetKit
 
@@ -81,4 +80,3 @@ struct TripWidgetToggleIntent: AppIntent {
         return .result()
     }
 }
-#endif

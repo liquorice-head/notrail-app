@@ -72,6 +72,8 @@ struct AppearanceSettings: View {
     @AppStorage(AppHaptics.preference) private var haptics = true
     #endif
     @AppStorage(CloudLibrary.preference) private var syncNotesWithiCloud = false
+    @State private var cloudStatus = CloudSyncStatus()
+    @State private var retryingCloudSync = false
     @State private var backupPreviewShown = false
     @State private var saveFolderPickerShown = false
 
@@ -170,6 +172,9 @@ struct AppearanceSettings: View {
                     .accessibilityIdentifier("backup-preview")
                 Toggle("iCloud Sync", isOn: $syncNotesWithiCloud)
                     .onChange(of: syncNotesWithiCloud) { _, enabled in library.startCloudSync(fetch: enabled) }
+                if syncNotesWithiCloud {
+                    cloudStatusRows
+                }
             } header: {
                 Text("Library Data")
             } footer: {
@@ -182,10 +187,67 @@ struct AppearanceSettings: View {
             if surfaces.isCustom { surfaces.workspace.ignoresSafeArea() }
         }
         .navigationTitle("Settings")
+        .task(id: syncNotesWithiCloud) {
+            guard syncNotesWithiCloud else {
+                cloudStatus = CloudSyncStatus()
+                return
+            }
+            while !Task.isCancelled {
+                cloudStatus = await library.cloudSyncStatus()
+                do { try await Task.sleep(for: .seconds(1)) }
+                catch { break }
+            }
+        }
         .sheet(isPresented: $saveFolderPickerShown) {
             MoveSheet(defaultSaveFolderID: library.defaultSaveFolderID) { id in
                 library.setDefaultSaveFolder(id)
             }
+        }
+    }
+
+    @ViewBuilder
+    private var cloudStatusRows: some View {
+        LabeledContent("Pending Changes") {
+            if let changes = cloudStatus.pendingChanges { Text(changes.formatted()) }
+            else { Text("—").accessibilityLabel("Unknown") }
+        }
+        LabeledContent("Last Successful Sync") {
+            if let date = cloudStatus.lastSuccess {
+                Text(date, format: .dateTime.day().month(.abbreviated).hour().minute())
+                    .multilineTextAlignment(.trailing)
+            } else {
+                Text("—").accessibilityLabel("Unavailable")
+            }
+        }
+        if let issue = cloudStatus.issue {
+            Label(cloudIssueMessage(issue), systemImage: "exclamationmark.icloud")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        if cloudStatus.isWorking || retryingCloudSync {
+            ProgressView("Syncing…")
+                .controlSize(.small)
+        }
+        Button("Retry Sync", systemImage: "arrow.clockwise") {
+            Task {
+                retryingCloudSync = true
+                defer { retryingCloudSync = false }
+                await library.retryCloudSync()
+                cloudStatus = await library.cloudSyncStatus()
+            }
+        }
+        .disabled(cloudStatus.isWorking || retryingCloudSync)
+    }
+
+    private func cloudIssueMessage(_ issue: CloudSyncStatus.Issue) -> LocalizedStringKey {
+        switch issue {
+        case .unavailable: "iCloud is temporarily unavailable. Changes are saved on this device."
+        case .differentAccount: "This library is linked to another Apple Account."
+        case .localLibrary: "Notrail couldn’t read its local sync data."
+        case .pendingUploads: "Some changes couldn’t be uploaded. They are saved on this device."
+        case .pendingDownloads: "Some changes couldn’t be downloaded from iCloud."
+        case .conflict: "Sync is paused for conflicting edits. Both versions were preserved."
         }
     }
 

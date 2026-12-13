@@ -3,7 +3,7 @@ import Foundation
 import UIKit
 #endif
 
-/// Give the last durable edits a chance to upload before iOS suspends the app.
+/// Give the last durable edits a chance to finish syncing before iOS suspends the app.
 @MainActor
 final class CloudSyncBackground {
     private var task: Task<Void, Never>?
@@ -11,10 +11,10 @@ final class CloudSyncBackground {
     private var identifier: UIBackgroundTaskIdentifier = .invalid
     #endif
 
-    static func run(_ operation: @escaping @Sendable () async -> Void) {
+    static func run(name: String = "Save notes to iCloud", _ operation: @escaping @Sendable () async -> Void) {
         let work = CloudSyncBackground()
         #if os(iOS)
-        work.identifier = UIApplication.shared.beginBackgroundTask(withName: "Save notes to iCloud") { [weak work] in
+        work.identifier = UIApplication.shared.beginBackgroundTask(withName: name) { [weak work] in
             work?.finish()
         }
         #endif

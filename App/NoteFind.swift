@@ -209,12 +209,14 @@ struct NoteFind {
                     var edit = NoteCanvasEdit(block: block, body: note.body, blocks: blocks)
                     guard let text = replacingRich(edit.text, matches: hits, with: value) else { return nil }
                     guard text != edit.text else { continue }
-                    var source = block.rawWithoutLayout
+                    var source = block.rawWithoutLayoutOrChecklistReminder
                     let inline = block.kind != .code
                         ? replacingInlineSource(block.text, with: value, matches: hits, expected: text) : nil
                     edit.text = text
-                    if let inline, let content = source.range(of: block.text, options: [.backwards, .literal]) {
+                    if let inline, block.checklistReminder == nil || !inline.contains(where: \.isNewline),
+                       let content = source.range(of: block.text, options: [.backwards, .literal]) {
                         source.replaceSubrange(content, with: inline)
+                        if let reminder = block.checklistReminder { source = reminder.applying(to: source) }
                         source = block.layout.applying(to: source)
                     } else {
                         source = edit.markdown
