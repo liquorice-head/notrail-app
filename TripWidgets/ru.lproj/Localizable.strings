@@ -1,4 +1,4 @@
-"Trip Plan" = "План дня";
+"Trip Plan" = "План поездки";
 "See the checklist for your trip and complete items from the Home Screen." = "Смотрите план поездки и отмечайте выполненное прямо на экране «Домой».";
 "Next Booking" = "Ближайшая бронь";
 "See the next flight, train, check-in, or ticket for your trip." = "Ближайший рейс, поезд, заселение или билет в поездке.";
@@ -23,6 +23,10 @@
 "Pickup" = "Получение";
 "Return" = "Возврат";
 "Set Trip Item Completion" = "Изменить состояние пункта поездки";
+"Trip Identifier" = "Идентификатор поездки";
+"Day" = "День";
+"Item Identifier" = "Идентификатор пункта";
+"Completed" = "Выполнено";
 "Trip widgets are unavailable." = "Виджеты поездок недоступны.";
 "This checklist item has moved or been deleted." = "Пункт перенесён или удалён.";
 "Attachment" = "Вложение";
@@ -50,3 +54,24 @@
 "Choose a note in widget settings." = "Выберите заметку в настройках виджета.";
 
 "Arrives %@" = "Прибытие %@";
+
+/* Example content in the widget gallery. */
+"Tbilisi to Istanbul" = "Из Тбилиси в Стамбул";
+"Istanbul to Lisbon" = "Из Стамбула в Лиссабон";
+"Lisbon Weekend" = "Выходные в Лиссабоне";
+"Lisbon, Portugal" = "Лиссабон, Португалия";
+"Museum tickets" = "Билеты в музей";
+"Drop off bags" = "Оставить багаж";
+"Hotel map" = "Отель на карте";
+"Tile museum" = "Музей азулежу";
+"Museum map" = "Музей на карте";
+"Ferry ride" = "Поездка на пароме";
+"Ferry timetable" = "Расписание паромов";
+"Pick up transit cards" = "Купить проездные";
+"Santa Apolónia station" = "Станция Санта-Аполония";
+"Dinner in Alfama" = "Ужин в Алфаме";
+"Reservation for two" = "Столик на двоих";
+"Restaurant map" = "Ресторан на карте";
+"Download offline maps" = "Скачать офлайн-карты";
+"Flight to Lisbon" = "Рейс в Лиссабон";
+"Alfama, Lisbon" = "Алфама, Лиссабон";

@@ -48,6 +48,8 @@ private struct SpeechPresentationReader: View {
     @State private var appearanceShown = false
     @State private var appearanceButtonFrame = CGRect.zero
     @State private var autoScrollEnabled = false
+    @State private var autoScrollPaused = false
+    @State private var autoScrollFeedback: AutoScrollFeedback?
     @State private var illustrationStore = NoteInlineImageStore()
     #if os(iOS)
     @ScaledMetric(relativeTo: .body) private var textSizeScale: CGFloat = 1
@@ -65,6 +67,11 @@ private struct SpeechPresentationReader: View {
     let attachments: [Attachment]
     let trailingImages: [Attachment]
     let onClose: () -> Void
+
+    private enum AutoScrollFeedback: String {
+        case paused = "pause.fill"
+        case resumed = "play.fill"
+    }
 
     private enum Row: Equatable {
         case paragraph(Int), drawing(UUID), image(UUID)
@@ -123,7 +130,8 @@ private struct SpeechPresentationReader: View {
             let safeArea = screen.safeAreaInsets
             let fullHeight = screen.size.height + safeArea.top + safeArea.bottom
             let fixedLine = max(24, fullHeight / 3 - safeArea.top)
-            readingArea(fixedLine: fixedLine, viewportHeight: screen.size.height)
+            readingArea(fixedLine: fixedLine, viewport: screen.size)
+                .overlay { autoScrollIndicator }
                 .overlay {
                     if appearanceShown {
                         NoteEditorPanelDismissal { appearanceShown = false }
@@ -152,6 +160,17 @@ private struct SpeechPresentationReader: View {
                 }
         }
         .background(pageColor.ignoresSafeArea())
+        .onChange(of: autoScrollEnabled) {
+            autoScrollPaused = false
+            autoScrollFeedback = nil
+        }
+        .task(id: autoScrollFeedback) {
+            guard autoScrollFeedback != nil else { return }
+            do { try await Task.sleep(for: .milliseconds(850)) }
+            catch { return }
+            guard !Task.isCancelled else { return }
+            autoScrollFeedback = nil
+        }
         .task(id: NoteInlineImageStore.key(attachments, includingTrailingImages: true)) {
             await illustrationStore.load(attachments, disk: library.disk, includingTrailingImages: true)
         }
@@ -164,7 +183,7 @@ private struct SpeechPresentationReader: View {
         #endif
     }
 
-    private func readingArea(fixedLine: CGFloat, viewportHeight: CGFloat) -> some View {
+    private func readingArea(fixedLine: CGFloat, viewport: CGSize) -> some View {
         let firstLine = min(fixedLine, textTopInset + CGFloat(blockSpacing) / 2 + textSize * 0.55)
         let lastLine = textHeight.map { textTopInset + $0 - 1 } ?? fixedLine
         let travel = max(0, min(fixedLine, lastLine) - firstLine)
@@ -199,17 +218,33 @@ private struct SpeechPresentationReader: View {
                 .padding(.top, textTopInset)
                 .padding(.bottom, 22)
                 .frame(maxWidth: columnWidth)
-                .frame(maxWidth: .infinity, minHeight: viewportHeight, alignment: .top)
+                .frame(maxWidth: .infinity, minHeight: viewport.height, alignment: .top)
                 // Reserve scroll distance for the guide while holding the text still during the introduction.
                 .offset(y: advance - travel)
                 .padding(.top, travel)
             }
             .coordinateSpace(name: coordinateSpace)
-            .modifier(SpeechAutoScroll(isEnabled: $autoScrollEnabled, speed: scrollSpeed) { offset in
+            .modifier(SpeechAutoScroll(isEnabled: $autoScrollEnabled, isPaused: autoScrollPaused, speed: scrollSpeed) { offset in
                 let progress = min(travel, offset)
                 if introProgress != progress { introProgress = progress }
             })
+            .contentShape(.rect)
+            .simultaneousGesture(
+                SpatialTapGesture().onEnded { tap in
+                    let center = CGRect(origin: .zero, size: viewport)
+                        .insetBy(dx: viewport.width * 0.10, dy: viewport.height * 0.20)
+                    if center.contains(tap.location) { toggleAutoScrollPause() }
+                },
+                isEnabled: autoScrollEnabled && !appearanceShown
+            )
             .accessibilityIdentifier("speech-presentation-scroll")
+            .accessibilityActions {
+                if autoScrollEnabled && !appearanceShown {
+                    Button(action: toggleAutoScrollPause) {
+                        Text(autoScrollPaused ? "Resume Auto-Scroll" : "Pause Auto-Scroll")
+                    }
+                }
+            }
 
             if activeRow != nil {
                 Image(systemName: "arrowtriangle.right.fill")
@@ -225,6 +260,29 @@ private struct SpeechPresentationReader: View {
                     .accessibilityHidden(true)
             }
         }
+    }
+
+    private func toggleAutoScrollPause() {
+        guard autoScrollEnabled, !appearanceShown else { return }
+        autoScrollPaused.toggle()
+        autoScrollFeedback = autoScrollPaused ? .paused : .resumed
+    }
+
+    private var autoScrollIndicator: some View {
+        ZStack {
+            if let autoScrollFeedback {
+                Image(systemName: autoScrollFeedback.rawValue)
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(.primary.opacity(0.42))
+                    .contentTransition(.opacity)
+                    .frame(width: 52, height: 52)
+                    .background(pageColor.opacity(0.88), in: .rect(cornerRadius: AppLayout.cornerRadius))
+                    .transition(.opacity)
+            }
+        }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.20), value: autoScrollFeedback)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 
     private var closeButton: some View {

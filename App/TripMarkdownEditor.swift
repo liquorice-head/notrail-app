@@ -199,6 +199,7 @@ struct TripMarkdownEditor: View {
 
 private struct TripMarkdownReview: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.locale) private var locale
     let review: TripMarkdownEditor.Review
     let apply: () -> Void
 
@@ -207,7 +208,8 @@ private struct TripMarkdownReview: View {
             Form {
                 if review.detailsChanged { Label("Trip Details", systemImage: "calendar") }
                 ForEach(review.changedDays, id: \.self) { day in
-                    Label(day, systemImage: "calendar.day.timeline.left")
+                    let title = Trip.calendarDate(day)?.formatted(.dateTime.year().month().day().locale(locale)) ?? day
+                    Label(title, systemImage: "calendar.day.timeline.left")
                 }
                 if review.previousTrip.bookmarks != review.draft.trip.bookmarks {
                     Label("Bookmarks", systemImage: "bookmark")

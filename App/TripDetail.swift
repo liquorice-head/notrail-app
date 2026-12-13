@@ -38,6 +38,7 @@ struct TripDetail: View {
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     #endif
     @State private var tab: TripTab = .itinerary
     @State private var editingLocation: Trip.ItemLocation?
@@ -53,6 +54,7 @@ struct TripDetail: View {
     @State private var dayAttachmentPreview: URL?
     @State private var selectedDay: String?
     @State private var dateScrollEdges = DateScrollEdges()
+    @State private var dateHeaderDistance = DayScrollLayout.shiftStart
     @State private var editingTrip = false
     @State private var showingTripActions = false
     @State private var markdownSession: TripMarkdownSession?
@@ -88,6 +90,16 @@ struct TripDetail: View {
 
     private enum DocumentKind { case booking, markdown }
 
+    private enum DayScrollLayout {
+        static let spacing: CGFloat = 20
+        static let bottomPadding: CGFloat = 26
+        static let dateChipHeight: CGFloat = 53
+        static let pinnedDistance: CGFloat = 12
+        static let shiftStart: CGFloat = 100
+        static let shiftEnd: CGFloat = 45
+        static let backButtonGutter: CGFloat = 54
+    }
+
     private var accent: Color { Palette.color(library.appearance.accent) ?? .accentColor }
     private var accentWash: Color { accent.opacity(colorScheme == .dark ? 0.17 : 0.12) }
     private var selectedDayForeground: Color {
@@ -120,6 +132,31 @@ struct TripDetail: View {
         reduceMotion ? nil : .easeInOut(duration: 0.22)
     }
 
+    #if os(macOS)
+    private func menuTransition(anchor: UnitPoint) -> AnyTransition {
+        .opacity.combined(with: .scale(scale: 0.96, anchor: anchor))
+    }
+    #endif
+
+    private var navigationOverlap: CGFloat {
+        #if os(iOS)
+        guard tab == .itinerary, compact || UIDevice.current.userInterfaceIdiom == .phone else { return 0 }
+        return verticalSizeClass == .compact ? 32 : 51
+        #else
+        0
+        #endif
+    }
+
+    private var datesAtTop: Bool { dateHeaderDistance <= DayScrollLayout.pinnedDistance }
+
+    private var dateHeaderLeadingInset: CGFloat {
+        guard navigationOverlap > 0 else { return 0 }
+        // Clear the native back button before the dates enter its row.
+        if reduceMotion { return dateHeaderDistance <= DayScrollLayout.shiftEnd ? DayScrollLayout.backButtonGutter : 0 }
+        let shiftDistance = DayScrollLayout.shiftStart - DayScrollLayout.shiftEnd
+        return DayScrollLayout.backButtonGutter * min(1, (DayScrollLayout.shiftStart - dateHeaderDistance) / shiftDistance)
+    }
+
     var body: some View {
         Group {
             if let markdownSession, note.isActive {
@@ -143,47 +180,12 @@ struct TripDetail: View {
     }
 
     private var tripContent: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 20) {
-                    if let cover = trip.cover {
-                        TripCoverHeader(cover: cover, file: coverFile(cover), compact: compact,
-                                        change: note.isActive ? { choosingCover = true } : nil)
-                            .id(cover.attachmentID)
-                    }
-                    tripHeading
-                    Section {
-                        tabContent
-                            .id(tab)
-                            .transition(.asymmetric(insertion: .opacity, removal: .identity))
-                            .animation(sectionAnimation, value: tab)
-                    } header: {
-                        tabBar
-                            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: AppLayout.cornerRadius))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.vertical, 4)
-                    }
-                }
-                .padding(.horizontal, compact ? 17 : 31)
-                .padding(.top, compact ? 10 : 24)
-                .padding(.bottom, 26)
-                .frame(maxWidth: 790)
-                .frame(maxWidth: .infinity)
-            }
-            .background {
-                if note.background == nil && library.appearance.noteBackground == nil {
-                    canvas.ignoresSafeArea()
-                }
-            }
-            .defaultScrollAnchor(.top)
-            .onChange(of: trip.cover?.attachmentID) { _, id in
-                if let id {
-                    withAnimation(reduceMotion ? nil : .smooth(duration: 0.24)) {
-                        proxy.scrollTo(id, anchor: .top)
-                    }
-                }
-            }
+        GeometryReader { viewport in
+            tripScroller(height: viewport.size.height + navigationOverlap)
         }
+        #if os(iOS)
+        .toolbarBackgroundVisibility(navigationOverlap > 0 ? .hidden : .automatic, for: .navigationBar)
+        #endif
         .tint(accent)
         .accessibilityIdentifier("trip-detail")
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -302,6 +304,77 @@ struct TripDetail: View {
         }
     }
 
+    private func tripScroller(height: CGFloat) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: DayScrollLayout.spacing, pinnedViews: .sectionHeaders) {
+                    if let cover = trip.cover {
+                        TripCoverHeader(cover: cover, file: coverFile(cover), compact: compact,
+                                        change: note.isActive ? { choosingCover = true } : nil)
+                            .id(cover.attachmentID)
+                    }
+                    tripHeading
+                    tabBar
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: AppLayout.cornerRadius))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, 4)
+                        .onGeometryChange(for: CGFloat.self) { geometry in
+                            let top = geometry.frame(in: .scrollView(axis: .vertical)).maxY + DayScrollLayout.spacing
+                            return max(0, min(DayScrollLayout.shiftStart, top))
+                        } action: { dateHeaderDistance = $0 }
+                    if tab == .itinerary {
+                        Section {
+                            selectedDayCard
+                                // A short day still needs enough scroll range to dock the dates.
+                                .frame(minHeight: max(0, height - DayScrollLayout.dateChipHeight
+                                                     - DayScrollLayout.spacing - DayScrollLayout.bottomPadding), alignment: .top)
+                        } header: {
+                            itineraryDates
+                                .padding(.leading, dateHeaderLeadingInset)
+                                .background {
+                                    Rectangle().fill(canvas)
+                                        .padding(.horizontal, compact ? -17 : -31)
+                                        .opacity(datesAtTop ? 1 : 0)
+                                        .allowsHitTesting(false)
+                                }
+                                .id("trip-dates-anchor")
+                        }
+                    } else {
+                        tabContent
+                            .id(tab)
+                            .transition(.asymmetric(insertion: .opacity, removal: .identity))
+                            .animation(sectionAnimation, value: tab)
+                    }
+                }
+                .padding(.horizontal, compact ? 17 : 31)
+                .padding(.top, (compact ? 10 : 24) + navigationOverlap)
+                .padding(.bottom, DayScrollLayout.bottomPadding)
+                .frame(maxWidth: 790)
+                .frame(maxWidth: .infinity)
+            }
+            .clipped()
+            .padding(.top, -navigationOverlap)
+            .background {
+                if note.background == nil && library.appearance.noteBackground == nil {
+                    canvas.ignoresSafeArea()
+                }
+            }
+            .defaultScrollAnchor(.top)
+            .onChange(of: activeDay) { _, _ in
+                if tab == .itinerary && datesAtTop {
+                    withAnimation(sectionAnimation) { proxy.scrollTo("trip-dates-anchor", anchor: .top) }
+                }
+            }
+            .onChange(of: trip.cover?.attachmentID) { _, id in
+                if let id {
+                    withAnimation(reduceMotion ? nil : .smooth(duration: 0.24)) {
+                        proxy.scrollTo(id, anchor: .top)
+                    }
+                }
+            }
+        }
+    }
+
     private var tripHeading: some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
@@ -333,9 +406,11 @@ struct TripDetail: View {
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: AppLayout.cornerRadius))
                     .shadow(color: .black.opacity(0.22), radius: 8, y: 4)
                     .padding(.top, 46)
+                    .transition(menuTransition(anchor: .topTrailing))
             }
         }
-        .zIndex(showingTripActions ? 1 : 0)
+        .animation(sectionAnimation, value: showingTripActions)
+        .zIndex(1)
         .onExitCommand { showingTripActions = false }
         #endif
     }
@@ -378,8 +453,9 @@ struct TripDetail: View {
             }
             tripCommand("Export Markdown", icon: "square.and.arrow.up", id: "trip-export-markdown") {
                 withTripMarkdown { current, source in
-                    markdownExport = NoteExportFile(data: Data(source.utf8), format: .markdown,
-                                                    filename: NoteExportFile.Format.markdown.filename(current.title, fallback: "Trip"))
+                    let filename = NoteExportFile.Format.markdown.filename(current.title,
+                                                                           fallback: locale.localized("Trip"))
+                    markdownExport = NoteExportFile(data: Data(source.utf8), format: .markdown, filename: filename)
                     exportingMarkdown = true
                 }
             }
@@ -525,37 +601,41 @@ struct TripDetail: View {
         }
     }
 
+    private var itineraryDates: some View {
+        HStack(spacing: 8) {
+            let today = Trip.dateKey(for: .now, calendar: calendar)
+            if trip.dateKeys.contains(today) {
+                Button {
+                    let changed = activeDay != today
+                    reorderingDay = false
+                    show(.day(today))
+                    if changed { AppHaptics.play(.selection) }
+                } label: {
+                    Text("Today")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(minWidth: 44, minHeight: 44)
+                }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("trip-today")
+            }
+            dayPicker
+        }
+    }
+
+    private var selectedDayCard: some View {
+        Group {
+            if let day = activeDay {
+                dayCard(day)
+                    .id(day)
+                    .transition(.asymmetric(insertion: .opacity, removal: .identity))
+            }
+        }
+        .animation(sectionAnimation, value: activeDay)
+    }
+
     @ViewBuilder private var tabContent: some View {
         switch tab {
-        case .itinerary:
-            VStack(alignment: .leading, spacing: 20) {
-                HStack(spacing: 8) {
-                    let today = Trip.dateKey(for: .now, calendar: calendar)
-                    if trip.dateKeys.contains(today) {
-                        Button {
-                            let changed = activeDay != today
-                            reorderingDay = false
-                            show(.day(today))
-                            if changed { AppHaptics.play(.selection) }
-                        } label: {
-                            Text("Today")
-                                .font(.subheadline.weight(.semibold))
-                                .frame(minWidth: 44, minHeight: 44)
-                        }
-                        .buttonStyle(.bordered)
-                        .accessibilityIdentifier("trip-today")
-                    }
-                    dayPicker
-                }
-                Group {
-                    if let day = activeDay {
-                        dayCard(day)
-                            .id(day)
-                            .transition(.asymmetric(insertion: .opacity, removal: .identity))
-                    }
-                }
-                .animation(sectionAnimation, value: activeDay)
-            }
+        case .itinerary: EmptyView()
         case .bookings:
             bookings
         case .bookmarks:
@@ -577,20 +657,20 @@ struct TripDetail: View {
                             if !isSelected { AppHaptics.play(.selection) }
                         } label: {
                             VStack(spacing: 2) {
-                                Text(date, format: .dateTime.weekday(.abbreviated))
+                                Text(date, format: .dateTime.weekday(.abbreviated).locale(locale))
                                     .font(.caption.weight(.medium))
-                                Text(date, format: .dateTime.day())
+                                Text(date, format: .dateTime.day().locale(locale))
                                     .font(.title3.weight(.semibold).monospacedDigit())
                             }
                             .foregroundStyle(isSelected ? selectedDayForeground : .primary)
-                            .frame(minWidth: compact ? 58 : 66, minHeight: 53)
+                            .frame(minWidth: compact ? 58 : 66, minHeight: DayScrollLayout.dateChipHeight)
                             .background(isSelected ? accent : cardSurface,
                                         in: RoundedRectangle(cornerRadius: AppLayout.cornerRadius))
                             .animation(sectionAnimation, value: isSelected)
                         }
                         .buttonStyle(.plain)
                         .accessibilityAddTraits(isSelected ? .isSelected : [])
-                        .accessibilityLabel(Text(date, format: .dateTime.weekday(.wide).month(.wide).day()))
+                        .accessibilityLabel(Text(date, format: .dateTime.weekday(.wide).month(.wide).day().locale(locale)))
                         .accessibilityIdentifier("trip-day-\(key)")
                     }
                 }
@@ -653,7 +733,7 @@ struct TripDetail: View {
                 : AnyLayout(HStackLayout(spacing: 8))
             headerLayout {
                 if let date = Trip.calendarDate(key, calendar: calendar) {
-                    Text(date, format: .dateTime.weekday(.wide).month(.abbreviated).day())
+                    Text(date, format: .dateTime.weekday(.wide).month(.abbreviated).day().locale(locale))
                         .font(.title3.weight(.semibold))
                         .accessibilityAddTraits(.isHeader)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -708,7 +788,13 @@ struct TripDetail: View {
                 Divider()
                 TripTimeline(source: source, attachments: note.attachments, accent: accent,
                              toggle: note.isActive && !reorderingDay ? { toggle($0, at: location) } : nil,
-                             openAttachment: previewDayAttachment,
+                             openAttachment: { attachment in
+                    if trip.bookings.contains(where: { $0.attachmentID == attachment.id }) {
+                        openAttachment(attachment.id)
+                    } else {
+                        previewDayAttachment(attachment)
+                    }
+                },
                              move: note.isActive ? { chooseMove($0, from: location) } : nil,
                              openTask: { chooseOpen($0, in: location) },
                              reordering: reorderingDay ? .init(scope: "\(note.id)-\(note.revision)-\(key)", place: {
@@ -770,6 +856,7 @@ struct TripDetail: View {
                     if note.isActive { preparationActions }
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             if trip.preparation.markdownSource.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 Text("No preparation items yet").foregroundStyle(.secondary)
             } else {
@@ -1100,8 +1187,10 @@ struct TripDetail: View {
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: AppLayout.cornerRadius))
                     .shadow(color: .black.opacity(0.22), radius: 8, y: 4)
                     .padding(.top, 49)
+                    .transition(menuTransition(anchor: .topLeading))
             }
         }
+        .animation(sectionAnimation, value: showingAddBookingActions)
         .onExitCommand { showingAddBookingActions = false }
         #else
         .popover(isPresented: $showingAddBookingActions, arrowEdge: .top) {
@@ -1142,7 +1231,9 @@ struct TripDetail: View {
             booking.title
         }
         let route = [booking.origin, booking.destination].compactMap { $0 }.joined(separator: " → ")
-        let date = booking.startDate.flatMap { Trip.calendarDate($0) }.map { $0.formatted(.dateTime.month(.abbreviated).day()) }
+        let date = booking.startDate.flatMap { Trip.calendarDate($0) }.map {
+            $0.formatted(.dateTime.month(.abbreviated).day().locale(locale))
+        }
         let caption: String? = if booking.kind == .flight || booking.kind == .train {
             [booking.flightNumber ?? booking.serviceNumber, route.isEmpty ? nil : route, context == .list ? date : nil]
                 .compactMap { $0 }.joined(separator: " · ")
@@ -1170,12 +1261,12 @@ struct TripDetail: View {
                         }
                     }
                 }
-            } else if !documentInTimeline, let attachmentID = booking.attachmentID {
+            } else if let attachmentID = booking.attachmentID {
                 Button {
                     openAttachment(attachmentID)
                 } label: {
                     eventRow(time: time, icon: icon, title: title, caption: caption, seat: booking.seat,
-                             trailingIcon: "doc", alignedToTimeline: context != .list)
+                             trailingIcon: documentInTimeline ? nil : "doc", alignedToTimeline: true)
                 }
                 .buttonStyle(.plain)
                 .accessibilityHint("Open original document")
@@ -1390,6 +1481,7 @@ private struct TripBookingEditSheet: View {
 
 private struct TripBookingDetails: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.locale) private var locale
     @Environment(LibraryModel.self) private var library
     @State private var showingOriginal = false
     @State private var showingFileImporter = false
@@ -1470,9 +1562,9 @@ private struct TripBookingDetails: View {
                             field("Train Number", booking.serviceNumber)
                         }
                         dateField("Departure Date", booking.startDate)
-                        field("Departure", booking.startTime)
+                        field("Departure Time", booking.startTime)
                         dateField("Arrival Date", booking.endDate)
-                        field("Arrival", booking.endTime)
+                        field("Arrival Time", booking.endTime)
                         field("Booking Reference", booking.reference)
                     }
                 } else if booking.kind == .hotel {
@@ -1572,7 +1664,11 @@ private struct TripBookingDetails: View {
 
     @ViewBuilder private func dateField(_ name: LocalizedStringKey, _ value: String?) -> some View {
         if let value, let date = Trip.calendarDate(value) {
-            LabeledContent { Text(date, format: .dateTime.year().month().day()) } label: { Text(name) }
+            LabeledContent {
+                Text(date, format: .dateTime.year().month().day().locale(locale))
+            } label: {
+                Text(name)
+            }
         }
     }
 }

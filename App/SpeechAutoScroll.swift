@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SpeechAutoScroll: ViewModifier {
     @Binding private var isEnabled: Bool
+    private let isPaused: Bool
     private let speed: Int
     private let onOffsetChange: (CGFloat) -> Void
 
@@ -9,8 +10,9 @@ struct SpeechAutoScroll: ViewModifier {
     @State private var extent: ScrollExtent?
     @State private var userIsScrolling = false
 
-    init(isEnabled: Binding<Bool>, speed: Int, onOffsetChange: @escaping (CGFloat) -> Void) {
+    init(isEnabled: Binding<Bool>, isPaused: Bool, speed: Int, onOffsetChange: @escaping (CGFloat) -> Void) {
         _isEnabled = isEnabled
+        self.isPaused = isPaused
         self.speed = speed
         self.onOffsetChange = onOffsetChange
     }
@@ -27,7 +29,7 @@ struct SpeechAutoScroll: ViewModifier {
     }
 
     private var runningSpeed: Int? {
-        guard isEnabled, !userIsScrolling, extent != nil else { return nil }
+        guard isEnabled, !isPaused, !userIsScrolling, extent != nil else { return nil }
         return min(8, max(1, speed))
     }
 

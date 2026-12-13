@@ -854,7 +854,7 @@ struct MacNoteTextEditor: NSViewRepresentable {
         view.textContainer?.lineFragmentPadding = 0
         view.textContainer?.widthTracksTextView = true
         view.setAccessibilityIdentifier("note-document-editor")
-        view.setAccessibilityLabel("Note Text")
+        view.setAccessibilityLabel(AppLocalization.text("Note Text"))
         view.focusChanged = { [weak coordinator = context.coordinator, weak view] focused in
             guard let coordinator, let view else { return }
             coordinator.isFocused = focused

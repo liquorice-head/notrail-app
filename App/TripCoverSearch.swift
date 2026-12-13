@@ -198,7 +198,7 @@ enum TripCoverSearch {
 
     private enum Failure: LocalizedError {
         case unavailable
-        var errorDescription: String? { String(localized: "Couldn’t load photos from Wikimedia Commons.") }
+        var errorDescription: String? { AppLocalization.text("Couldn’t load photos from Wikimedia Commons.") }
     }
 
     private final class RedirectPolicy: NSObject, URLSessionTaskDelegate {

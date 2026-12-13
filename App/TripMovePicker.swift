@@ -10,6 +10,7 @@ struct TripItemMove: Identifiable {
 struct TripMovePicker: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.calendar) private var calendar
+    @Environment(\.locale) private var locale
     @State private var moveError: String?
     let request: TripItemMove
     let dates: [String]
@@ -34,7 +35,7 @@ struct TripMovePicker: View {
                             Label {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text("Tomorrow")
-                                    Text(tomorrow.date, format: .dateTime.weekday(.wide).month(.wide).day())
+                                    Text(tomorrow.date, format: .dateTime.weekday(.wide).month(.wide).day().locale(locale))
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }
@@ -59,7 +60,7 @@ struct TripMovePicker: View {
                             if let date = Trip.calendarDate(key, calendar: calendar) {
                                 destination(.day(key)) {
                                     Label {
-                                        Text(date, format: .dateTime.weekday(.wide).month(.wide).day())
+                                        Text(date, format: .dateTime.weekday(.wide).month(.wide).day().locale(locale))
                                     } icon: {
                                         Image(systemName: "calendar")
                                     }

@@ -524,6 +524,7 @@ final class LibraryModel {
         switch try command.mutation(in: snapshot, defaultFolder: folder) {
         case .note(var note):
             if let operationID { note.voiceOperationIDs = (note.voiceOperationIDs ?? []) + [operationID] }
+            if command.kind == .create_board { note.board = Board(localizedIn: AppLocalization.locale) }
             if command.kind == .create_note, let attachment {
                 note.attachments.append(attachment)
                 var draft = VoiceDraft(attachmentID: attachment.id, language: language)

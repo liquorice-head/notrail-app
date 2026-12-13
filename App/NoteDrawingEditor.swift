@@ -431,6 +431,10 @@ struct NoteDrawingCanvas: View {
 
 struct NoteDrawingControls: View {
     private typealias Tool = NoteDrawingSession.Tool
+    private enum InlinePanel: Equatable { case settings, export }
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     let session: NoteDrawingSession
     let onFinish: () -> Void
     let exporter: NoteDrawingExport
@@ -449,27 +453,45 @@ struct NoteDrawingControls: View {
         #endif
     }
 
+    private var inlinePanel: InlinePanel? {
+        if exportShown { return .export }
+        if settingsShown && !usesPhonePopover { return .settings }
+        return nil
+    }
+
+    private var panelTransition: AnyTransition {
+        .opacity.combined(with: .scale(scale: 0.96, anchor: .bottomLeading))
+    }
+
     var body: some View {
         ZStack(alignment: .bottomLeading) {
-            if exportShown || (settingsShown && !usesPhonePopover) {
+            if inlinePanel != nil {
                 NoteEditorPanelDismissal {
                     settingsShown = false
                     exportShown = false
                 }
             }
             VStack(alignment: .leading, spacing: panelSpacing) {
-                if exportShown {
-                    NoteEditorActionPanel(width: min(248, availableWidth), height: panelHeight,
-                                          id: "drawing-export-panel") {
-                        NoteDrawingExportActions(drawing: session.drawing, exporter: exporter,
-                                                 image: session.image, isImage: session.isImage,
-                                                 onChoose: { exportShown = false })
+                ZStack(alignment: .bottomLeading) {
+                    switch inlinePanel {
+                    case .export:
+                        NoteEditorActionPanel(width: min(248, availableWidth), height: panelHeight,
+                                              id: "drawing-export-panel") {
+                            NoteDrawingExportActions(drawing: session.drawing, exporter: exporter,
+                                                     image: session.image, isImage: session.isImage,
+                                                     onChoose: { exportShown = false })
+                        }
+                        .transition(panelTransition)
+                    case .settings:
+                        NoteDrawingToolSettings(session: session)
+                            .frame(maxHeight: panelHeight, alignment: .bottomLeading)
+                            .glassEffect(.regular, in: .rect(cornerRadius: AppLayout.cornerRadius))
+                            .transition(panelTransition)
+                    case nil:
+                        EmptyView()
                     }
-                } else if settingsShown && !usesPhonePopover {
-                    NoteDrawingToolSettings(session: session)
-                        .frame(maxHeight: panelHeight, alignment: .bottomLeading)
-                        .glassEffect(.regular, in: .rect(cornerRadius: AppLayout.cornerRadius))
                 }
+                .animation(reduceMotion ? nil : .smooth(duration: 0.22), value: inlinePanel)
                 toolbar
             }
             // Seven 44-point controls with 2-point spacing and 6-point end insets.

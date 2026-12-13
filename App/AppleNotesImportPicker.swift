@@ -5,6 +5,7 @@ import SwiftUI
 struct AppleNotesImportPicker: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(LibraryModel.self) private var library
+    @Environment(\.locale) private var locale
     @State private var items: [AppleNotesItem] = []
     @State private var selected = Set<String>()
     @State private var query = ""
@@ -41,7 +42,8 @@ struct AppleNotesImportPicker: View {
                                 Image(systemName: "note.text").foregroundStyle(.tint)
                                 VStack(alignment: .leading) {
                                     Text(item.title).lineLimit(1)
-                                    Text("\(item.folderName) · \(item.attachmentCount) attachments")
+                                    let attachments = locale.localized("\(item.attachmentCount) attachment")
+                                    Text(verbatim: "\(item.folderName) · \(attachments)")
                                         .font(.caption).foregroundStyle(.secondary)
                                 }
                                 Spacer()

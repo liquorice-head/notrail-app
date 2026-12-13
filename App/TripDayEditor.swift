@@ -210,7 +210,7 @@ private struct TripDayWorkspace: View {
         switch draft.id.location {
         case .day(let date):
             if let value = Trip.calendarDate(date, calendar: calendar) {
-                Text(value, format: .dateTime.weekday(.wide).month(.wide).day())
+                Text(value, format: .dateTime.weekday(.wide).month(.wide).day().locale(locale))
             }
         case .bookmarks:
             Text("Bookmarks")

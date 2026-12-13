@@ -348,6 +348,7 @@ struct LibraryView: View {
     @Environment(\.calendar) private var calendar
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.displayScale) private var displayScale
     @EnvironmentObject private var homeScreen: HomeScreenSceneDelegate
     #endif
     @AppStorage("showVoiceCapture") private var showVoiceCapture = true
@@ -389,6 +390,7 @@ struct LibraryView: View {
     @State private var desktopSearch = ""
     #if os(macOS)
     @State private var macSearchPresented = false
+    @State private var macSearchExpanded = false
     @State private var macSearchFocusRequested = false
     #endif
     @State private var folderEditor: Folder?
@@ -442,6 +444,16 @@ struct LibraryView: View {
         .environment(\.librarySearchFocused, librarySearchFocused)
         #if os(macOS)
         .environment(\.macLibrarySearchControl, AnyView(macSearchControl))
+        .task(id: macSearchPresented) {
+            let presented = macSearchPresented
+            if !reduceMotion {
+                // Keep the search item mounted while AppKit reconciles adjacent toolbar items.
+                do { try await Task.sleep(for: .milliseconds(16)) }
+                catch { return }
+            }
+            guard !Task.isCancelled else { return }
+            macSearchExpanded = presented
+        }
         #endif
     }
 
@@ -898,7 +910,7 @@ struct LibraryView: View {
             }
         case .folders:
             if showFolders {
-                sidebarSection("Folders", section: .folders, expanded: $foldersExpanded.animation(reduceMotion ? nil : .folderDisclosure)) {
+                sidebarSection("Folders", section: .folders, expanded: $foldersExpanded) {
                     allNotesFolderRow
                     let folders = visibleLibraryFolders
                     if folders.isEmpty {
@@ -1058,6 +1070,7 @@ struct LibraryView: View {
             } else {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Hide Sidebar", systemImage: "sidebar.left") { splitVisibility = .doubleColumn }
+                        .accessibilityIdentifier("hide-ipad-sidebar")
                 }
             }
         }
@@ -1067,13 +1080,15 @@ struct LibraryView: View {
     #if os(iOS)
     private func setFolderDrawer(open: Bool) {
         guard usesFolderDrawer, folderDrawerOpen != open else { return }
-        withAnimation(reduceMotion ? nil : .smooth(duration: 0.24)) {
-            if open {
-                librarySearchFocused = false
-                swipeGroup.active = nil
-            }
-            folderDrawerOpen = open
+        if open {
+            librarySearchFocused = false
+            swipeGroup.active = nil
         }
+        folderDrawerOpen = open
+    }
+
+    private var folderSidebarAnimation: Animation? {
+        reduceMotion ? nil : .smooth(duration: 0.28)
     }
 
     private var iPadSidebarSelection: Binding<LibraryArea?> {
@@ -1085,26 +1100,32 @@ struct LibraryView: View {
 
     private func folderDrawer(width: CGFloat) -> some View {
         ZStack(alignment: .leading) {
-            Color.black.opacity(0.36)
-                .ignoresSafeArea()
-                .onTapGesture { setFolderDrawer(open: false) }
-                .accessibilityHidden(true)
-                .transition(.opacity)
-            NavigationStack {
-                desktopSidebar(selection: iPadSidebarSelection, asDrawer: true)
-                    .scrollContentBackground(.hidden)
-                    .background(surfaces.elevated.ignoresSafeArea())
-                    .toolbarBackgroundVisibility(.hidden, for: .navigationBar)
+            if folderDrawerOpen {
+                Color.black.opacity(0.36)
+                    .ignoresSafeArea()
+                    .onTapGesture { setFolderDrawer(open: false) }
+                    .accessibilityHidden(true)
+                    .transition(.opacity)
+                NavigationStack {
+                    desktopSidebar(selection: iPadSidebarSelection, asDrawer: true)
+                        .scrollContentBackground(.hidden)
+                        .background(surfaces.elevated.ignoresSafeArea())
+                        .toolbarBackgroundVisibility(.hidden, for: .navigationBar)
+                }
+                .background(surfaces.elevated.ignoresSafeArea(edges: .vertical))
+                .frame(width: width)
+                .overlay(alignment: .trailing) { Divider().ignoresSafeArea(edges: .vertical) }
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("folder-drawer")
+                .accessibilityAction(.escape) { setFolderDrawer(open: false) }
+                .transition(.move(edge: .leading))
             }
-            .background(surfaces.elevated.ignoresSafeArea(edges: .vertical))
-            .frame(width: width)
-            .overlay(alignment: .trailing) { Divider().ignoresSafeArea(edges: .vertical) }
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("folder-drawer")
-            .accessibilityAction(.escape) { setFolderDrawer(open: false) }
-            .transition(.move(edge: .leading))
         }
+        .allowsHitTesting(folderDrawerOpen)
+        .accessibilityHidden(!folderDrawerOpen)
+        .animation(folderSidebarAnimation, value: folderDrawerOpen)
     }
+
     #endif
 
     private var desktopView: some View {
@@ -1125,10 +1146,8 @@ struct LibraryView: View {
             let showsSidebar = !narrow && splitVisibility == .all
             let noteListWidth = narrow ? min(304, geometry.size.width * 0.38) : 276
             HStack(spacing: 0) {
-                if showsSidebar {
-                    NavigationStack { desktopSidebar(selection: iPadSidebarSelection) }
-                        .frame(width: Self.folderSidebarWidth)
-                    Divider().padding(.vertical, 16)
+                if !narrow {
+                    dockedFolderSidebar(shown: showsSidebar)
                 }
                 NavigationStack {
                     desktopNoteList
@@ -1141,6 +1160,7 @@ struct LibraryView: View {
                                             .accessibilityIdentifier("show-folder-drawer")
                                     } else {
                                         Button("Show Sidebar", systemImage: "sidebar.left") { splitVisibility = .all }
+                                            .accessibilityIdentifier("show-ipad-sidebar")
                                     }
                                 }
                             }
@@ -1151,9 +1171,9 @@ struct LibraryView: View {
                 // Keep the editor mounted when the window crosses the drawer threshold.
                 NavigationStack { iPadNoteDetail }
             }
-            .accessibilityHidden(folderDrawerOpen)
+            .accessibilityHidden(narrow && folderDrawerOpen)
             .overlay(alignment: .leading) {
-                if narrow && folderDrawerOpen {
+                if narrow {
                     folderDrawer(width: min(Self.folderSidebarWidth, noteListWidth * 0.82))
                 }
             }
@@ -1162,6 +1182,26 @@ struct LibraryView: View {
             usesFolderDrawer = narrow
             if !narrow { folderDrawerOpen = false }
         }
+    }
+
+    private func dockedFolderSidebar(shown: Bool) -> some View {
+        let dividerWidth = 1 / displayScale
+        return ZStack(alignment: .trailing) {
+            if shown {
+                HStack(spacing: 0) {
+                    NavigationStack { desktopSidebar(selection: iPadSidebarSelection) }
+                        .frame(width: Self.folderSidebarWidth)
+                    Divider()
+                        .frame(width: dividerWidth)
+                        .padding(.vertical, 16)
+                }
+                .transition(.opacity)
+            }
+        }
+        .modifier(IPadSidebarReveal(width: shown ? Self.folderSidebarWidth + dividerWidth : 0))
+        .allowsHitTesting(shown)
+        .accessibilityHidden(!shown)
+        .animation(folderSidebarAnimation, value: shown)
     }
 
     private var iPadNoteDetail: some View {
@@ -1213,35 +1253,45 @@ struct LibraryView: View {
     }
 
     #if os(macOS)
-    @ViewBuilder private var macSearchControl: some View {
-        if macSearchPresented {
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
-                MacToolbarSearchField(query: $desktopSearch, focusRequested: $macSearchFocusRequested,
-                                      prompt: locale.localized("Search Notes"),
-                                      onFocus: { librarySearchFocused = $0 }, onCancel: closeMacSearch)
-                    .frame(width: 150, height: 24)
-                Button(action: closeMacSearch) {
-                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+    private var macSearchControl: some View {
+        let expanded = reduceMotion ? macSearchPresented : macSearchExpanded
+        return ZStack(alignment: .trailing) {
+            if expanded {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                    MacToolbarSearchField(query: $desktopSearch, focusRequested: $macSearchFocusRequested,
+                                          prompt: locale.localized("Search Notes"),
+                                          onFocus: { librarySearchFocused = $0 }, onCancel: closeMacSearch)
+                        .frame(width: 150, height: 24)
+                    Button(action: closeMacSearch) {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Close")
+                    .accessibilityIdentifier("close-library-search")
+                }
+                .padding(.horizontal, 8)
+                .frame(width: 196, height: 28)
+                .allowsHitTesting(macSearchPresented)
+                .accessibilityHidden(!macSearchPresented)
+                .transition(.opacity)
+            } else {
+                Button(action: focusLibrarySearch) {
+                    Image(systemName: "magnifyingglass")
+                        .frame(width: 35, height: 28)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Close")
-                .accessibilityIdentifier("close-library-search")
+                .accessibilityLabel("Search Notes")
+                .help("Search Notes")
+                .accessibilityIdentifier("library-search-toggle")
+                .transition(.opacity)
             }
-            .padding(.horizontal, 8)
-            .frame(height: 28)
-        } else {
-            Button(action: focusLibrarySearch) {
-                Image(systemName: "magnifyingglass")
-                    .frame(width: 35, height: 28)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Search Notes")
-            .help("Search Notes")
-            .accessibilityIdentifier("library-search-toggle")
         }
+        .modifier(MacSearchToolbarWidth(width: expanded ? 196 : 35))
+        .clipped()
+        .animation(reduceMotion ? nil : .smooth(duration: 0.24), value: expanded)
     }
 
     private func closeMacSearch() {
@@ -1377,7 +1427,9 @@ struct LibraryView: View {
             } else {
                 noteListStyle(list)
                     #if os(iOS)
-                    .listSectionSpacing(showingLibrary ? .custom(10) : .default)
+                    .listSectionSpacing(
+                        showingLibrary ? .custom(isEditingLibrary ? Self.phoneLibrarySectionSpacing : 0) : .default
+                    )
                     #endif
             }
         }
@@ -1420,6 +1472,10 @@ struct LibraryView: View {
         #endif
     }
 
+    #if os(iOS)
+    private static let phoneLibrarySectionSpacing: CGFloat = 10
+    #endif
+
     @ViewBuilder private var homeSections: some View {
         let sections = LibrarySection.ordered(sectionOrder).filter { section in
             switch section {
@@ -1460,7 +1516,7 @@ struct LibraryView: View {
             }
         case .folders:
             homeDisclosureSection("Folders", section: .folders,
-                              expanded: $foldersExpanded.animation(reduceMotion ? nil : .folderDisclosure),
+                              expanded: $foldersExpanded,
                               identifier: "library-folders-disclosure") {
                 allNotesFolderRow
                 let folders = visibleLibraryFolders
@@ -1547,6 +1603,9 @@ struct LibraryView: View {
                     .modifier(PaletteGroupedRow())
                     #endif
             }
+            #if os(iOS)
+            .listSectionMargins(.bottom, Self.phoneLibrarySectionSpacing)
+            #endif
         } else {
             content()
         }
@@ -1572,8 +1631,10 @@ struct LibraryView: View {
             header
         }
         #if os(iOS)
-        if usesPhoneLibraryCards && !expanded.wrappedValue {
-            // Inset-grouped lists paint the spacing below an empty section.
+        if usesPhoneLibraryCards && expanded.wrappedValue {
+            // Leave the space below the card on the library background.
+            disclosure.listSectionMargins(.bottom, Self.phoneLibrarySectionSpacing)
+        } else if usesPhoneLibraryCards {
             disclosure.listSectionSpacing(.custom(0))
         } else {
             disclosure
@@ -1816,7 +1877,7 @@ struct LibraryView: View {
             HStack {
                 sectionHeader(Text("Pinned"))
                 Spacer()
-                Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                DisclosureChevron(expanded: expanded)
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(.secondary)
             }
@@ -1846,8 +1907,10 @@ struct LibraryView: View {
                     sectionHeader(Text("Pinned"))
                 } else {
                     pinnedHeader(expanded: expanded) {
-                        if expanded { collapsedPins.insert(collection) }
-                        else { collapsedPins.remove(collection) }
+                        withAnimation(reduceMotion ? nil : .folderDisclosure) {
+                            if expanded { collapsedPins.insert(collection) }
+                            else { collapsedPins.remove(collection) }
+                        }
                     }
                 }
             }
@@ -2363,7 +2426,7 @@ struct LibraryView: View {
             let allIDs = Set(notes.map(\.id))
             let ids = selection.intersection(allIDs)
             ToolbarItem(placement: .primaryAction) {
-                Button("Done", action: endSelection)
+                Button("Done", action: finishSelection)
                     .accessibilityIdentifier("finish-selecting-notes")
             }
             #if os(iOS)
@@ -2444,6 +2507,10 @@ struct LibraryView: View {
         }
     }
 
+    private func finishSelection() {
+        withAnimation(reduceMotion ? nil : .default) { endSelection() }
+    }
+
     private func endSelection() {
         batchSelection = nil
         noteMove = nil
@@ -2458,7 +2525,7 @@ struct LibraryView: View {
             if case .lifecycle(.trash) = action { AppHaptics.play(.mediumImpact) }
             else { AppHaptics.play(.success) }
         }
-        if completed == targets { endSelection() }
+        if completed == targets { finishSelection() }
         else { self.batchSelection = batchSelection.subtracting(completed) }
     }
 
@@ -3028,6 +3095,39 @@ private struct IPadCanvasColumn: ViewModifier {
         } else {
             content
         }
+    }
+}
+#endif
+
+
+#if os(iOS)
+private nonisolated struct IPadSidebarReveal: ViewModifier, Animatable {
+    var width: CGFloat
+
+    var animatableData: CGFloat {
+        get { width }
+        set { width = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .frame(width: max(0, width), alignment: .trailing)
+            .clipped()
+    }
+}
+#endif
+
+#if os(macOS)
+private nonisolated struct MacSearchToolbarWidth: ViewModifier, Animatable {
+    var width: CGFloat
+
+    var animatableData: CGFloat {
+        get { width }
+        set { width = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        content.frame(width: width, height: 28, alignment: .trailing)
     }
 }
 #endif

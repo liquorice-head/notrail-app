@@ -278,7 +278,7 @@ private struct ShareCaptureView: View {
     private func save() async {
         guard let content, canSave else { return }
         guard let inbox = ShareInbox.shared() else {
-            error = String(localized: "Cannot access the shared Notes folder.")
+            error = String(localized: "Cannot access Notrail’s shared folder.")
             return
         }
         saving = true
@@ -333,7 +333,7 @@ private struct ShareCaptureView: View {
         if case .booking = placement { isBooking = true } else { isBooking = false }
         guard isBooking || !title.isEmpty else { return }
         guard let inbox = ShareInbox.shared() else {
-            error = String(localized: "Cannot access the shared Notes folder.")
+            error = String(localized: "Cannot access Notrail’s shared folder.")
             return
         }
         let captureID = tripCaptureID

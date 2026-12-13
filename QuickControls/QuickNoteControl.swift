@@ -18,7 +18,7 @@ struct QuickVoiceNoteControl: ControlWidget {
             }
         }
         .displayName("Voice Note")
-        .description("Starts recording in Notes.")
+        .description("Starts recording in Notrail.")
     }
 }
 
@@ -30,6 +30,6 @@ struct QuickNoteControl: ControlWidget {
             }
         }
         .displayName("New Note")
-        .description("Opens the editor in Notes.")
+        .description("Opens the editor in Notrail.")
     }
 }

@@ -18,7 +18,7 @@
 "Loading…" = "Загрузка…";
 "Cancel" = "Отмена";
 "Save" = "Сохранить";
-"Cannot access the shared Notes folder." = "Нет доступа к общей папке приложения «Заметки».";
+"Cannot access Notrail’s shared folder." = "Нет доступа к общей папке Notrail.";
 "Could not save the note." = "Не удалось сохранить заметку.";
 "Could not read the shared items." = "Не удалось прочитать отправленные данные.";
 "Attachment" = "Вложение";

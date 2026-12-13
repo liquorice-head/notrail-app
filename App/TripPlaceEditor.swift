@@ -3,10 +3,10 @@ import UniformTypeIdentifiers
 import SwiftUI
 
 extension Trip.Coordinate {
-    var mapLinks: [(title: String, url: URL)] {
+    func mapLinks(locale: Locale) -> [(title: String, url: URL)] {
         let notation = "\(latitude),\(longitude)"
         let reverse = "\(longitude),\(latitude)"
-        let endpoints: [(String, String, [(String, String)])] = [
+        let endpoints: [(LocalizedStringResource, String, [(String, String)])] = [
             ("Apple Maps", "https://maps.apple.com/place", [("coordinate", notation)]),
             ("Google Maps", "https://www.google.com/maps/search/", [("api", "1"), ("query", notation)]),
             ("Yandex Maps", "https://yandex.com/maps/", [("ll", reverse), ("pt", reverse), ("z", "16")]),
@@ -14,7 +14,7 @@ extension Trip.Coordinate {
         return endpoints.compactMap { title, base, parameters in
             guard var components = URLComponents(string: base) else { return nil }
             components.queryItems = parameters.map { URLQueryItem(name: $0.0, value: $0.1) }
-            return components.url.map { (title, $0) }
+            return components.url.map { (locale.localized(title), $0) }
         }
     }
 }

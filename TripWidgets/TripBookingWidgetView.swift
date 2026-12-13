@@ -4,6 +4,7 @@ import WidgetKit
 
 struct TripBookingWidgetView: View {
     @Environment(\.widgetFamily) private var family
+    @Environment(\.locale) private var locale
     let entry: TripWidgetEntry
 
     private var isSmall: Bool { family == .systemSmall }
@@ -150,7 +151,8 @@ struct TripBookingWidgetView: View {
     }
 
     private func schedule(_ event: TripWidgetBookingEvent, showsDay: Bool) -> Text {
-        let day = Trip.calendarDate(event.civilDate)?.formatted(.dateTime.month(.abbreviated).day()) ?? event.civilDate
+        let dateStyle = Date.FormatStyle().month(.abbreviated).day().locale(locale)
+        let day = Trip.calendarDate(event.civilDate)?.formatted(dateStyle) ?? event.civilDate
         if let time = event.localTime {
             return showsDay ? Text("\(day) · \(time)") : Text(time)
         }

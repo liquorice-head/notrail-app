@@ -85,9 +85,12 @@ struct LibrarySectionHeader: View {
     @Binding var expanded: Bool
     @Binding var order: String
     let reorder: LibrarySectionReorder
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        Button { expanded.toggle() } label: {
+        Button {
+            withAnimation(reduceMotion ? nil : .folderDisclosure) { expanded.toggle() }
+        } label: {
             HStack {
                 Text(title)
                 Spacer()

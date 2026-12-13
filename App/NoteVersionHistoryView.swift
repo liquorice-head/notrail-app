@@ -110,11 +110,11 @@ struct NoteVersionHistoryView: View {
 
     private func rowTitle(_ selection: Selection) -> String {
         switch selection {
-        case .current: return AppLocalization.text("Current Version")
+        case .current: return locale.localized("Current Version")
         case .version(let id):
             guard let version = versions.first(where: { $0.id == id }) else { return "" }
-            if Calendar.current.isDateInToday(version.capturedAt) { return AppLocalization.text("Today") }
-            if Calendar.current.isDateInYesterday(version.capturedAt) { return AppLocalization.text("Yesterday") }
+            if Calendar.current.isDateInToday(version.capturedAt) { return locale.localized("Today") }
+            if Calendar.current.isDateInYesterday(version.capturedAt) { return locale.localized("Yesterday") }
             return dateLabel(version.capturedAt)
         }
     }

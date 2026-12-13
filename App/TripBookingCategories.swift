@@ -33,7 +33,7 @@ struct TripBookingCategories<BookingRow: View>: View {
             ForEach(trip.categories) { category in
                 group(category.bookingTitle(locale: locale), symbol: category.bookingSymbol, id: category.id)
             }
-            group(String(localized: "Ungrouped", locale: locale), symbol: "tray", id: nil)
+            group(locale.localized("Ungrouped"), symbol: "tray", id: nil)
         }
         .sheet(isPresented: $editCategories) { editor }
     }
@@ -141,7 +141,7 @@ struct TripBookingCategories<BookingRow: View>: View {
     private var isNameAvailable: Bool { isNameAvailable(trimmedName, in: trip.categories, renaming: renamingID) }
 
     private func isNameAvailable(_ name: String, in categories: [Trip.Category], renaming: UUID?) -> Bool {
-        let reserved = String(localized: "Ungrouped", locale: locale)
+        let reserved = locale.localized("Ungrouped")
         func sameName(_ candidate: String) -> Bool {
             candidate.compare(name, options: [.caseInsensitive, .diacriticInsensitive], locale: locale) == .orderedSame
         }

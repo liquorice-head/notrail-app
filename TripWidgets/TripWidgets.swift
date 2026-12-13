@@ -71,13 +71,14 @@ struct TripWidgetEntry: TimelineEntry {
     static func bookingSample(at date: Date, calendar: Calendar = .current) -> Self {
         let tomorrow = Trip.dateKey(for: calendar.date(byAdding: .day, value: 1, to: date) ?? date, calendar: calendar)
         let flights = [
-            Trip.Booking(kind: .flight, title: "Tbilisi to Istanbul", startDate: tomorrow, endDate: tomorrow,
+            Trip.Booking(kind: .flight, title: String(localized: "Tbilisi to Istanbul"), startDate: tomorrow, endDate: tomorrow,
                          startTime: "07:35", endTime: "09:25", origin: "TBS", destination: "IST", flightNumber: "TK 379"),
-            Trip.Booking(kind: .flight, title: "Istanbul to Lisbon", startDate: tomorrow, endDate: tomorrow,
+            Trip.Booking(kind: .flight, title: String(localized: "Istanbul to Lisbon"), startDate: tomorrow, endDate: tomorrow,
                          startTime: "11:50", endTime: "14:00", origin: "IST", destination: "LIS", flightNumber: "TK 1759"),
         ]
-        var note = Note(title: "Lisbon Weekend")
-        note.trip = Trip(destination: "Lisbon, Portugal", startDate: tomorrow, endDate: tomorrow, bookings: flights)
+        var note = Note(title: String(localized: "Lisbon Weekend"))
+        note.trip = Trip(destination: String(localized: "Lisbon, Portugal"), startDate: tomorrow, endDate: tomorrow,
+                         bookings: flights)
         return Self(date: date, trip: TripWidgetTrip(note: note), calendar: calendar)
     }
 
@@ -85,36 +86,39 @@ struct TripWidgetEntry: TimelineEntry {
         let today = Trip.dateKey(for: date, calendar: calendar)
         let tomorrow = Trip.dateKey(for: calendar.date(byAdding: .day, value: 1, to: date) ?? date, calendar: calendar)
         let end = Trip.dateKey(for: calendar.date(byAdding: .day, value: 4, to: date) ?? date, calendar: calendar)
-        let reservation = Attachment(name: "Museum tickets.pdf", type: "com.adobe.pdf")
-        let trip = Trip(destination: "Lisbon, Portugal", startDate: today, endDate: end,
+        let museumTickets = String(localized: "Museum tickets")
+        let reservation = Attachment(name: museumTickets + ".pdf", type: "com.adobe.pdf")
+        let trip = Trip(destination: String(localized: "Lisbon, Portugal"), startDate: today, endDate: end,
                         days: [today: Trip.Day(markdown: """
-                        - [ ] Drop off bags
+                        - [ ] \(String(localized: "Drop off bags"))
                           09:00 · Casa do Pátio
-                          [Hotel map](<geo:38.7111,-9.1298>)
-                        - [ ] Tile museum
+                          [\(String(localized: "Hotel map"))](<geo:38.7111,-9.1298>)
+                        - [ ] \(String(localized: "Tile museum"))
                           10:30 · Museu Nacional do Azulejo
-                          [Museum map](<geo:38.7242,-9.1130>)
-                          [Museum tickets](<attachment:\(reservation.id.uuidString)>)
-                        - [ ] Ferry ride
+                          [\(String(localized: "Museum map"))](<geo:38.7242,-9.1130>)
+                          [\(museumTickets)](<attachment:\(reservation.id.uuidString)>)
+                        - [ ] \(String(localized: "Ferry ride"))
                           12:30 · Cais do Sodré
-                          [Ferry timetable](<https://example.com/ferry>)
-                        - [ ] Pick up transit cards
-                          Santa Apolónia station
-                        - [ ] Dinner in Alfama
-                          19:30 · Reservation for two
-                          [Restaurant map](<geo:38.7102,-9.1291>)
-                        - [x] Download offline maps
+                          [\(String(localized: "Ferry timetable"))](<https://example.com/ferry>)
+                        - [ ] \(String(localized: "Pick up transit cards"))
+                          \(String(localized: "Santa Apolónia station"))
+                        - [ ] \(String(localized: "Dinner in Alfama"))
+                          19:30 · \(String(localized: "Reservation for two"))
+                          [\(String(localized: "Restaurant map"))](<geo:38.7102,-9.1291>)
+                        - [x] \(String(localized: "Download offline maps"))
                         """)],
                         bookings: [
-                            Trip.Booking(kind: .flight, title: "Flight to Lisbon", startDate: tomorrow, endDate: tomorrow,
+                            Trip.Booking(kind: .flight, title: String(localized: "Flight to Lisbon"),
+                                         startDate: tomorrow, endDate: tomorrow,
                                          startTime: "09:30", endTime: "12:15", origin: "AMS", destination: "LIS",
                                          flightNumber: "TP 671"),
                             Trip.Booking(kind: .hotel, title: "Casa do Pátio", startDate: tomorrow, endDate: end,
-                                         startTime: "15:00", endTime: "11:00", address: "Alfama, Lisbon"),
-                            Trip.Booking(kind: .ticket, title: "Museum tickets", startDate: end,
+                                         startTime: "15:00", endTime: "11:00",
+                                         address: String(localized: "Alfama, Lisbon")),
+                            Trip.Booking(kind: .ticket, title: museumTickets, startDate: end,
                                          startTime: "10:30", attachmentID: reservation.id),
                         ])
-        var note = Note(title: "Lisbon Weekend", body: "")
+        var note = Note(title: String(localized: "Lisbon Weekend"), body: "")
         note.trip = trip
         note.attachments = [reservation]
         return Self(date: date, trip: TripWidgetTrip(note: note), calendar: calendar)

@@ -148,7 +148,7 @@ struct TripTimeline: View {
         .confirmationDialog("Open in Maps", isPresented: Binding(
             get: { coordinates != nil }, set: { if !$0 { coordinates = nil } }
         ), titleVisibility: .visible, presenting: coordinates) { point in
-            ForEach(point.mapLinks, id: \.title) { map in
+            ForEach(point.mapLinks(locale: locale), id: \.url) { map in
                 Button(map.title) { openURL(map.url) }
             }
         }
@@ -253,7 +253,21 @@ struct TripTimeline: View {
     }
 
     private func bookingDocumentRow(_ document: Trip.BookingDocumentItem, first: Bool, last: Bool) -> some View {
-        HStack(alignment: .top, spacing: 0) {
+        let title = HStack(alignment: .firstTextBaseline, spacing: 8) {
+            if let time = document.time {
+                Text(verbatim: time)
+                    .font(.caption.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            Text(verbatim: document.title)
+                .font(showsConnector ? .headline : .body)
+                .foregroundStyle(document.isCompleted && showsConnector ? .secondary : .primary)
+                .accessibilityAddTraits(document.isCompleted && (toggleBookingDocument == nil || reordering != nil)
+                                        ? .isSelected : [])
+        }
+        .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+
+        return HStack(alignment: .top, spacing: 0) {
             if let toggleBookingDocument, reordering == nil {
                 Button { toggleBookingDocument(document) } label: {
                     taskSymbol(document.isCompleted)
@@ -269,23 +283,21 @@ struct TripTimeline: View {
                 taskSymbol(document.isCompleted).frame(width: 44, height: 44, alignment: .leading)
             }
 
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    if let time = document.time {
-                        Text(verbatim: time)
-                            .font(.caption.weight(.semibold).monospacedDigit())
-                            .foregroundStyle(.secondary)
+            if let attachment = attachments.first(where: { $0.id == document.attachmentID }) {
+                Button {
+                    openAttachment(attachment)
+                } label: {
+                    VStack(alignment: .leading, spacing: 5) {
+                        title
+                        chip(attachment.name, icon: "doc")
                     }
-                    Text(verbatim: document.title)
-                        .font(showsConnector ? .headline : .body)
-                        .foregroundStyle(document.isCompleted && showsConnector ? .secondary : .primary)
-                        .accessibilityAddTraits(document.isCompleted && (toggleBookingDocument == nil || reordering != nil)
-                                                ? .isSelected : [])
+                    .contentShape(.rect)
                 }
-                .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
-                if let attachment = attachments.first(where: { $0.id == document.attachmentID }) {
-                    resourceControl(.file(attachment.name, attachment))
-                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Open attachment")
+                .accessibilityIdentifier("trip-booking-document-open-\(document.id.uuidString)")
+            } else {
+                title
             }
         }
         .padding(.bottom, last ? 0 : 21)
@@ -456,7 +468,7 @@ struct TripTimeline: View {
             }
         case .coordinates(let title, let point):
             Menu {
-                ForEach(point.mapLinks, id: \.title) { map in
+                ForEach(point.mapLinks(locale: locale), id: \.url) { map in
                     Link(map.title, destination: map.url)
                 }
             } label: {

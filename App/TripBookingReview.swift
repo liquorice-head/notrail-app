@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 
 struct TripBookingReview: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.locale) private var locale
     @State private var drafts: [TripBookingDraft]
     @State private var isReading: Bool
     @State private var isSaving = false
@@ -56,7 +57,7 @@ struct TripBookingReview: View {
                         Section {
                             Picker("Booking Type", selection: bookingKindSelection(for: $draft)) {
                                 ForEach(Trip.Booking.Kind.allCases, id: \.self) { type in
-                                    Text(type.bookingTypeTitle).tag(type)
+                                    Text(verbatim: locale.localized(type.bookingTypeTitle)).tag(type)
                                 }
                             }
                         }
@@ -203,10 +204,10 @@ struct TripBookingReview: View {
             } else {
                 field("Flight", value: draft.flightNumber)
             }
-            scheduleField("Date", value: draft.startDate, component: .date)
-            scheduleField("Departure", value: draft.startTime, component: .time)
+            scheduleField("Departure Date", value: draft.startDate, component: .date)
+            scheduleField("Departure Time", value: draft.startTime, component: .time)
             scheduleField("Arrival Date", value: draft.endDate, component: .date)
-            scheduleField("Arrival", value: draft.endTime, component: .time)
+            scheduleField("Arrival Time", value: draft.endTime, component: .time)
             field("Booking Reference", value: draft.reference)
         } header: {
             Text(isTrain ? "Train Details" : "Flight Details")

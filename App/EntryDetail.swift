@@ -2885,7 +2885,7 @@ struct EntryDetail: View {
         closeFind()
         markdown = false
         library.edit(id) {
-            $0.board = Board()
+            $0.board = Board(localizedIn: locale)
             if $0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { $0.title = locale.localized("New Board") }
         }
         library.flush(id)

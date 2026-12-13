@@ -1,6 +1,17 @@
 import NotesCore
 import SwiftUI
 
+extension Board {
+    init(localizedIn locale: Locale) {
+        self.init()
+        lanes = [
+            Lane(locale.localized("Backlog")),
+            Lane(locale.localized("In Progress")),
+            Lane(locale.localized(LocalizedStringResource("kanban-status-done", defaultValue: "Done")))
+        ]
+    }
+}
+
 private extension Board.Priority {
     var label: LocalizedStringKey { LocalizedStringKey(title) }
 }
