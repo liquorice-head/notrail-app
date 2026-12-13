@@ -38,7 +38,6 @@ struct TripDetail: View {
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
-    @Environment(\.verticalSizeClass) private var verticalSizeClass
     #endif
     @State private var tab: TripTab = .itinerary
     @State private var editingLocation: Trip.ItemLocation?
@@ -56,6 +55,7 @@ struct TripDetail: View {
     @State private var dateScrollEdges = DateScrollEdges()
     @State private var dateHeaderOrigin: CGFloat?
     @State private var dateHeaderDistance = DayScrollLayout.shiftStart
+    @State private var dateHeaderHeight = DayScrollLayout.dateChipHeight
     @State private var editingTrip = false
     @State private var showingTripActions = false
     @State private var markdownSession: TripMarkdownSession?
@@ -101,6 +101,7 @@ struct TripDetail: View {
         static let shiftStart: CGFloat = 100
         static let shiftEnd: CGFloat = 45
         static let backButtonGutter: CGFloat = 54
+        static let inlineNavigationCenterInset: CGFloat = 32
     }
 
     private var accent: Color { Palette.color(library.appearance.accent) ?? .accentColor }
@@ -135,6 +136,10 @@ struct TripDetail: View {
         reduceMotion ? nil : .easeInOut(duration: 0.22)
     }
 
+    private var sectionTransition: AnyTransition {
+        .asymmetric(insertion: .opacity, removal: .identity)
+    }
+
     #if os(macOS)
     private func menuTransition(anchor: UnitPoint) -> AnyTransition {
         .opacity.combined(with: .scale(scale: 0.96, anchor: anchor))
@@ -143,8 +148,9 @@ struct TripDetail: View {
 
     private var navigationOverlap: CGFloat {
         #if os(iOS)
-        guard tab == .itinerary, compact || UIDevice.current.userInterfaceIdiom == .phone else { return 0 }
-        return verticalSizeClass == .compact ? 32 : 51
+        guard compact || UIDevice.current.userInterfaceIdiom == .phone else { return 0 }
+        // Keep the scroll viewport fixed while the selected section changes.
+        return DayScrollLayout.inlineNavigationCenterInset + dateHeaderHeight / 2
         #else
         0
         #endif
@@ -187,7 +193,8 @@ struct TripDetail: View {
             tripScroller(height: viewport.size.height + navigationOverlap, bottomInset: viewport.safeAreaInsets.bottom)
         }
         #if os(iOS)
-        .toolbarBackgroundVisibility(navigationOverlap > 0 ? .hidden : .automatic, for: .navigationBar)
+        .toolbarBackgroundVisibility(tab == .itinerary && navigationOverlap > 0 ? .hidden : .automatic,
+                                     for: .navigationBar)
         #endif
         .tint(accent)
         .accessibilityIdentifier("trip-detail")
@@ -330,8 +337,10 @@ struct TripDetail: View {
                                 // A short day still needs enough scroll range to dock the dates.
                                 .frame(minHeight: max(0, height - DayScrollLayout.dateChipHeight
                                                      - DayScrollLayout.spacing - DayScrollLayout.bottomPadding), alignment: .top)
+                                .transition(sectionTransition)
                         } header: {
                             itineraryDates
+                                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { dateHeaderHeight = $0 }
                                 .padding(.leading, dateHeaderLeadingInset)
                                 .background {
                                     Rectangle().fill(canvas)
@@ -341,12 +350,12 @@ struct TripDetail: View {
                                         .allowsHitTesting(false)
                                 }
                                 .id("trip-dates-anchor")
+                                .transition(sectionTransition)
                         }
                     } else {
                         tabContent
                             .id(tab)
-                            .transition(.asymmetric(insertion: .opacity, removal: .identity))
-                            .animation(sectionAnimation, value: tab)
+                            .transition(sectionTransition)
                     }
                 }
                 .padding(.horizontal, compact ? 17 : 31)
@@ -415,7 +424,9 @@ struct TripDetail: View {
         #if os(macOS)
         .overlay(alignment: .topTrailing) {
             if showingTripActions {
-                tripActionContents
+                VStack(alignment: .leading, spacing: 3) { tripActionContents() }
+                    .padding(10)
+                    .frame(width: 218, alignment: .leading)
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: AppLayout.cornerRadius))
                     .shadow(color: .black.opacity(0.22), radius: 8, y: 4)
                     .padding(.top, 46)
@@ -429,72 +440,85 @@ struct TripDetail: View {
     }
 
     private var tripActions: some View {
-        Button {
-            showingAddBookingActions = false
-            showingTripActions.toggle()
-        } label: {
-            Image(systemName: "ellipsis")
-                .font(.subheadline.weight(.semibold))
-                .frame(width: 36, height: 34)
-                .contentShape(.rect)
+        Group {
+            #if os(iOS)
+            Menu { tripActionContents(nativeMenu: true) } label: { tripActionsLabel }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .menuOrder(.fixed)
+            #else
+            Button {
+                showingAddBookingActions = false
+                showingTripActions.toggle()
+            } label: { tripActionsLabel }
+            #endif
         }
         .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: .rect(cornerRadius: AppLayout.cornerRadius))
+        .frame(width: 44, height: 44)
+        .glassEffect(.regular.interactive(), in: .circle)
         .accessibilityLabel("Trip Actions")
         .accessibilityIdentifier("trip-actions")
-        #if os(iOS)
-        .popover(isPresented: $showingTripActions, arrowEdge: .top) {
-            tripActionContents
-                .presentationCompactAdaptation(.popover)
-        }
-        #endif
     }
 
-    private var tripActionContents: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            tripCommand("Edit Trip", icon: "pencil") { editingTrip = true }
-            if trip.cover == nil {
-                tripCommand("Choose Cover", icon: "photo.on.rectangle") { choosingCover = true }
-            } else {
-                tripCommand("Remove Cover", icon: "photo.badge.minus") { removingCover = true }
-            }
-            Divider().padding(.vertical, 3)
-            tripCommand("Open in Markdown", icon: "chevron.left.forwardslash.chevron.right", id: "trip-open-markdown") {
-                withTripMarkdown { current, source in
-                    markdownSession = TripMarkdownSession(note: current, source: source)
-                }
-            }
-            tripCommand("Export Markdown", icon: "square.and.arrow.up", id: "trip-export-markdown") {
-                withTripMarkdown { current, source in
-                    let filename = NoteExportFile.Format.markdown.filename(current.title,
-                                                                           fallback: locale.localized("Trip"))
-                    markdownExport = NoteExportFile(data: Data(source.utf8), format: .markdown, filename: filename)
-                    exportingMarkdown = true
-                }
-            }
-            tripCommand("Import Markdown", icon: "square.and.arrow.down", id: "trip-import-markdown") {
-                documentKind = .markdown
-                pickingDocument = true
+    private var tripActionsLabel: some View {
+        Image(systemName: "ellipsis")
+            .font(.subheadline.weight(.semibold))
+            .frame(width: 44, height: 44)
+            .contentShape(.circle)
+    }
+
+    @ViewBuilder private func tripActionContents(nativeMenu: Bool = false) -> some View {
+        tripCommand("Edit Trip", icon: "pencil", nativeMenu: nativeMenu) { editingTrip = true }
+        if trip.cover == nil {
+            tripCommand("Choose Cover", icon: "photo.on.rectangle", nativeMenu: nativeMenu) { choosingCover = true }
+        } else {
+            tripCommand("Remove Cover", icon: "photo.badge.minus", nativeMenu: nativeMenu) { removingCover = true }
+        }
+        Divider()
+            #if os(macOS)
+            .padding(.vertical, 3)
+            #endif
+        tripCommand("Open in Markdown", icon: "chevron.left.forwardslash.chevron.right", id: "trip-open-markdown", nativeMenu: nativeMenu) {
+            withTripMarkdown { current, source in
+                markdownSession = TripMarkdownSession(note: current, source: source)
             }
         }
-        .padding(10)
-        .frame(width: 218, alignment: .leading)
+        tripCommand("Export Markdown", icon: "square.and.arrow.up", id: "trip-export-markdown", nativeMenu: nativeMenu) {
+            withTripMarkdown { current, source in
+                let filename = NoteExportFile.Format.markdown.filename(current.title,
+                                                                       fallback: locale.localized("Trip"))
+                markdownExport = NoteExportFile(data: Data(source.utf8), format: .markdown, filename: filename)
+                exportingMarkdown = true
+            }
+        }
+        tripCommand("Import Markdown", icon: "square.and.arrow.down", id: "trip-import-markdown", nativeMenu: nativeMenu) {
+            documentKind = .markdown
+            pickingDocument = true
+        }
     }
 
     @ViewBuilder private func tripCommand(_ title: LocalizedStringKey, icon: String, id: String? = nil,
-                             action: @escaping () -> Void) -> some View {
+                                          nativeMenu: Bool = false, action: @escaping () -> Void) -> some View {
         let button = Button {
             showingTripActions = false
             action()
         } label: {
-            Label(title, systemImage: icon)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 9)
-                .contentShape(.rect)
+            if nativeMenu {
+                Label(title, systemImage: icon)
+            } else {
+                Label(title, systemImage: icon)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 9)
+                    .contentShape(.rect)
+            }
         }
-        .buttonStyle(.plain)
-        if let id { button.accessibilityIdentifier(id) } else { button }
+        if nativeMenu {
+            if let id { button.accessibilityIdentifier(id) } else { button }
+        } else {
+            let row = button.buttonStyle(.plain)
+            if let id { row.accessibilityIdentifier(id) } else { row }
+        }
     }
 
     private func withTripMarkdown(_ action: (Note, String) -> Void) {
@@ -570,6 +594,7 @@ struct TripDetail: View {
         .frame(maxWidth: compact ? 410 : 540, alignment: .leading)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Trip View")
+        .animation(nil, value: tab)
     }
 
     private func tabButton(_ option: TripTab) -> some View {
@@ -578,7 +603,7 @@ struct TripDetail: View {
             showingAddBookingActions = false
             showingTripActions = false
             reorderingDay = false
-            tab = option
+            withAnimation(sectionAnimation) { tab = option }
             if changed { AppHaptics.play(.selection) }
         } label: {
             tabLabel(option)
@@ -626,9 +651,13 @@ struct TripDetail: View {
                 } label: {
                     Text("Today")
                         .font(.subheadline.weight(.semibold))
-                        .frame(minWidth: 44, minHeight: 44)
+                        .foregroundStyle(accent)
+                        .padding(.horizontal, 10)
+                        .frame(minWidth: compact ? 58 : 66, minHeight: DayScrollLayout.dateChipHeight)
+                        .background(accentWash, in: RoundedRectangle(cornerRadius: AppLayout.cornerRadius))
+                        .contentShape(.rect)
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(.plain)
                 .accessibilityIdentifier("trip-today")
             }
             dayPicker
