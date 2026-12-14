@@ -181,6 +181,12 @@ struct EntryDetail: View {
         Palette.color(library.appearance.accent) ?? surfaces.tint
     }
 
+    private func completionAccent(for note: Note?) -> Color? {
+        let palette = surfaces.forBackground(note?.background ?? library.appearance.noteBackground)
+        guard palette.hasSemanticColors else { return appearanceAccent }
+        return palette.color(for: .completion) ?? palette.contrastingMonochrome
+    }
+
     private var editorContent: some View {
         Group {
             if let note = library.editableNote(id) {
@@ -1315,7 +1321,8 @@ struct EntryDetail: View {
             .headingFolding(excludingBodyTitle: note.titleInBody == true)
             .hidingCompletedChecklistItems(completedChecklistItemsHidden)
             .checklistReminders(enabled: canEditChecklistReminders(for: note), onOpen: openChecklistReminder)
-            .checklistAccent(appearanceAccent)
+            .editingAccent(appearanceAccent)
+            .checklistAccent(completionAccent(for: note))
             .bodyTitleMetadata(gap: usesBodyTitleMetadata(note) ? titleMetadataHeight + 12 : 0) { bottom in
                 bodyTitleBottom = bottom
             }
@@ -1444,12 +1451,17 @@ struct EntryDetail: View {
             ? max(44, packedButtonWidth)
             : max(44, (width - 2 * contentInset) / (expanded ? 5.45 : 5))
         let selectedStyles = expanded ? activeStyles : []
+        #if os(macOS)
+        let formatLabelStyle = surfaces.color(for: .text).map(AnyShapeStyle.init) ?? AnyShapeStyle(.primary)
+        #else
+        let formatLabelStyle = AnyShapeStyle(.primary)
+        #endif
         return ScrollView(.horizontal) {
             HStack(spacing: 0) {
                 Button { toggleEditorPanel(.format) } label: {
                     Text("Aa")
                         .font(height > 44 ? .title3.weight(.semibold) : .headline)
-                        .foregroundStyle(editorPanel == .format ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
+                        .foregroundStyle(editorPanel == .format ? AnyShapeStyle(.tint) : formatLabelStyle)
                         .frame(width: buttonWidth, height: height)
                         .contentShape(.rect)
                 }
@@ -2520,6 +2532,7 @@ struct EntryDetail: View {
             if isEditing {
                 Button(action: endEditing) {
                     Image(systemName: "checkmark")
+                        .foregroundStyle(surfaces.hasSemanticColors ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.foreground))
                 }
                 .accessibilityLabel("Done")
                 .accessibilityIdentifier("finish-note-edit")
@@ -3239,7 +3252,7 @@ struct EntryDetail: View {
                     toggleChecklist(target)
                 } label: {
                     Image(systemName: done ? "checkmark.circle.fill" : "circle")
-                        .foregroundStyle(done ? Color.accentColor : .secondary)
+                        .foregroundStyle(done ? (completionAccent(for: library.editableNote(id)) ?? .accentColor) : .secondary)
                 }
                 .buttonStyle(.plain)
                 .disabled(find != nil)

@@ -1399,7 +1399,16 @@ struct LibraryView: View {
 
     private var compactView: some View {
         NavigationStack(path: $libraryPath) {
-            homePage.navigationDestination(for: Route.self, destination: destination)
+            homePage.navigationDestination(for: Route.self) { route in
+                destination(route)
+                    #if os(iOS)
+                    .background {
+                        NavigationBackPalette(color: surfaces.color(for: .navigation))
+                            .frame(width: 0, height: 0)
+                            .accessibilityHidden(true)
+                    }
+                    #endif
+            }
         }
         #if os(iOS)
         .searchToolbarBehavior(UIDevice.current.userInterfaceIdiom == .pad ? .minimize : .automatic)
@@ -1647,14 +1656,19 @@ struct LibraryView: View {
     private func sectionPlaceholder(_ title: LocalizedStringKey) -> some View {
         Text(title)
             .font(.callout)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(surfaces.color(for: .secondaryText) ?? .secondary)
             #if os(iOS)
             .modifier(IPadSidebarRowSelection(isSelected: false))
             #endif
     }
 
     private var allNotesLabel: some View {
-        Label("All Notes", systemImage: "square.stack")
+        Label {
+            Text("All Notes").foregroundStyle(surfaces.color(for: .text) ?? .primary)
+        } icon: {
+            Image(systemName: "square.stack")
+                .foregroundStyle(surfaces.color(for: .navigation).map(AnyShapeStyle.init) ?? AnyShapeStyle(.tint))
+        }
     }
 
     private var allNotesFolderRow: some View {
@@ -1819,7 +1833,12 @@ struct LibraryView: View {
     }
 
     private func storageLabel(_ section: StorageSection) -> some View {
-        Label(locale.localized(section.title), systemImage: section.symbol)
+        Label {
+            Text(locale.localized(section.title)).foregroundStyle(surfaces.color(for: .text) ?? .primary)
+        } icon: {
+            Image(systemName: section.symbol)
+                .foregroundStyle(surfaces.color(for: .navigation).map(AnyShapeStyle.init) ?? AnyShapeStyle(.tint))
+        }
     }
 
     private func emptyStorage(_ section: StorageSection) -> some View {
@@ -2299,7 +2318,9 @@ struct LibraryView: View {
 
     private func folderLabel(_ item: Folder, lineLimit: Int = 1) -> some View {
         Label {
-            Text(item.displayName(in: locale)).lineLimit(lineLimit)
+            Text(item.displayName(in: locale))
+                .lineLimit(lineLimit)
+                .foregroundStyle(surfaces.color(for: .text) ?? .primary)
         } icon: {
             FolderSymbol(icon: item.icon, tint: item.tint)
         }
@@ -2620,8 +2641,11 @@ struct LibraryView: View {
                 .accessibilityIdentifier("capture-voice")
                 .disabled(recording != nil)
             }
-            Button { makeNote() } label: { Label("New Note", systemImage: "square.and.pencil") }
-                .disabled(recording != nil)
+            Button { makeNote() } label: {
+                Label("New Note", systemImage: "square.and.pencil")
+                    .foregroundStyle(surfaces.hasSemanticColors ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.foreground))
+            }
+            .disabled(recording != nil)
         }
     }
 
@@ -2927,6 +2951,7 @@ struct LibraryView: View {
 }
 
 private struct NoteRow: View {
+    @Environment(\.appSurfacePalette) private var surfaces
     @Environment(\.locale) private var locale
     @Environment(\.calendar) private var calendar
     @ScaledMetric(relativeTo: .caption2) private var iconWidth: CGFloat = 12
@@ -2952,7 +2977,7 @@ private struct NoteRow: View {
                 }
                 Image(systemName: "pin.fill")
                     .font(.caption2.weight(.semibold))
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(surfaces.color(for: .metadata) ?? .accentColor)
                     .opacity(highlightsPin ? 1 : 0)
             }
             .padding(.top, 4)

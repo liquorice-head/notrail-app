@@ -7,6 +7,7 @@ struct NoteMarkdownInput {
 
     private(set) var source: String
     private var compositionSelection: NSRange?
+    private var completion = NoteMarkdownCompletion()
 
     init(source: String) { self.source = source }
 
@@ -21,13 +22,17 @@ struct NoteMarkdownInput {
         return compositionSelection
     }
 
-    mutating func commit(_ candidate: String, before: NSRange, after: NSRange,
+    mutating func commit(_ candidate: String, before: NSRange, after: NSRange, typed: String? = nil,
+                         nativeEdit: NoteMarkdownCompletion.Replacement? = nil,
                          normalize: ((String, NSRange) -> (String, NSRange))?,
                          perform: Transaction?) -> (String, NSRange) {
+        let (draft, caret) = completion.apply(to: candidate, from: source,
+            nativeEdit: isComposing ? nil : nativeEdit, typed: isComposing ? nil : typed, before: before, after: after)
         let selection = compositionSelection ?? before
         compositionSelection = nil
-        let (text, range) = normalize?(candidate, after) ?? (candidate, after)
+        let (text, range) = normalize?(draft, caret) ?? (draft, caret)
         let result = perform?(source, text, selection, range) ?? (text, range)
+        completion.reconcile(from: draft, to: result.0)
         source = result.0
         return result
     }

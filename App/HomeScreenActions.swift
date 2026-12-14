@@ -9,7 +9,11 @@ final class HomeScreenAppDelegate: NSObject, UIApplicationDelegate {
         _ application: UIApplication,
         willFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
-        library?.startChecklistReminderNotifications()
+        if let library {
+            library.automaticBackup.registerBackgroundTask()
+            library.automaticBackup.start(library: library)
+            library.startChecklistReminderNotifications()
+        }
         return true
     }
 

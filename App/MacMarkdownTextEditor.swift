@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 /// Plain Markdown source with layout-only room for imported-title metadata.
 /// Every source character remains in one native responder and one history.
 struct MacMarkdownTextEditor: NSViewRepresentable {
+    @Environment(\.colorScheme) private var colorScheme
     @Binding var text: String
     @Binding var focused: Bool
     let history: NoteHistoryCommands?
@@ -63,6 +64,10 @@ struct MacMarkdownTextEditor: NSViewRepresentable {
         var beforeNativeEdit: ((NSRange) -> Void)?
         var afterNativeEdit: (() -> Void)?
         private var nativeEditDepth = 0
+        private var isPasting = false
+        private(set) var typedMarkdownCharacter: String?
+        var darkSyntax = false
+        private let syntaxColoring = NoteMarkdownSyntaxColoring()
         private(set) var settingMarkedText = false
 
         private func performNativeEdit(capturesSelection: Bool = true, _ action: () -> Void) {
@@ -75,6 +80,13 @@ struct MacMarkdownTextEditor: NSViewRepresentable {
             action()
         }
         override func insertText(_ insertString: Any, replacementRange: NSRange) {
+            let previous = typedMarkdownCharacter
+            if nativeEditDepth == 0, !isPasting, !settingMarkedText, !hasMarkedText(),
+               let character = insertString as? String, character.utf16.count == 1,
+               replacementRange.location == NSNotFound || replacementRange == selectedRange() {
+                typedMarkdownCharacter = character
+            }
+            defer { typedMarkdownCharacter = previous }
             performNativeEdit { super.insertText(insertString, replacementRange: replacementRange) }
         }
         override func deleteBackward(_ sender: Any?) {
@@ -133,6 +145,8 @@ struct MacMarkdownTextEditor: NSViewRepresentable {
         }
 
         override func paste(_ sender: Any?) {
+            isPasting = true
+            defer { isPasting = false }
             let board = NSPasteboard.general
             if let markdown = board.string(forType: MacNoteTextEditor.TextView.markdownType) {
                 let metadata = board.data(forType: .init(NoteClipboard.attachmentType))
@@ -150,6 +164,22 @@ struct MacMarkdownTextEditor: NSViewRepresentable {
                 if modifiers == [.command, .shift] { noteUndoManager.redo(); return true }
             }
             return super.performKeyEquivalent(with: event)
+        }
+
+        func invalidateSyntaxColors() { syntaxColoring.invalidate() }
+
+        func updateSyntaxColors() {
+            let dark = darkSyntax
+            syntaxColoring.update(string, dark: dark) { [weak self] spans in
+                guard let self, !settingMarkedText, !hasMarkedText(),
+                      let layoutManager, let textStorage, textStorage.length > 0 else { return }
+                layoutManager.removeTemporaryAttribute(.foregroundColor,
+                                                       forCharacterRange: NSRange(location: 0, length: textStorage.length))
+                for span in spans {
+                    layoutManager.addTemporaryAttribute(.foregroundColor, value: NSColor(span.tone.color(dark: dark)),
+                                                        forCharacterRange: span.range)
+                }
+            }
         }
 
         func updateMetadataLayout() {
@@ -220,6 +250,7 @@ struct MacMarkdownTextEditor: NSViewRepresentable {
 
     func makeNSView(context: Context) -> TextView {
         let view = TextView()
+        view.darkSyntax = colorScheme == .dark
         view.delegate = context.coordinator
         view.beforeNativeEdit = { [weak coordinator = context.coordinator] range in
             guard let coordinator, !coordinator.applyingExternalText else { return }
@@ -269,6 +300,7 @@ struct MacMarkdownTextEditor: NSViewRepresentable {
 
     func updateNSView(_ view: TextView, context: Context) {
         context.coordinator.parent = self
+        view.darkSyntax = colorScheme == .dark
         view.pasteAttachments = onPasteAttachments
         view.prepareClipboardPaste = prepareClipboardPaste
         view.noteUndoManager.history = history
@@ -283,6 +315,8 @@ struct MacMarkdownTextEditor: NSViewRepresentable {
             let selection = NoteMarkdownInput.selection(view.selectedRange(), adjustedFrom: view.string, to: text)
             context.coordinator.applyingExternalText = true
             context.coordinator.pendingSelection = nil
+            context.coordinator.pendingEdit = nil
+            view.invalidateSyntaxColors()
             context.coordinator.input = NoteMarkdownInput(source: text)
             view.unmarkText()
             view.string = text
@@ -292,7 +326,10 @@ struct MacMarkdownTextEditor: NSViewRepresentable {
             context.coordinator.lastSelection = view.selectedRange()
             context.coordinator.applyingExternalText = false
         }
-        if !composingCurrentSource { view.updateMetadataLayout() }
+        if !composingCurrentSource {
+            view.updateSyntaxColors()
+            view.updateMetadataLayout()
+        }
         if let request = selectionRequest, request.id != context.coordinator.selectionRequestID {
             context.coordinator.selectionRequestID = request.id
             let start = min(max(0, request.range.location), view.string.utf16.count)
@@ -341,6 +378,7 @@ struct MacMarkdownTextEditor: NSViewRepresentable {
         var applyingExternalText = false
         var selectionRequestID: UUID?
         var pendingSelection: NSRange?
+        var pendingEdit: NoteMarkdownCompletion.Replacement?
         var lastSelection: NSRange?
         var input: NoteMarkdownInput
         init(_ parent: MacMarkdownTextEditor) {
@@ -349,7 +387,10 @@ struct MacMarkdownTextEditor: NSViewRepresentable {
         }
 
         func textView(_ textView: NSTextView, shouldChangeTextIn affectedCharRange: NSRange, replacementString: String?) -> Bool {
-            if !applyingExternalText, pendingSelection == nil { pendingSelection = textView.selectedRange() }
+            if !applyingExternalText {
+                if pendingSelection == nil { pendingSelection = textView.selectedRange() }
+                pendingEdit = replacementString.map { .init(range: affectedCharRange, text: $0) }
+            }
             return true
         }
 
@@ -364,19 +405,23 @@ struct MacMarkdownTextEditor: NSViewRepresentable {
             guard !applyingExternalText, let view = notification.object as? TextView else { return }
             let before = pendingSelection ?? lastSelection ?? view.selectedRange()
             pendingSelection = nil
+            let edit = pendingEdit
+            pendingEdit = nil
             if onMarkedText(in: view, before: before) { return }
-            commit(view, before: before)
+            commit(view, before: before, nativeEdit: edit)
         }
 
         private func onMarkedText(in view: TextView, before: NSRange) -> Bool {
             guard parent.onTransaction != nil, view.settingMarkedText || view.hasMarkedText() else { return false }
             input.beginComposition(at: before)
+            view.invalidateSyntaxColors()
             return true
         }
 
         @MainActor func finishComposition(in view: TextView) {
             guard !applyingExternalText, input.isComposing else { return }
             pendingSelection = nil
+            pendingEdit = nil
             commit(view, before: view.selectedRange())
         }
 
@@ -386,24 +431,31 @@ struct MacMarkdownTextEditor: NSViewRepresentable {
             input = NoteMarkdownInput(source: source)
             applyingExternalText = true
             pendingSelection = nil
+            pendingEdit = nil
+            view.invalidateSyntaxColors()
             view.unmarkText()
             view.string = source
             view.setSelectedRange(selection)
             lastSelection = selection
             applyingExternalText = false
+            view.updateSyntaxColors()
             view.updateMetadataLayout()
             parent.onSelection?(selection)
             return true
         }
 
-        private func commit(_ view: TextView, before: NSRange) {
+        private func commit(_ view: TextView, before: NSRange,
+                            nativeEdit: NoteMarkdownCompletion.Replacement? = nil) {
             let raw = view.string
             let selection = view.selectedRange()
             let (body, range) = input.commit(raw, before: before, after: selection,
-                normalize: parent.normalizeChecklistEdit, perform: parent.onTransaction)
+                typed: view.typedMarkdownCharacter, nativeEdit: nativeEdit, normalize: parent.normalizeChecklistEdit, perform: parent.onTransaction)
             if !body.utf8.elementsEqual(raw.utf8) || range != selection {
                 applyingExternalText = true
-                if !body.utf8.elementsEqual(raw.utf8) { view.string = body }
+                if !body.utf8.elementsEqual(raw.utf8) {
+                    view.invalidateSyntaxColors()
+                    view.string = body
+                }
                 view.setSelectedRange(range)
                 view.scrollRangeToVisible(range)
                 applyingExternalText = false
@@ -411,6 +463,7 @@ struct MacMarkdownTextEditor: NSViewRepresentable {
             lastSelection = range
             DispatchQueue.main.async { [weak self] in self?.parent.onSelection?(range) }
             if parent.onTransaction == nil { parent.text = body }
+            view.updateSyntaxColors()
             view.updateMetadataLayout()
         }
     }

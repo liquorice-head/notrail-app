@@ -16,18 +16,16 @@ struct NotesPrototypeApp: App {
     private var accent: String { library.appearance.accent }
     private var theme: AppTheme { AppTheme(rawValue: library.appearance.theme) ?? .system }
 
-    private var darkAppearance: DarkAppearance {
-        DarkAppearance(storedValue: library.appearance.darkAppearance)
+    private var darkAppearance: AppAppearanceChoice {
+        .resolve(library.appearance.darkAppearance, dark: true)
     }
 
-    private var lightAppearance: LightAppearance {
-        LightAppearance(storedValue: library.appearance.lightAppearance)
+    private var lightAppearance: AppAppearanceChoice {
+        .resolve(library.appearance.lightAppearance, dark: false)
     }
 
     init() {
-        #if os(macOS)
         appDelegate.library = Self.sharedLibrary
-        #endif
         // A CloudKit wake can launch the process without activating a window.
         Self.sharedLibrary.startCloudSync()
     }
@@ -53,10 +51,11 @@ struct NotesPrototypeApp: App {
                 .onChange(of: showSuggestions, initial: true) { _, visible in
                     library.suggestions.configure(enabled: visible, foreground: scenePhase == .active)
                 }
-                .onChange(of: scenePhase) { _, phase in
+                .onChange(of: scenePhase, initial: true) { _, phase in
                     library.suggestions.configure(enabled: showSuggestions, foreground: phase == .active)
                     if phase == .active { library.reconcileChecklistReminderNotifications() }
                     #if os(iOS)
+                    library.automaticBackup.setActive(phase == .active)
                     if phase == .background { library.finishChecklistReminderNotificationChangesInBackground() }
                     #endif
                 }

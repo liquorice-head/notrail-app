@@ -98,10 +98,12 @@ struct LibraryBackgroundSurface: View {
 }
 
 struct PersonalizedBackground: ViewModifier {
+    @Environment(\.appSurfacePalette) private var surfaces
     @Environment(\.colorScheme) private var colorScheme
     var background: LibraryBackground?
     func body(content: Content) -> some View {
         content
+            .environment(\.appSurfacePalette, surfaces.forBackground(background))
             .background { LibraryBackgroundSurface(background: background).ignoresSafeArea() }
             .environment(\.colorScheme, background?.contentColorScheme ?? colorScheme)
     }

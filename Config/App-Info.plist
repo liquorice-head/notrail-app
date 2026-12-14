@@ -89,6 +89,7 @@
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>
 		<string>com.liquorice.notesprototype.voice.*</string>
+		<string>com.liquorice.notesprototype.backup</string>
 	</array>
 	<key>UISupportedInterfaceOrientations</key>
 	<array>

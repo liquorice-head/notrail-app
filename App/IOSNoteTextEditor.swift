@@ -8,6 +8,7 @@ import UniformTypeIdentifiers
 /// The same Markdown document and transactions as the Mac editor, owned by one
 /// native responder so selections, deletion and the clipboard cross block edges.
 struct IOSNoteTextEditor: UIViewRepresentable {
+    @Environment(\.appSurfacePalette) private var surfaces
     @Environment(\.colorScheme) private var colorScheme
     let markdown: String
     var liveMarkdown: (() -> String)? = nil
@@ -32,6 +33,7 @@ struct IOSNoteTextEditor: UIViewRepresentable {
     var excludesBodyTitle = true
     var hideCompletedChecklistItems = false
     var checklistAccent: UIColor?
+    var editingAccent: UIColor?
     var checklistRemindersEnabled = false
     var onChecklistReminder: (MarkdownBlock) -> Void = { _ in }
     var bodyTitleGap: CGFloat = 0
@@ -321,6 +323,8 @@ struct IOSNoteTextEditor: UIViewRepresentable {
         }
         @objc private func tappedHeading(_ sender: UIButton) { toggleHeading?(sender.tag) }
 
+        var completionTint: UIColor?
+
         func installChecklistButtons(_ document: MacNoteDocument, presentation: NoteLinkPresentation?) {
             // Keep native controls alive across keystrokes. Recreating every
             // checkbox also rebuilds its accessibility and view hierarchy.
@@ -331,7 +335,7 @@ struct IOSNoteTextEditor: UIViewRepresentable {
                 button.tag = part.block.id
                 NativeNoteMotion.resetCompletedButton(button.layer)
                 button.setImage(UIImage(systemName: done ? "checkmark.circle.fill" : "circle"), for: .normal)
-                button.tintColor = done ? nil : .secondaryLabel
+                button.tintColor = done ? completionTint : .secondaryLabel
                 button.accessibilityLabel = AppLocalization.locale.localized(done ? "Mark as Incomplete" : "Mark as Complete")
                 button.accessibilityValue = String(part.text.characters)
                 button.accessibilityIdentifier = "checklist-item-\(part.block.id)"
@@ -371,7 +375,7 @@ struct IOSNoteTextEditor: UIViewRepresentable {
                     let label = UILabel()
                     label.text = "◷  " + summary
                     label.font = reminderCaptionFont
-                    label.textColor = tintColor
+                    label.textColor = completionTint ?? tintColor
                     label.isUserInteractionEnabled = false
                     label.isAccessibilityElement = false
                     addSubview(label)
@@ -400,7 +404,7 @@ struct IOSNoteTextEditor: UIViewRepresentable {
 
         override func tintColorDidChange() {
             super.tintColorDidChange()
-            for control in reminderControls { control.caption?.textColor = tintColor }
+            for control in reminderControls { control.caption?.textColor = completionTint ?? tintColor }
         }
 
         override func layoutSubviews() {
@@ -513,6 +517,7 @@ struct IOSNoteTextEditor: UIViewRepresentable {
         let headingState: NoteHeadingState
         var imageSignature: [UUID: ObjectIdentifier] = [:]
         var hiddenSignature: Set<UUID> = []
+        var renderedPalette: AppSurfacePalette = .system
         var bodyTitleGapSignature: CGFloat = 0
         var hideCompletedChecklistItemsSignature = false
         var useSharedLinkCacheSignature = true
@@ -590,7 +595,7 @@ struct IOSNoteTextEditor: UIViewRepresentable {
             if NativeNoteMotion.isEnabled, let layer = view.motionLayer {
                 NativeNoteMotion.reflow(layer, scale: view.traitCollection.displayScale)
             }
-            headingState.toggle(row: currentRow, in: document)
+            let toggled = headingState.toggle(row: currentRow, in: document)
             let next = NoteLinkPresentation(document, collapsedHeadings: headingState.collapsedRows(in: document), compactLinks: !isFocused,
                                         bodyTitleGap: owner.bodyTitleGap,
                                         hideCompletedChecklistItems: owner.hideCompletedChecklistItems && !isFocused)
@@ -601,6 +606,7 @@ struct IOSNoteTextEditor: UIViewRepresentable {
                 NativeNoteMotion.disclose(button.layer, expanding: expanding)
             }
             if isFocused { reportSelection(view) }
+            if toggled { AppHaptics.play(.selection) }
         }
 
         func install(_ body: String, in view: TextView, selection: NSRange? = nil,
@@ -642,6 +648,8 @@ struct IOSNoteTextEditor: UIViewRepresentable {
                 NativeNoteMotion.reflow(layer, scale: view.traitCollection.displayScale)
             }
             let display = NSMutableAttributedString(attributedString: presentation?.attributed ?? document.attributed)
+            display.applySemanticColors(owner.surfaces)
+            renderedPalette = owner.surfaces
             for part in document.parts {
                 if case .checklist(let done) = part.block.kind, presentation?.isVisible(part.range) != false {
                     if owner.checklistRemindersEnabled {
@@ -670,6 +678,7 @@ struct IOSNoteTextEditor: UIViewRepresentable {
             view.installHeadingButtons(presentation?.headingAnchors ?? [])
             view.quoteAnchors = presentation?.quoteAnchors ?? []
             view.codeBlocks.install(presentation?.codeAnchors ?? [], in: view)
+            view.completionTint = owner.checklistAccent
             view.installChecklistButtons(document, presentation: presentation)
             view.installChecklistReminderControls(document, presentation: presentation, enabled: owner.checklistRemindersEnabled)
             view.tableEditing = owner.tableEditing
@@ -690,7 +699,7 @@ struct IOSNoteTextEditor: UIViewRepresentable {
                 let frame = destination.map { view.checklistFrame(for: $0.1) }
                 if let destination { NativeNoteMotion.revealCompletedButton(destination.0.layer) }
                 NativeNoteMotion.checkmark(from: motion.oldFrame, to: frame, in: layer,
-                                           accent: view.tintColor.cgColor, ink: UIColor.systemBackground.resolvedColor(with: view.traitCollection).cgColor)
+                                           accent: (view.completionTint ?? view.tintColor).cgColor, ink: UIColor.systemBackground.resolvedColor(with: view.traitCollection).cgColor)
             }
         }
         func publish(_ body: String, in view: TextView, before: NSRange, after: NSRange, typing: Bool = true) {
@@ -885,6 +894,12 @@ struct IOSNoteTextEditor: UIViewRepresentable {
         return editor
     }
 
+    func editingAccent(_ color: Color?) -> Self {
+        var copy = self
+        copy.editingAccent = color.map(UIColor.init)
+        return copy
+    }
+
     func checklistAccent(_ color: Color?) -> Self {
         var copy = self
         copy.checklistAccent = color.map(UIColor.init)
@@ -1004,7 +1019,7 @@ struct IOSNoteTextEditor: UIViewRepresentable {
         let tap = UITapGestureRecognizer(target: view, action: #selector(TextView.tappedStructure(_:)))
         tap.delegate = view
         view.addGestureRecognizer(tap)
-        view.tintColor = checklistAccent
+        view.tintColor = editingAccent
         coordinator.install(liveMarkdown?() ?? markdown, in: view)
         return editor
     }
@@ -1014,7 +1029,8 @@ struct IOSNoteTextEditor: UIViewRepresentable {
         let markdown = liveMarkdown?() ?? markdown
         let coordinator = context.coordinator
         let checklistRemindersChanged = coordinator.owner.checklistRemindersEnabled != checklistRemindersEnabled
-        if coordinator.owner.checklistAccent != checklistAccent { view.tintColor = checklistAccent }
+        let checklistAccentChanged = coordinator.owner.checklistAccent != checklistAccent
+        if coordinator.owner.editingAccent != editingAccent { view.tintColor = editingAccent }
         coordinator.owner = self
         view.tableEditing = tableEditing
         if !view.tableRows.isEmpty { view.setNeedsLayout() }
@@ -1037,7 +1053,8 @@ struct IOSNoteTextEditor: UIViewRepresentable {
                 || coordinator.imageSignature != images.mapValues({ ObjectIdentifier($0) })
                 || coordinator.hiddenSignature != hiddenImages || coordinator.useSharedLinkCacheSignature != useSharedLinkCache
                 || coordinator.attachmentColorScheme != colorScheme
-                || coordinator.hideCompletedChecklistItemsSignature != hideCompletedChecklistItems || checklistRemindersChanged {
+                || coordinator.hideCompletedChecklistItemsSignature != hideCompletedChecklistItems
+                || checklistRemindersChanged || checklistAccentChanged || coordinator.renderedPalette != surfaces {
                 coordinator.install(markdown, in: view)
             }
         }

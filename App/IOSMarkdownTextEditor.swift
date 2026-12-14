@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 /// A source-only responder: its accessory never follows focus into the title,
 /// Find fields, or the visual editor.
 struct IOSMarkdownTextEditor: UIViewRepresentable {
+    @Environment(\.colorScheme) private var colorScheme
     @Binding var text: String
     @Binding var focused: Bool
     let history: NoteHistoryCommands?
@@ -63,6 +64,10 @@ struct IOSMarkdownTextEditor: UIViewRepresentable {
         var beforeNativeEdit: ((NSRange) -> Void)?
         var afterNativeEdit: (() -> Void)?
         private var nativeEditDepth = 0
+        private var isPasting = false
+        private(set) var typedMarkdownCharacter: String?
+        var darkSyntax = false
+        private let syntaxColoring = NoteMarkdownSyntaxColoring()
         private(set) var settingMarkedText = false
 
         private func performNativeEdit(capturesSelection: Bool = true, _ action: () -> Void) {
@@ -75,6 +80,11 @@ struct IOSMarkdownTextEditor: UIViewRepresentable {
             action()
         }
         override func insertText(_ text: String) {
+            let previous = typedMarkdownCharacter
+            if nativeEditDepth == 0, !isPasting, !settingMarkedText, markedTextRange == nil, text.utf16.count == 1 {
+                typedMarkdownCharacter = text
+            }
+            defer { typedMarkdownCharacter = previous }
             performNativeEdit { super.insertText(text) }
         }
         override func deleteBackward() {
@@ -131,6 +141,8 @@ struct IOSMarkdownTextEditor: UIViewRepresentable {
         }
 
         override func paste(_ sender: Any?) {
+            isPasting = true
+            defer { isPasting = false }
             onBoundary?()
             defer { onBoundary?() }
             let board = UIPasteboard.general
@@ -153,6 +165,22 @@ struct IOSMarkdownTextEditor: UIViewRepresentable {
 
         @objc private func undoNote() { noteUndoManager.undo() }
         @objc private func redoNote() { noteUndoManager.redo() }
+
+        func invalidateSyntaxColors() { syntaxColoring.invalidate() }
+
+        func updateSyntaxColors() {
+            let dark = darkSyntax
+            syntaxColoring.update(text ?? "", dark: dark) { [weak self] spans in
+                guard let self, !settingMarkedText, markedTextRange == nil, textStorage.length > 0 else { return }
+                textStorage.beginEditing()
+                textStorage.addAttribute(.foregroundColor, value: UIColor.label,
+                                         range: NSRange(location: 0, length: textStorage.length))
+                for span in spans {
+                    textStorage.addAttribute(.foregroundColor, value: UIColor(span.tone.color(dark: dark)), range: span.range)
+                }
+                textStorage.endEditing()
+            }
+        }
 
         /// Paragraph spacing reserves metadata room without inserting a source
         /// character or replacing attributedText (which resets composition).
@@ -346,6 +374,7 @@ struct IOSMarkdownTextEditor: UIViewRepresentable {
 
     func makeUIView(context: Context) -> TextView {
         let view = TextView()
+        view.darkSyntax = colorScheme == .dark
         view.delegate = context.coordinator
         view.beforeNativeEdit = { [weak coordinator = context.coordinator] range in
             guard let coordinator, !coordinator.applyingExternalText else { return }
@@ -387,6 +416,7 @@ struct IOSMarkdownTextEditor: UIViewRepresentable {
 
     func updateUIView(_ view: TextView, context: Context) {
         context.coordinator.parent = self
+        view.darkSyntax = colorScheme == .dark
         view.pasteAttachments = onPasteAttachments
         view.prepareClipboardPaste = prepareClipboardPaste
         view.noteUndoManager.history = history
@@ -403,6 +433,8 @@ struct IOSMarkdownTextEditor: UIViewRepresentable {
             // An external Undo/Redo wins over any unfinished IME composition.
             context.coordinator.applyingExternalText = true
             context.coordinator.pendingSelection = nil
+            context.coordinator.pendingEdit = nil
+            view.invalidateSyntaxColors()
             context.coordinator.input = NoteMarkdownInput(source: text)
             view.unmarkText()
             view.text = text
@@ -411,7 +443,10 @@ struct IOSMarkdownTextEditor: UIViewRepresentable {
             context.coordinator.lastSelection = view.selectedRange
             context.coordinator.applyingExternalText = false
         }
-        if !composingCurrentSource { view.updateMetadataLayout() }
+        if !composingCurrentSource {
+            view.updateSyntaxColors()
+            view.updateMetadataLayout()
+        }
         if let request = selectionRequest, request.id != context.coordinator.selectionRequestID {
             context.coordinator.selectionRequestID = request.id
             let start = min(max(0, request.range.location), view.text.utf16.count)
@@ -455,6 +490,7 @@ struct IOSMarkdownTextEditor: UIViewRepresentable {
         var applyingExternalText = false
         var selectionRequestID: UUID?
         var pendingSelection: NSRange?
+        var pendingEdit: NoteMarkdownCompletion.Replacement?
         var lastSelection: NSRange?
         var input: NoteMarkdownInput
         init(_ parent: IOSMarkdownTextEditor) {
@@ -462,7 +498,10 @@ struct IOSMarkdownTextEditor: UIViewRepresentable {
             input = NoteMarkdownInput(source: parent.text)
         }
         func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
-            if !applyingExternalText, pendingSelection == nil { pendingSelection = textView.selectedRange }
+            if !applyingExternalText {
+                if pendingSelection == nil { pendingSelection = textView.selectedRange }
+                pendingEdit = .init(range: range, text: text)
+            }
             return true
         }
         func textViewDidChangeSelection(_ textView: UITextView) {
@@ -477,16 +516,20 @@ struct IOSMarkdownTextEditor: UIViewRepresentable {
             guard !applyingExternalText, let view = textView as? TextView else { return }
             let before = pendingSelection ?? lastSelection ?? view.selectedRange
             pendingSelection = nil
+            let edit = pendingEdit
+            pendingEdit = nil
             if parent.onTransaction != nil, view.settingMarkedText || view.markedTextRange != nil {
                 input.beginComposition(at: before)
+                view.invalidateSyntaxColors()
                 return
             }
-            commit(view, before: before)
+            commit(view, before: before, nativeEdit: edit)
         }
 
         func finishComposition(in view: TextView) {
             guard !applyingExternalText, input.isComposing else { return }
             pendingSelection = nil
+            pendingEdit = nil
             commit(view, before: view.selectedRange)
         }
 
@@ -496,30 +539,38 @@ struct IOSMarkdownTextEditor: UIViewRepresentable {
             input = NoteMarkdownInput(source: source)
             applyingExternalText = true
             pendingSelection = nil
+            pendingEdit = nil
+            view.invalidateSyntaxColors()
             view.unmarkText()
             view.text = source
             view.selectedRange = selection
             lastSelection = selection
             applyingExternalText = false
+            view.updateSyntaxColors()
             view.updateMetadataLayout()
             parent.onSelection?(selection)
             return true
         }
 
-        private func commit(_ view: TextView, before: NSRange) {
+        private func commit(_ view: TextView, before: NSRange,
+                            nativeEdit: NoteMarkdownCompletion.Replacement? = nil) {
             let raw = view.text ?? ""
             let selection = view.selectedRange
             let (body, range) = input.commit(raw, before: before, after: selection,
-                normalize: parent.normalizeChecklistEdit, perform: parent.onTransaction)
+                typed: view.typedMarkdownCharacter, nativeEdit: nativeEdit, normalize: parent.normalizeChecklistEdit, perform: parent.onTransaction)
             if !body.utf8.elementsEqual(raw.utf8) || range != selection {
                 applyingExternalText = true
-                if !body.utf8.elementsEqual(raw.utf8) { view.text = body }
+                if !body.utf8.elementsEqual(raw.utf8) {
+                    view.invalidateSyntaxColors()
+                    view.text = body
+                }
                 view.selectedRange = range
                 applyingExternalText = false
             }
             lastSelection = range
             DispatchQueue.main.async { [weak self] in self?.parent.onSelection?(range) }
             if parent.onTransaction == nil { parent.text = body }
+            view.updateSyntaxColors()
             view.updateMetadataLayout()
             view.revealSelectionAfterLayout()
         }

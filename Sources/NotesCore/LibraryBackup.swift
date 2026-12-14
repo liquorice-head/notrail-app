@@ -57,7 +57,24 @@ public enum LibraryBackup {
         guard !manager.fileExists(atPath: destination.path) else { throw CocoaError(.fileWriteFileExists) }
         try manager.createDirectory(at: destination, withIntermediateDirectories: true)
         do {
-            let (snapshot, damagedRecords) = try disk.snapshotForBackup()
+            let assetsDirectory = destination.appending(component: "Attachments", directoryHint: .isDirectory)
+            let notesDirectory = destination.appending(component: "Notes", directoryHint: .isDirectory)
+            try manager.createDirectory(at: assetsDirectory, withIntermediateDirectories: true)
+            try manager.createDirectory(at: notesDirectory, withIntermediateDirectories: true)
+            let (snapshot, damagedRecords, assetIDs) = try disk.withBackupSnapshot { snapshot, damagedRecords in
+                let noteAssets = snapshot.notes.flatMap { $0.attachments + ($0.background?.assets ?? []) }
+                let folderAssets = snapshot.folders.flatMap { $0.background?.assets ?? [] }
+                let referenced = noteAssets + folderAssets + (snapshot.appearance?.assets ?? [])
+                var copied = Set<UUID>()
+                for attachment in referenced where copied.insert(attachment.id).inserted {
+                    try Task.checkCancellation()
+                    let source = disk.attachmentURL(attachment)
+                    let target = assetsDirectory.appending(component: attachment.id.uuidString)
+                    guard manager.fileExists(atPath: source.path) else { throw Failure.missingAsset(attachment.id) }
+                    try manager.copyItem(at: source, to: target)
+                }
+                return (snapshot, damagedRecords, copied)
+            }
             let folderIDs = Set(snapshot.folders.map(\.id))
             // A synchronized folder can be missing locally, and a damaged
             // folder could not be decoded. Keep these placement fixes in the
@@ -77,28 +94,14 @@ public enum LibraryBackup {
                     notes[index].folderPinnedAt = nil
                 }
             }
-            let noteAssets: [Attachment] = notes.flatMap { note in
-                note.attachments + (note.background?.assets ?? [])
-            }
-            let folderAssets: [Attachment] = folders.flatMap { $0.background?.assets ?? [] }
-            let referenced = noteAssets + folderAssets + (snapshot.appearance?.assets ?? [])
-            let assets = Set(referenced.map(\.id))
-            let assetsDirectory = destination.appending(component: "Attachments", directoryHint: .isDirectory)
-            let notesDirectory = destination.appending(component: "Notes", directoryHint: .isDirectory)
-            try manager.createDirectory(at: assetsDirectory, withIntermediateDirectories: true)
-            try manager.createDirectory(at: notesDirectory, withIntermediateDirectories: true)
-            var entries: [LibraryBackupManifest.Asset] = []
-            for id in assets.sorted(by: { $0.uuidString < $1.uuidString }) {
-                guard let attachment = referenced.first(where: { $0.id == id }) else { continue }
-                let source = disk.attachmentURL(attachment)
-                let target = assetsDirectory.appending(component: id.uuidString)
-                guard manager.fileExists(atPath: source.path) else { throw Failure.missingAsset(id) }
-                try manager.copyItem(at: source, to: target)
-                let data = try Data(contentsOf: target)
-                entries.append(.init(id: id, byteCount: data.count, sha256: digest(data)))
+            let entries = try assetIDs.sorted { $0.uuidString < $1.uuidString }.map { id in
+                let file = assetsDirectory.appending(component: id.uuidString)
+                let (bytes, digest) = try fingerprint(file)
+                return LibraryBackupManifest.Asset(id: id, byteCount: bytes, sha256: digest)
             }
             let foldersByID = Dictionary(uniqueKeysWithValues: folders.map { ($0.id, $0) })
             for note in notes {
+                try Task.checkCancellation()
                 var directory = notesDirectory
                 if note.trashedAt != nil { directory.append(component: "Trash") }
                 else if note.archivedAt != nil { directory.append(component: "Archive") }
@@ -139,6 +142,7 @@ public enum LibraryBackup {
             if !damagedRecords.isEmpty {
                 let recovery = destination.appending(component: "Recovery", directoryHint: .isDirectory)
                 for (path, data) in damagedRecords {
+                    try Task.checkCancellation()
                     let file = recovery.appending(path: path)
                     try manager.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
                     try data.write(to: file, options: .atomic)
@@ -174,7 +178,7 @@ public enum LibraryBackup {
         return try disk.installBackup(manifest, from: source)
     }
 
-    private static func validate(_ source: URL) throws -> LibraryBackupManifest {
+    public static func validate(_ source: URL) throws -> LibraryBackupManifest {
         let values = try source.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
         guard values.isDirectory == true, values.isSymbolicLink != true else { throw Failure.invalidPackage }
         let manifestURL = source.appending(component: "manifest.json")
@@ -207,14 +211,23 @@ public enum LibraryBackup {
                 .appending(component: asset.id.uuidString)
             let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
             guard values.isRegularFile == true, values.isSymbolicLink != true else { throw Failure.missingAsset(asset.id) }
-            let data = try Data(contentsOf: url)
-            guard data.count == asset.byteCount, digest(data) == asset.sha256 else { throw Failure.damagedAsset(asset.id) }
+            let (bytes, digest) = try fingerprint(url)
+            guard bytes == asset.byteCount, digest == asset.sha256 else { throw Failure.damagedAsset(asset.id) }
         }
         return manifest
     }
 
-    private static func digest(_ data: Data) -> String {
-        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    private static func fingerprint(_ file: URL) throws -> (Int, String) {
+        let handle = try FileHandle(forReadingFrom: file)
+        defer { try? handle.close() }
+        var bytes = 0
+        var hash = SHA256()
+        while let data = try handle.read(upToCount: 1_048_576), !data.isEmpty {
+            try Task.checkCancellation()
+            bytes += data.count
+            hash.update(data: data)
+        }
+        return (bytes, hash.finalize().map { String(format: "%02x", $0) }.joined())
     }
 
     private static func safeName(_ name: String) -> String {

@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 
 /// A single native responder owns selection across every paragraph and list item.
 struct MacNoteTextEditor: NSViewRepresentable {
+    @Environment(\.appSurfacePalette) private var surfaces
     let markdown: String
     let request: MacNoteEditorRequest?
     let typingEdit: NoteCanvasEdit?
@@ -26,6 +27,7 @@ struct MacNoteTextEditor: NSViewRepresentable {
     var checklistRemindersEnabled = false
     var onChecklistReminder: (MarkdownBlock) -> Void = { _ in }
     var checklistAccent = NSColor.controlAccentColor
+    var editingAccent = NSColor.controlAccentColor
     var bodyTitleGap: CGFloat = 0
     var onBodyTitleBottom: ((CGFloat?) -> Void)?
     var useSharedLinkCache = true
@@ -496,6 +498,7 @@ struct MacNoteTextEditor: NSViewRepresentable {
         var isFocused = false
         var imageSignature: [UUID: ObjectIdentifier] = [:]
         var hiddenSignature: Set<UUID> = []
+        var renderedPalette: AppSurfacePalette = .system
         var bodyTitleGapSignature: CGFloat = 0
         var hideCompletedChecklistItemsSignature = false
 
@@ -547,6 +550,8 @@ struct MacNoteTextEditor: NSViewRepresentable {
                 NativeNoteMotion.reflow(layer, scale: view.window?.backingScaleFactor ?? 1)
             }
             let display = NSMutableAttributedString(attributedString: presentation.attributed)
+            display.applySemanticColors(owner.surfaces)
+            renderedPalette = owner.surfaces
             (view as? TextView)?.installChecklistButtons(document, presentation: presentation, display: display,
                                                        accent: owner.checklistAccent)
             (view as? TextView)?.installChecklistReminderControls(document, presentation: presentation, display: display,
@@ -640,7 +645,7 @@ struct MacNoteTextEditor: NSViewRepresentable {
             if NativeNoteMotion.isEnabled, let layer = view.motionLayer {
                 NativeNoteMotion.reflow(layer, scale: view.window?.backingScaleFactor ?? 1)
             }
-            headingState.toggle(row: currentRow, in: document)
+            let toggled = headingState.toggle(row: currentRow, in: document)
             let next = LinkPresentation(document, collapsedHeadings: headingState.collapsedRows(in: document), compactLinks: !isFocused,
                                         bodyTitleGap: owner.bodyTitleGap,
                                         hideCompletedChecklistItems: owner.hideCompletedChecklistItems && !isFocused)
@@ -654,6 +659,7 @@ struct MacNoteTextEditor: NSViewRepresentable {
                 if let layer = button.layer { NativeNoteMotion.disclose(layer, expanding: expanding) }
             }
             if isFocused { reportSelection(view) }
+            if toggled { AppHaptics.play(.selection) }
         }
 
         func textView(_ textView: NSTextView, shouldChangeTextIn affectedCharRange: NSRange, replacementString: String?) -> Bool {
@@ -809,6 +815,12 @@ struct MacNoteTextEditor: NSViewRepresentable {
         return copy
     }
 
+    func editingAccent(_ color: Color?) -> Self {
+        var copy = self
+        copy.editingAccent = color.map(NSColor.init) ?? .controlAccentColor
+        return copy
+    }
+
     func checklistAccent(_ color: Color?) -> Self {
         var copy = self
         copy.checklistAccent = color.map(NSColor.init) ?? .controlAccentColor
@@ -937,7 +949,8 @@ struct MacNoteTextEditor: NSViewRepresentable {
                 || coordinator.bodyTitleGapSignature != bodyTitleGap || view.useSharedLinkCache != useSharedLinkCache
                 || coordinator.imageSignature != images.mapValues({ ObjectIdentifier($0) })
                 || coordinator.hiddenSignature != hiddenImages
-                || coordinator.hideCompletedChecklistItemsSignature != hideCompletedChecklistItems || checklistRemindersChanged {
+                || coordinator.hideCompletedChecklistItemsSignature != hideCompletedChecklistItems
+                || checklistRemindersChanged || coordinator.renderedPalette != surfaces {
                 coordinator.install(markdown, in: view)
             }
         }
@@ -963,7 +976,7 @@ struct MacNoteTextEditor: NSViewRepresentable {
                           let layout = view.layoutManager, let container = view.textContainer else { return }
                     let rects = NativeNoteMotion.noteRangeRects(displayedTarget, layout: layout, container: container,
                                                                origin: view.textContainerOrigin)
-                    NativeNoteMotion.highlight(rects, in: layer, color: checklistAccent.withAlphaComponent(0.28).cgColor)
+                    NativeNoteMotion.highlight(rects, in: layer, color: editingAccent.withAlphaComponent(0.28).cgColor)
                 }
             }
             coordinator.updating = true

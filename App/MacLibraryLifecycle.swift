@@ -9,12 +9,18 @@ final class MacLibraryLifecycle: NSObject, NSApplicationDelegate {
     )
 
     var library: LibraryModel?
+    private var dockIconAppearance: NSKeyValueObservation?
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         library?.startChecklistReminderNotifications()
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if let library { library.automaticBackup.start(library: library) }
+        MacDockIcon.refresh()
+        dockIconAppearance = NSApplication.shared.observe(\.effectiveAppearance) { _, _ in
+            Task { @MainActor in MacDockIcon.refresh() }
+        }
         Self.updateController.startUpdater()
     }
 

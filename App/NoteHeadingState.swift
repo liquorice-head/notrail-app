@@ -25,11 +25,13 @@ import SwiftUI
         })
     }
 
-    func toggle(row: Int, in document: MacNoteDocument) {
-        guard let section = NoteHeadingFolding.sections(in: document.source, excludingBodyTitle: document.excludesBodyTitle).first(where: { $0.heading.id == row }) else { return }
+    @discardableResult
+    func toggle(row: Int, in document: MacNoteDocument) -> Bool {
+        guard let section = NoteHeadingFolding.sections(in: document.source, excludingBodyTitle: document.excludesBodyTitle).first(where: { $0.heading.id == row }) else { return false }
         let key = token(section.key)
         if !collapsed.insert(key).inserted { collapsed.remove(key) }
         save()
+        return true
     }
 
     func reveal(rows: Set<Int>, in document: MacNoteDocument) {

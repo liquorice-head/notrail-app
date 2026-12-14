@@ -23,6 +23,7 @@ enum NoteOrganizationAction {
 final class LibraryModel {
     let disk: LibraryDisk
     let suggestions: LibrarySuggestions
+    let automaticBackup: AutomaticLibraryBackup
     private let shareInbox: ShareInbox?
     private(set) var snapshot = LibrarySnapshot()
     private(set) var ready = false
@@ -73,6 +74,7 @@ final class LibraryModel {
          checklistNotificationReportURL: URL? = nil) {
         self.disk = disk
         suggestions = LibrarySuggestions(disk: disk)
+        automaticBackup = AutomaticLibraryBackup(disk: disk)
         self.shareInbox = shareInbox
         self.allowsCloudSync = allowsCloudSync
         checklistNotifications = allowsChecklistNotifications
@@ -663,6 +665,11 @@ final class LibraryModel {
 
     func flushAll() {
         for id in Array(pending) { flush(id) }
+    }
+
+    func prepareBackupExport() -> Bool {
+        flushAll()
+        return ready && pending.isEmpty
     }
 
     func prepareForTermination() -> Bool {

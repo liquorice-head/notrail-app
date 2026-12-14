@@ -49,6 +49,7 @@ private struct SwipeUnderlay: View {
 }
 
 struct LibrarySwipeCard: ViewModifier {
+    @Environment(\.appSurfacePalette) private var surfaces
     @Environment(LibrarySwipeGroup.self) private var group
     @Environment(\.librarySwipeFrame) private var frame
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -105,6 +106,10 @@ struct LibrarySwipeCard: ViewModifier {
         let distance = visible
         let radius = min(AppLayout.cornerRadius, abs(distance))
         let action = showingPin ? pin : trash
+        let destructive = surfaces.color(for: .destructive)
+        let underlay = showingPin ? Color(red: 1, green: 0.8, blue: 0)
+            : (destructive ?? Color(red: 0.86, green: 0.17, blue: 0.20))
+        let iconColor: Color = showingPin ? .black : (destructive == nil ? .white : surfaces.workspace)
         return face
             .frame(maxWidth: .infinity, minHeight: minHeight, alignment: .leading)
             .accessibilityActions {
@@ -120,8 +125,7 @@ struct LibrarySwipeCard: ViewModifier {
             .offset(x: distance)
             .background {
                 if distance != 0 {
-                    SwipeUnderlay(offset: distance, radius: radius, color: showingPin
-                        ? Color(red: 1, green: 0.8, blue: 0) : Color(red: 0.86, green: 0.17, blue: 0.20))
+                    SwipeUnderlay(offset: distance, radius: radius, color: underlay)
                 }
             }
             .overlay(alignment: showingPin ? .leading : .trailing) {
@@ -129,7 +133,7 @@ struct LibrarySwipeCard: ViewModifier {
                     Button { invoke(action) } label: {
                         Image(systemName: action.icon)
                             .font(.system(size: 19, weight: .semibold))
-                            .foregroundStyle(showingPin ? Color.black : Color.white)
+                            .foregroundStyle(iconColor)
                             .frame(width: abs(distance))
                             .frame(maxHeight: .infinity)
                             .contentShape(.rect)

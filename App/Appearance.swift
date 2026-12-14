@@ -56,13 +56,13 @@ struct AppearanceSettings: View {
         get: { AppTheme(rawValue: library.appearance.theme) ?? .system },
         set: { value in library.updateAppearance { $0.theme = value.rawValue } }
     ) }
-    private var darkAppearance: Binding<DarkAppearance> { Binding(
-        get: { DarkAppearance(storedValue: library.appearance.darkAppearance) },
-        set: { value in library.updateAppearance { $0.darkAppearance = value.rawValue } }
+    private var darkAppearance: Binding<String> { Binding(
+        get: { AppAppearanceChoice.resolve(library.appearance.darkAppearance, dark: true).id },
+        set: { value in library.updateAppearance { $0.darkAppearance = value } }
     ) }
-    private var lightAppearance: Binding<LightAppearance> { Binding(
-        get: { LightAppearance(storedValue: library.appearance.lightAppearance) },
-        set: { value in library.updateAppearance { $0.lightAppearance = value.rawValue } }
+    private var lightAppearance: Binding<String> { Binding(
+        get: { AppAppearanceChoice.resolve(library.appearance.lightAppearance, dark: false).id },
+        set: { value in library.updateAppearance { $0.lightAppearance = value } }
     ) }
     private var accent: Binding<String> { Binding(
         get: { library.appearance.accent },
@@ -122,18 +122,18 @@ struct AppearanceSettings: View {
                 .accessibilityIdentifier("app-theme")
                 if theme.wrappedValue != .dark {
                     Picker("Light Appearance", selection: lightAppearance) {
-                        ForEach(LightAppearance.allCases) { Text($0.title).tag($0) }
+                        ForEach(AppAppearanceChoice.light) { Text($0.title).tag($0.id) }
                     }
                     .pickerStyle(.menu)
-                    .accessibilityValue(Text(lightAppearance.wrappedValue.title))
+                    .accessibilityValue(Text(AppAppearanceChoice.resolve(lightAppearance.wrappedValue, dark: false).title))
                     .accessibilityIdentifier("light-appearance")
                 }
                 if theme.wrappedValue != .light {
                     Picker("Dark Appearance", selection: darkAppearance) {
-                        ForEach(DarkAppearance.allCases) { Text($0.title).tag($0) }
+                        ForEach(AppAppearanceChoice.dark) { Text($0.title).tag($0.id) }
                     }
                     .pickerStyle(.menu)
-                    .accessibilityValue(Text(darkAppearance.wrappedValue.title))
+                    .accessibilityValue(Text(AppAppearanceChoice.resolve(darkAppearance.wrappedValue, dark: true).title))
                     .accessibilityIdentifier("dark-appearance")
                 }
                 Picker("Accent Color", selection: accent) {
@@ -158,6 +158,7 @@ struct AppearanceSettings: View {
                     get: { library.appearance.folderBackground },
                     set: { value in library.updateAppearance { $0.folderBackground = value } }
                 ))
+                AppIconSettingsLink()
             }
             #if os(iOS)
             if CHHapticEngine.capabilitiesForHardware().supportsHaptics {
@@ -312,6 +313,7 @@ extension Folder {
 }
 
 struct FolderSymbol: View {
+    @Environment(\.appSurfacePalette) private var surfaces
     var icon: String
     var tint: String?
 
@@ -322,7 +324,8 @@ struct FolderSymbol: View {
             } else {
                 Image(systemName: Self.validSymbol(icon) ? icon : "folder")
                     .symbolRenderingMode(.monochrome)
-                    .foregroundStyle(Palette.color(tint ?? "system").map { AnyShapeStyle($0) } ?? AnyShapeStyle(.tint))
+                    .foregroundStyle((Palette.color(tint ?? "system") ?? surfaces.color(for: .navigation))
+                        .map(AnyShapeStyle.init) ?? AnyShapeStyle(.tint))
             }
         }
         .accessibilityHidden(true)
@@ -351,6 +354,7 @@ struct FolderSymbol: View {
 }
 
 struct TagChip: View {
+    @Environment(\.appSurfacePalette) private var surfaces
     let tag: String
     var removable = false
 
@@ -364,6 +368,7 @@ struct TagChip: View {
     ]
 
     private var color: Color {
+        if let ink = surfaces.color(for: .metadata) { return ink }
         let hash = NoteTag.key(tag).unicodeScalars.reduce(UInt64(5_381)) { partial, scalar in
             partial &* 33 &+ UInt64(scalar.value)
         }
@@ -380,10 +385,11 @@ struct TagChip: View {
             }
         }
         .font(.caption.weight(.medium))
-        .foregroundStyle(.primary)
+        .foregroundStyle(surfaces.color(for: .metadata) ?? .primary)
         .padding(.horizontal, 9)
         .padding(.vertical, 5)
-        .background(color.opacity(0.38), in: RoundedRectangle(cornerRadius: AppLayout.cornerRadius))
+        .background(color.opacity(surfaces.color(for: .metadata) == nil ? 0.38 : 0.055),
+                    in: RoundedRectangle(cornerRadius: AppLayout.cornerRadius))
         .overlay { RoundedRectangle(cornerRadius: AppLayout.cornerRadius)
             .strokeBorder(color.opacity(0.7), lineWidth: 0.5) }
     }

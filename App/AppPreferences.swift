@@ -91,64 +91,42 @@ enum AppTheme: String, CaseIterable, Identifiable {
     #endif
 }
 
-enum DarkAppearance: String, CaseIterable, Identifiable {
-    case black, gray, dracula, solarized, material, nord
+@MainActor
+struct AppAppearanceChoice: Identifiable {
+    let id: String
+    let title: LocalizedStringKey
+    let palette: AppSurfacePalette
 
-    var id: Self { self }
-    var title: LocalizedStringKey {
-        switch self {
-        case .black: "Black"
-        case .gray: "Gray"
-        case .dracula: "Dracula"
-        case .solarized: "Solarized Dark"
-        case .material: "Material 3 Dark"
-        case .nord: "Nord"
-        }
+    static let dark = [
+        Self(id: "black", title: "Black", palette: .system),
+        Self(id: "gray", title: "Gray", palette: .darkGray),
+    ] + named(dark: true) + [
+        Self(id: "solarized", title: "Solarized Dark", palette: .solarizedDark),
+        Self(id: "material", title: "Material 3 Dark", palette: .materialDark),
+    ]
+
+    static let light = [
+        Self(id: "standard", title: "Default", palette: .system),
+    ] + named(dark: false) + [
+        Self(id: "solarized", title: "Solarized Light", palette: .solarizedLight),
+        Self(id: "material", title: "Material 3 Light", palette: .materialLight),
+    ]
+
+    static func resolve(_ id: String?, dark: Bool) -> Self {
+        let choices = dark ? Self.dark : Self.light
+        return choices.first { $0.id == id } ?? choices[0]
     }
 
-    var palette: AppSurfacePalette {
-        switch self {
-        case .black: .system
-        case .gray: .darkGray
-        case .dracula: .dracula
-        case .solarized: .solarizedDark
-        case .material: .materialDark
-        case .nord: .nord
+    private static func named(dark: Bool) -> [Self] {
+        AppThemePalette.all.filter { $0.isDark == dark }.map {
+            Self(id: $0.id, title: LocalizedStringKey($0.name), palette: .named($0))
         }
-    }
-
-    init(storedValue: String?) {
-        self = storedValue.flatMap(Self.init(rawValue:)) ?? .black
     }
 }
 
-enum LightAppearance: String, CaseIterable, Identifiable {
-    case standard, solarized, material
-
-    var id: Self { self }
-    var title: LocalizedStringKey {
-        switch self {
-        case .standard: "Default"
-        case .solarized: "Solarized Light"
-        case .material: "Material 3 Light"
-        }
-    }
-
-    var palette: AppSurfacePalette {
-        switch self {
-        case .standard: .system
-        case .solarized: .solarizedLight
-        case .material: .materialLight
-        }
-    }
-
-    init(storedValue: String?) {
-        self = storedValue.flatMap(Self.init(rawValue:)) ?? .standard
-    }
-}
-
-enum AppSurfacePalette {
-    case system, darkGray, dracula, solarizedLight, solarizedDark, materialLight, materialDark, nord
+enum AppSurfacePalette: Equatable {
+    case system, darkGray, solarizedLight, solarizedDark, materialLight, materialDark
+    case named(AppThemePalette, contrastBackdrop: UInt32? = nil)
 
     private struct Colors {
         let workspace: UInt32
@@ -160,13 +138,35 @@ enum AppSurfacePalette {
         switch self {
         case .system: nil
         case .darkGray: Colors(workspace: 0x262628, elevated: 0x303032, accent: nil)
-        case .dracula: Colors(workspace: 0x282A36, elevated: 0x383A4C, accent: 0xBD93F9)
         case .solarizedLight: Colors(workspace: 0xFDF6E3, elevated: 0xEEE8D5, accent: 0x146999)
         case .solarizedDark: Colors(workspace: 0x002B36, elevated: 0x073642, accent: 0x66B9EB)
         case .materialLight: Colors(workspace: 0xFFFBFE, elevated: 0xF3EDF7, accent: 0x6750A4)
         case .materialDark: Colors(workspace: 0x1C1B1F, elevated: 0x2B2930, accent: 0xD0BCFF)
-        case .nord: Colors(workspace: 0x2E3440, elevated: 0x3B4252, accent: 0x88C0D0)
+        case .named(let palette, _):
+            Colors(workspace: palette.background, elevated: palette.surface, accent: palette.color(for: .action))
         }
+    }
+
+    func color(for role: AppThemePalette.Role) -> Color? {
+        guard case .named(let palette, let contrastBackdrop) = self else { return nil }
+        return palette.color(for: role, on: contrastBackdrop).map(Self.color)
+    }
+
+    func forBackground(_ background: LibraryBackground?) -> Self {
+        guard case .named(let palette, _) = self, let background, background.style != .system,
+              background.style != .image, background.color.hasPrefix("#"), background.color.count == 7,
+              let rgb = UInt32(background.color.dropFirst(), radix: 16) else { return self }
+        return .named(palette, contrastBackdrop: rgb)
+    }
+
+    var contrastingMonochrome: Color? {
+        guard case .named(_, let background?) = self else { return nil }
+        return Self.color(AppThemePalette.contrastingMonochrome(on: background))
+    }
+
+    var hasSemanticColors: Bool {
+        if case .named = self { return true }
+        return false
     }
 
     var isCustom: Bool { self != .system }
@@ -204,8 +204,8 @@ extension EnvironmentValues {
 private struct AppSurfaceTheme: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
     let theme: AppTheme
-    let darkAppearance: DarkAppearance
-    let lightAppearance: LightAppearance
+    let darkAppearance: AppAppearanceChoice
+    let lightAppearance: AppAppearanceChoice
     let accent: Color?
 
     func body(content: Content) -> some View {
@@ -220,8 +220,8 @@ private struct AppSurfaceTheme: ViewModifier {
 }
 
 extension View {
-    func appTheme(_ theme: AppTheme, darkAppearance: DarkAppearance,
-                  lightAppearance: LightAppearance, accent: Color?) -> some View {
+    func appTheme(_ theme: AppTheme, darkAppearance: AppAppearanceChoice,
+                  lightAppearance: AppAppearanceChoice, accent: Color?) -> some View {
         modifier(AppSurfaceTheme(theme: theme, darkAppearance: darkAppearance,
                                  lightAppearance: lightAppearance, accent: accent))
             .appTheme(theme)

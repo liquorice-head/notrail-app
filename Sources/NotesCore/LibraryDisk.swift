@@ -52,14 +52,15 @@ public struct LibraryDisk: Sendable {
         try withLock { try readSnapshot(now: now) }
     }
 
-    func snapshotForBackup() throws -> (snapshot: LibrarySnapshot, damagedRecords: [String: Data]) {
+    func withBackupSnapshot<T>(_ body: (LibrarySnapshot, [String: Data]) throws -> T) throws -> T {
         try withLock {
             let snapshot = try readSnapshot(now: .now)
             var damagedRecords: [String: Data] = [:]
             for path in snapshot.damagedRecordPaths {
+                try Task.checkCancellation()
                 damagedRecords[path] = try Data(contentsOf: root.appending(path: path))
             }
-            return (snapshot, damagedRecords)
+            return try body(snapshot, damagedRecords)
         }
     }
 

@@ -15,6 +15,7 @@ struct LibraryBackupPreview: View {
     @State private var inspection: LibraryBackupInspection?
     @State private var busy = false
     @State private var message: String?
+    var selectedAutomaticArchive: CloudBackupArchive?
     #if os(macOS)
     @State private var applePickerShown = false
     #endif
@@ -24,16 +25,36 @@ struct LibraryBackupPreview: View {
     private var attachments: Int { library.snapshot.notes.reduce(0) { $0 + $1.attachments.count } }
 
     var body: some View {
+        if let selectedAutomaticArchive {
+            ZStack {
+                if let inspection { restoreSheet(inspection) }
+                else { ProgressView("Downloading backup…").padding(40) }
+            }
+            .task { await prepareCloudRestore(selectedAutomaticArchive) }
+            .onDisappear(perform: cleanupRestore)
+            .interactiveDismissDisabled(busy)
+            .alert("Restore Backup", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
+                Button("OK", role: .cancel) { if inspection == nil { dismiss() } }
+            } message: { Text(message ?? "") }
+        } else {
+            manualBackup
+        }
+    }
+
+    private var manualBackup: some View {
         NavigationStack {
             Form {
-                Section {
-                    SettingsActionRow("Export Entire Library", action: prepareExport)
-                    SettingsActionRow("Restore from Backup…") { importingBackup = true }
-                    #if os(macOS)
-                    SettingsActionRow("Import from Apple Notes") { applePickerShown = true }
-                    #endif
+                Section("Offline") {
+                    SettingsActionRow("Save Offline Copy…", action: prepareExport)
+                        .accessibilityIdentifier("library-backup-export")
+                    SettingsActionRow("Restore from File…") { importingBackup = true }
+                        .accessibilityIdentifier("library-backup-restore-file")
                 }
                 .disabled(busy)
+                AutomaticBackupSettings().disabled(busy)
+                #if os(macOS)
+                Section { appleNotesImportRow }.disabled(busy)
+                #endif
                 Section {
                     LabeledContent("Notes", value: activeNotes.formatted())
                     LabeledContent("Folders", value: folders.formatted())
@@ -48,11 +69,13 @@ struct LibraryBackupPreview: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
         #if os(macOS)
-        .frame(minWidth: 500, minHeight: 375)
+        .frame(minWidth: 500, minHeight: 560)
         #endif
         .fileExporter(isPresented: $exporting, document: exportDocument,
-                      contentType: .notrailBackup, defaultFilename: exportFilename) { result in
+                      contentTypes: [.notrailBackup], defaultFilename: exportFilename) { result in
             if case .failure(let error) = result { message = AppLocalization.message(for: error) }
+            cleanupExport()
+        } onCancellation: {
             cleanupExport()
         }
         .fileImporter(isPresented: $importingBackup, allowedContentTypes: [.notrailBackup]) { result in
@@ -73,6 +96,12 @@ struct LibraryBackupPreview: View {
         .overlay { if busy { ProgressView().padding(20).background(.regularMaterial, in: RoundedRectangle(cornerRadius: AppLayout.cornerRadius)) } }
     }
 
+    #if os(macOS)
+    private var appleNotesImportRow: some View {
+        SettingsActionRow("Import from Apple Notes") { applePickerShown = true }
+    }
+    #endif
+
     private func count(_ value: Int, _ label: LocalizedStringKey, symbol: String) -> some View {
         VStack(spacing: 5) {
             Image(systemName: symbol).font(.title3).foregroundStyle(.tint)
@@ -85,6 +114,10 @@ struct LibraryBackupPreview: View {
     }
 
     private func prepareExport() {
+        guard library.prepareBackupExport() else {
+            message = AppLocalization.message(for: CloudBackupArchiveStore.Failure.unsavedLibrary)
+            return
+        }
         busy = true
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -100,7 +133,7 @@ struct LibraryBackupPreview: View {
                     return package
                 }.value
                 exportRoot = temporary
-                let wrapper = try FileWrapper(url: package, options: .immediate)
+                let wrapper = try FileWrapper(url: package)
                 wrapper.preferredFilename = filename + ".notrailbackup"
                 exportDocument = LibraryBackupDocument(directory: wrapper)
                 exporting = true
@@ -140,9 +173,35 @@ struct LibraryBackupPreview: View {
         }
     }
 
+    private func prepareCloudRestore(_ archive: CloudBackupArchive) async {
+        let disk = library.disk
+        var downloaded: URL?
+        defer {
+            if let downloaded { try? FileManager.default.removeItem(at: downloaded.deletingLastPathComponent()) }
+        }
+        do {
+            let url = try await library.automaticBackup.store.download(archive)
+            downloaded = url
+            let preview = try await Task.detached(priority: .userInitiated) {
+                try LibraryBackup.inspect(url, against: disk)
+            }.value
+            try Task.checkCancellation()
+            restoreSource = url
+            inspection = preview
+            downloaded = nil
+        } catch is CancellationError {
+        } catch {
+            if !Task.isCancelled { message = AppLocalization.message(for: error) }
+        }
+    }
+
     private func cleanupRestore() {
         inspection = nil
-        if let restoreSource { try? FileManager.default.removeItem(at: restoreSource) }
+        if let restoreSource {
+            let ownedLocation = selectedAutomaticArchive == nil
+                ? restoreSource : restoreSource.deletingLastPathComponent()
+            try? FileManager.default.removeItem(at: ownedLocation)
+        }
         restoreSource = nil
     }
 
@@ -171,7 +230,7 @@ struct LibraryBackupPreview: View {
                     .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: AppLayout.cornerRadius))
                     Button("Restore New Items") { restore() }
                         .buttonStyle(.borderedProminent)
-                        .disabled(busy || preview.newNotes + preview.newFolders == 0)
+                        .disabled(busy || (preview.newNotes + preview.newFolders == 0 && !preview.appearanceWillRestore))
                     Text("Existing notes and folders are not overwritten.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
@@ -180,7 +239,15 @@ struct LibraryBackupPreview: View {
                 .frame(maxWidth: .infinity)
             }
             .navigationTitle("Restore Backup")
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { cleanupRestore() } } }
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") {
+                        cleanupRestore()
+                        if selectedAutomaticArchive != nil { dismiss() }
+                    }
+                    .disabled(busy)
+                }
+            }
         }
         #if os(macOS)
         .frame(width: 600, height: 510)
@@ -197,6 +264,10 @@ struct LibraryBackupPreview: View {
 
     private func restore() {
         guard let source = restoreSource else { return }
+        guard library.prepareBackupExport() else {
+            message = AppLocalization.message(for: CloudBackupArchiveStore.Failure.unsavedLibrary)
+            return
+        }
         busy = true
         let disk = library.disk
         Task {

@@ -361,3 +361,29 @@ import UIKit
         }
     }
 }
+
+
+extension NSMutableAttributedString {
+    /// The display string is replaced when the theme changes. The source document and explicit ink stay intact.
+    @MainActor
+    func applySemanticColors(_ palette: AppSurfacePalette) {
+        guard palette.hasSemanticColors, length > 0 else { return }
+        let text = palette.color(for: .text).map(NoteNativeColor.init)
+        let secondary = palette.color(for: .secondaryText).map(NoteNativeColor.init)
+        let link = palette.color(for: .link).map(NoteNativeColor.init)
+        enumerateAttributes(in: NSRange(location: 0, length: length)) { attributes, range, _ in
+            guard let original = attributes[.foregroundColor] as? NoteNativeColor else { return }
+            let ink = if attributes[.link] != nil,
+                         original == MacNoteDocument.linkColor || original == MacNoteDocument.textColor {
+                link
+            } else if original == MacNoteDocument.textColor {
+                text
+            } else if original == MacNoteDocument.secondaryTextColor {
+                secondary
+            } else {
+                nil as NoteNativeColor?
+            }
+            if let ink { addAttribute(.foregroundColor, value: ink, range: range) }
+        }
+    }
+}
