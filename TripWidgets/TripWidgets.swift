@@ -9,6 +9,9 @@ struct NotrailTripWidgets: WidgetBundle {
         TripPlanWidget()
         TripBookingWidget()
         NoteChecklistWidget()
+        #if os(iOS)
+        MeetingRecordingLiveActivity()
+        #endif
     }
 }
 

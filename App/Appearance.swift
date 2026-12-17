@@ -308,6 +308,7 @@ extension Folder {
     func displayName(in locale: Locale) -> String {
         if isInbox { return locale.localized("Inbox") }
         if isTrips { return locale.localized("Trips") }
+        if isMeetings { return locale.localized("Meetings") }
         return name
     }
 }

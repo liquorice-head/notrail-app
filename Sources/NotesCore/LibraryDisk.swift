@@ -191,6 +191,20 @@ public struct LibraryDisk: Sendable {
         return folder
     }
 
+    @discardableResult
+    public func ensureMeetingsFolder() throws -> Folder {
+        try withLock { try ensureStoredMeetingsFolder() }
+    }
+
+    private func ensureStoredMeetingsFolder() throws -> Folder {
+        let folder = Folder.meetings
+        let url = record(folder.id, in: foldersDirectory)
+        if try readIfPresent(Folder.self, from: url) != folder {
+            try write(folder, to: url)
+        }
+        return folder
+    }
+
     private func provisionRootInbox() throws -> [Folder] {
         let rootInbox = try ensureRootInbox()
         var stored = try readAll(Folder.self, in: foldersDirectory)
@@ -359,6 +373,54 @@ public struct LibraryDisk: Sendable {
             note.voiceOperationIDs = (note.voiceOperationIDs ?? []) + [job.id]
             do {
                 return (try saveNote(note), previous)
+            } catch {
+                if !existed { try? removeIfPresent(destination) }
+                throw error
+            }
+        }
+    }
+
+    /// Commit a user-initiated meeting and its audio together. The capture ID is
+    /// reused on retries, including after a process restart.
+    @discardableResult
+    public func saveMeetingRecording(id: UUID, title: String, audio: URL, transcript: String?,
+                                     language: String, body: String = "") throws -> Note {
+        try withLock {
+            let noteURL = record(id, in: notesDirectory)
+            if let current = try readIfPresent(Note.self, from: noteURL) {
+                guard current.voiceOperationIDs?.contains(id) == true else { throw Failure.conflict(current) }
+                return current
+            }
+            guard try readIfPresent(CloudLibraryItem.self, from: record(id, in: deletionsDirectory)) == nil,
+                  try audio.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+                throw Failure.missing
+            }
+            _ = try ensureStoredMeetingsFolder()
+
+            var attachment = Attachment(name: "Recording.m4a", type: "public.mpeg-4-audio")
+            attachment.id = id
+            let destination = attachmentURL(attachment)
+            let manager = FileManager.default
+            let existed = manager.fileExists(atPath: destination.path)
+            if existed {
+                guard manager.contentsEqual(atPath: audio.path, andPath: destination.path) else { throw Failure.missing }
+            } else {
+                try installCloudAttachment(audio, at: destination)
+            }
+
+            var note = Note(title: title, body: body, folderID: Folder.meetingsID)
+            note.id = id
+            var draft = VoiceDraft(attachmentID: attachment.id, language: language)
+            draft.isMeeting = true
+            if let transcript, !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                draft.transcript = transcript
+                draft.stage = .transcribed
+            }
+            note.attachments = [attachment]
+            note.voiceRecordings = [draft]
+            note.voiceOperationIDs = [id]
+            do {
+                return try saveNote(note)
             } catch {
                 if !existed { try? removeIfPresent(destination) }
                 throw error
@@ -936,6 +998,8 @@ public struct LibraryDisk: Sendable {
                 for var folder in freshFolders {
                     if folder.isTrips {
                         folder = .trips
+                    } else if folder.isMeetings {
+                        folder = .meetings
                     } else if folder.parentID == Folder.tripsID {
                         folder.parentID = nil
                         folder.sortOrder = nil
@@ -1159,6 +1223,10 @@ public struct LibraryDisk: Sendable {
                     _ = try ensureStoredTripsFolder()
                     return
                 }
+                if folder.isMeetings {
+                    _ = try ensureStoredMeetingsFolder()
+                    return
+                }
                 if folder.parentID == Folder.tripsID {
                     folder.parentID = nil
                     folder.sortOrder = nil
@@ -1331,6 +1399,7 @@ public struct LibraryDisk: Sendable {
                 if localVersion != incomingVersion {
                     if incomingInbox != nil { _ = try ensureRootInbox() }
                     if note.trip != nil { _ = try ensureStoredTripsFolder() }
+                    if note.folderID == Folder.meetingsID { _ = try ensureStoredMeetingsFolder() }
                     note.lastOpened = nil
                     note.revision = 1
                     if case .note(let previous) = local {

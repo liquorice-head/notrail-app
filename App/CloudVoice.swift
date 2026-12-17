@@ -101,6 +101,17 @@ enum CloudVoice {
         return try JSONDecoder().decode(VoiceCommand.self, from: Data(nonempty(result.text).utf8))
     }
 
+    static func transcribeMeeting(_ file: URL, language: String, key: String,
+                                  session: URLSession = .shared) async throws -> String {
+        let text = try await MeetingAudioParts.transcribe(file) { part in
+            guard UserDefaults.standard.bool(forKey: "meetingCloudTranscription") else { throw CancellationError() }
+            // A silent interval should not invalidate speech in the other parts.
+            do { return try await transcribe(part, language: language, key: key, session: session) }
+            catch Failure.empty { return "" }
+        }
+        return try nonempty(text)
+    }
+
     static func transcribe(_ file: URL, language: String, key: String,
                            session: URLSession = .shared) async throws -> String {
         struct Transcript: Decodable { let text: String }

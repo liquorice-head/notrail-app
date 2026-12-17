@@ -3,7 +3,13 @@ import AppKit
 import SwiftUI
 
 struct MacWindowTitleBar: NSViewRepresentable {
-    func makeNSView(context: Context) -> ClickView { ClickView() }
+    var onWindow: (NSWindow) -> Void = { _ in }
+
+    func makeNSView(context: Context) -> ClickView {
+        let view = ClickView()
+        view.onWindow = onWindow
+        return view
+    }
     func updateNSView(_ view: ClickView, context: Context) {}
 
     static func dismantleNSView(_ view: ClickView, coordinator: ()) {
@@ -11,6 +17,7 @@ struct MacWindowTitleBar: NSViewRepresentable {
     }
 
     final class ClickView: NSView {
+        var onWindow: (NSWindow) -> Void = { _ in }
         private var monitor: Any?
         private var frameBeforeFill: NSRect?
 
@@ -20,9 +27,10 @@ struct MacWindowTitleBar: NSViewRepresentable {
             super.viewDidMoveToWindow()
             stopMonitoring()
             frameBeforeFill = nil
-            guard window != nil else { return }
+            guard let window else { return }
+            onWindow(window)
             monitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseUp) { [weak self] event in
-                guard let self, let window, event.window === window, event.clickCount == 2,
+                guard let self, let window = self.window, event.window === window, event.clickCount == 2,
                       !event.modifierFlags.contains(.control), window.attachedSheet == nil,
                       !window.styleMask.contains(.fullScreen),
                       isTitleBarBackground(event.locationInWindow, in: window) else { return event }

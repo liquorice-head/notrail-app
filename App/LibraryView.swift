@@ -221,7 +221,7 @@ private struct FolderTree<Row: View>: View {
             #endif
             .tag(LibraryArea.folder(branch.id))
             .selectionDisabled(move == nil)
-            .moveDisabled(branch.folder.isInbox || branch.folder.isTrips)
+            .moveDisabled(branch.folder.isSystemFolder)
             // Keep child rows outside the disclosure row's swipe environment.
             if let children = branch.branches, expanded.contains(branch.id) {
                 FolderTree(branches: children, row: row, move: move, requestDelete: requestDelete,
@@ -271,7 +271,7 @@ private struct FolderSwipeActions: ViewModifier {
     let requestDelete: (Folder) -> Void
 
     @ViewBuilder func body(content: Content) -> some View {
-        if enabled && !folder.isInbox && !folder.isTrips {
+        if enabled && !folder.isSystemFolder {
             content.modifier(LibrarySwipeCard(
                 pin: LibrarySwipeAction(title: folder.isPinned ? "Unpin" : "Pin",
                                         icon: folder.isPinned ? "pin.slash.fill" : "pin.fill",
@@ -399,6 +399,8 @@ struct LibraryView: View {
     @State private var creatingTrip = false
     #if os(macOS)
     @Environment(\.openSettings) private var openSettings
+    @Environment(\.openWindow) private var openWindow
+    @State private var callNotifications = MacCallNotifications.shared
     #else
     @State private var settings = false
     #endif
@@ -407,6 +409,16 @@ struct LibraryView: View {
         get { library.voiceCapture }
         nonmutating set { library.voiceCapture = newValue }
     }
+    private enum MeetingPage: String, Identifiable {
+        case start, resume
+        var id: Self { self }
+    }
+
+    @State private var meetingPage: MeetingPage?
+    @State private var pendingMeetingOpen: UUID?
+    #if os(iOS)
+    @State private var meetingHoldTarget: MeetingHoldTarget?
+    #endif
     @State private var startupSelection = false
     #if os(macOS)
     @State private var librarySearchFocused = false
@@ -502,6 +514,7 @@ struct LibraryView: View {
         .onChange(of: scenePhase) { _, phase in
             #if os(iOS)
             if phase != .active {
+                cancelMeetingHold()
                 swipeGroup.active = nil
                 recording?.finishRecording()
             }
@@ -555,6 +568,12 @@ struct LibraryView: View {
         }
         .onOpenURL { url in
             guard url.scheme == "notesprototype" else { return }
+            #if os(iOS)
+            if url == MeetingRecordingActivityAttributes.openURL {
+                if meetingPage == nil, library.meetingCapture != nil { meetingPage = .resume }
+                return
+            }
+            #endif
             if let link = TripNavigationLink(url: url) {
                 library.tripNavigation = link
                 library.spotlightNote = link.tripID
@@ -576,6 +595,31 @@ struct LibraryView: View {
             if let action { performHomeScreenAction(action) }
         }
         #endif
+        #if os(macOS)
+        .task {
+            callNotifications.setLibraryPresenter { [openWindow] in
+                openWindow(id: MacCallNotifications.libraryWindowID)
+            }
+        }
+        .onChange(of: availableCallRequest, initial: true) { _, requestID in
+            guard requestID != nil, let request = callNotifications.takeRecordingRequest(),
+                  canStartCapture else { return }
+            library.meetingCapture = MeetingRecordingSession(library: library, callCandidate: request.candidate)
+            meetingPage = request.startsImmediately ? .start : .resume
+        }
+        #endif
+        .sheet(item: $meetingPage, onDismiss: closeMeeting) { page in
+            if let session = library.meetingCapture {
+                MeetingRecorderView(session: session, startsImmediately: page == .start, onOpenSaved: { id in
+                    pendingMeetingOpen = id
+                    meetingPage = nil
+                }, onClose: { meetingPage = nil })
+                #if os(iOS)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                #endif
+            }
+        }
         .sheet(item: $folderEditor) { FolderEditor(folder: $0) }
         .sheet(item: $folderToMove) { source in
             MoveSheet(movingFolder: source) { parent in
@@ -619,6 +663,11 @@ struct LibraryView: View {
                 .animation(reduceMotion ? nil : .spring(response: 0.42, dampingFraction: 0.86), value: recording?.id)
             }
         }
+        #if os(iOS)
+        .overlay {
+            if let target = meetingHoldTarget { MeetingHoldOverlay(target: target) }
+        }
+        #endif
         .fileImporter(isPresented: $importing, allowedContentTypes: [.markdown, .plainText, .folder], allowsMultipleSelection: true) { result in
             switch result {
             case .success(let urls):
@@ -1939,7 +1988,7 @@ struct LibraryView: View {
                 ForEach(children) { folder in
                     contentFolderRow(folder, collection: collection)
                         .modifier(folderRowTheme(collection))
-                        .moveDisabled(folder.isInbox || folder.isTrips)
+                        .moveDisabled(folder.isSystemFolder)
                 }
                 .onMove { moveFolders(children, from: $0, to: $1) }
             } header: {
@@ -2204,7 +2253,7 @@ struct LibraryView: View {
 
     private func moveFolders(_ folders: [Folder], from offsets: IndexSet, to destination: Int) {
         guard !offsets.isEmpty, destination >= 0, destination <= folders.count else { return }
-        let movable = folders.enumerated().filter { !$0.element.isInbox && !$0.element.isTrips }
+        let movable = folders.enumerated().filter { !$0.element.isSystemFolder }
         let moving = movable.filter { offsets.contains($0.offset) }.map(\.element)
         let remaining = movable.filter { !offsets.contains($0.offset) }
         let insertion = remaining.count { $0.offset < destination }
@@ -2272,7 +2321,7 @@ struct LibraryView: View {
     }
 
     private func folderTransfer(_ folder: Folder, row: FolderDropRow) -> LibraryRowTransfer {
-        LibraryRowTransfer(source: folder.isInbox || folder.isTrips ? nil : .folder(folder.id),
+        LibraryRowTransfer(source: folder.isSystemFolder ? nil : .folder(folder.id),
                            destination: folder.isTrips ? nil : dropDestination(for: folder.id, row: row),
                            highlightsDrop: placementFeedback?.placement == .folderDrop(folder.id, row: row))
     }
@@ -2303,9 +2352,9 @@ struct LibraryView: View {
     }
 
     private func canMoveFolder(_ id: UUID, to parent: UUID?) -> Bool {
-        guard let source = folder(id), !source.isInbox, !source.isTrips, source.parentID != parent else { return false }
+        guard let source = folder(id), !source.isSystemFolder, source.parentID != parent else { return false }
         guard let parent else { return true }
-        guard folder(parent)?.isInbox != true, parent != Folder.tripsID else { return false }
+        guard folder(parent)?.isSystemFolder == false else { return false }
         let path = library.snapshot.folderPath(to: parent)
         return !path.isEmpty && !path.contains { $0.id == id }
     }
@@ -2557,12 +2606,28 @@ struct LibraryView: View {
             ToolbarItem(placement: .confirmationAction) { finishLibraryEditingButton }
         } else {
             #if os(macOS)
-            ToolbarItemGroup(placement: .primaryAction) {
-                captureButtons
+            ToolbarItemGroup(placement: .primaryAction) { captureButtons }
+            if showVoiceCapture && targetFolder != Folder.tripsID && targetFolder != Folder.meetingsID {
+                ToolbarSpacer(.fixed, placement: .primaryAction)
+                ToolbarItem(placement: .primaryAction) {
+                    MeetingRecordingButton(identifier: "capture-meeting", action: beginMeeting)
+                        .disabled(!canStartCapture)
+                }
             }
             #else
-            ToolbarItemGroup(placement: desktop ? .primaryAction : .bottomBar) {
-                captureButtons
+            let placement: ToolbarItemPlacement = desktop ? .primaryAction : .bottomBar
+            if showVoiceCapture && targetFolder != Folder.tripsID && targetFolder != Folder.meetingsID {
+                ToolbarItem(placement: placement) {
+                    MeetingHoldMicrophone(onDictate: beginQuickDictation,
+                                          onReveal: { meetingHoldTarget = $0 },
+                                          onCancel: cancelMeetingHold,
+                                          onMeeting: beginMeeting)
+                        .disabled(!canStartCapture)
+                }
+                ToolbarSpacer(.fixed, placement: placement)
+                ToolbarItem(placement: placement) { newNoteCaptureButton }
+            } else {
+                ToolbarItemGroup(placement: placement) { captureButtons }
             }
             #endif
             if !sharesLibraryMenu {
@@ -2602,7 +2667,7 @@ struct LibraryView: View {
         Button("New Folder", systemImage: "folder.badge.plus") { folderEditor = Folder(name: "") }
             .accessibilityIdentifier("new-folder")
         #else
-        if !desktop, targetFolder.flatMap(folder)?.isInbox != true, targetFolder != Folder.tripsID {
+        if !desktop, targetFolder.flatMap(folder)?.isSystemFolder != true {
             Button("New Folder", systemImage: "folder.badge.plus") { folderEditor = Folder(name: "", parentID: targetFolder) }
                 .accessibilityIdentifier("new-folder")
         }
@@ -2630,22 +2695,76 @@ struct LibraryView: View {
         if targetFolder == Folder.tripsID {
             Button("New Trip", systemImage: "plus", action: makeNote)
                 .accessibilityIdentifier("new-trip")
+        } else if targetFolder == Folder.meetingsID {
+            MeetingRecordingButton(identifier: "start-folder-meeting", action: beginMeeting)
+                .disabled(!canStartCapture)
         } else {
+            #if os(macOS)
             if showVoiceCapture {
-                Button {
-                    AppHaptics.play(.selection)
-                    let note = currentVoiceNote
-                    let folder = note.flatMap { library.record($0)?.folderID } ?? targetFolder
-                    recording = VoiceCaptureSession(library: library, folder: folder, note: note)
-                } label: { Label("Voice Input", systemImage: "mic") }
-                .accessibilityIdentifier("capture-voice")
-                .disabled(recording != nil)
+                Button("Voice Input", systemImage: "mic", action: beginQuickDictation)
+                    .accessibilityIdentifier("capture-voice")
+                    .disabled(!canStartCapture)
             }
-            Button { makeNote() } label: {
-                Label("New Note", systemImage: "square.and.pencil")
-                    .foregroundStyle(surfaces.hasSemanticColors ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.foreground))
-            }
-            .disabled(recording != nil)
+            #endif
+            newNoteCaptureButton
+        }
+    }
+
+    private var newNoteCaptureButton: some View {
+        Button { makeNote() } label: {
+            Label("New Note", systemImage: "square.and.pencil")
+                .foregroundStyle(surfaces.hasSemanticColors ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.foreground))
+        }
+        .accessibilityIdentifier("capture-new-note")
+        .disabled(!canStartCapture)
+    }
+
+    private var canStartCapture: Bool { recording == nil && library.meetingCapture == nil }
+
+    #if os(macOS)
+    private var availableCallRequest: UUID? {
+        library.ready && scenePhase == .active && canStartCapture ? callNotifications.recordingRequest?.id : nil
+    }
+    #endif
+
+    #if os(iOS)
+    private func cancelMeetingHold() { meetingHoldTarget = nil }
+    #endif
+
+    private func beginQuickDictation() {
+        #if os(iOS)
+        cancelMeetingHold()
+        #endif
+        guard canStartCapture else { return }
+        AppHaptics.play(.selection)
+        let note = currentVoiceNote
+        let folder = note.flatMap { library.record($0)?.folderID } ?? targetFolder
+        recording = VoiceCaptureSession(library: library, folder: folder, note: note)
+    }
+
+    private func beginMeeting() {
+        #if os(iOS)
+        cancelMeetingHold()
+        #endif
+        guard canStartCapture else { return }
+        AppHaptics.play(.selection)
+        library.meetingCapture = MeetingRecordingSession(library: library)
+        #if os(macOS)
+        meetingPage = .resume
+        #else
+        meetingPage = .start
+        #endif
+    }
+
+    private func closeMeeting() {
+        if let session = library.meetingCapture, !session.requiresStopOrSave {
+            session.pausePlayback()
+            library.meetingCapture = nil
+        }
+        if let id = pendingMeetingOpen {
+            pendingMeetingOpen = nil
+            showFolder(Folder.meetingsID)
+            open(id)
         }
     }
 
@@ -2676,7 +2795,7 @@ struct LibraryView: View {
     }
 
     @ViewBuilder private func folderActions(_ folder: Folder) -> some View {
-        if !folder.isInbox && !folder.isTrips {
+        if !folder.isSystemFolder {
             Button(folder.isPinned ? "Unpin Across Library" : "Pin Across Library",
                    systemImage: folder.isPinned ? "pin.slash" : "pin") {
                 if library.setFolderPinned(!folder.isPinned, id: folder.id) { AppHaptics.play(.lightImpact) }
@@ -2803,7 +2922,7 @@ struct LibraryView: View {
         if settings { return false }
         #endif
         return library.ready && scenePhase == .active && !importing &&
-            folderEditor == nil && noteMove == nil
+            folderEditor == nil && noteMove == nil && library.meetingCapture == nil
     }
 
     private var readyQuickCapture: QuickNoteTarget? {

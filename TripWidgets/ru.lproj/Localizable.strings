@@ -1,4 +1,8 @@
 "Trip Plan" = "План поездки";
+"Meeting recording" = "Запись встречи";
+"Recording in progress" = "Идёт запись";
+"Recording paused" = "Запись на паузе";
+"Recording duration" = "Длительность записи";
 "See the checklist for your trip and complete items from the Home Screen." = "Смотрите план поездки и отмечайте выполненное прямо на экране «Домой».";
 "Next Booking" = "Ближайшая бронь";
 "See the next flight, train, check-in, or ticket for your trip." = "Ближайший рейс, поезд, заселение или билет в поездке.";

@@ -74,5 +74,7 @@
 	<true/>
 	<key>SUVerifyUpdateBeforeExtraction</key>
 	<true/>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>Record the caller’s audio when you start a call recording.</string>
 </dict>
 </plist>

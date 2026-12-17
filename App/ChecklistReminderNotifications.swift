@@ -200,6 +200,12 @@ final class ChecklistReminderNotifications: NSObject, UNUserNotificationCenterDe
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
                                              willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
         let identifier = notification.request.identifier
+        #if os(macOS)
+        if notification.request.content.categoryIdentifier == MacCallNotifications.category {
+            let present = await MacCallNotifications.shared.shouldPresent(identifier)
+            return present ? [.banner, .list] : []
+        }
+        #endif
         guard Self.isManaged(identifier) else { return [] }
         let fireDate = notification.request.content.userInfo["fireDate"] as? Double
         let shouldPresent = await MainActor.run {
@@ -221,6 +227,12 @@ final class ChecklistReminderNotifications: NSObject, UNUserNotificationCenterDe
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
                                              didReceive response: UNNotificationResponse) async {
         let request = response.notification.request
+        #if os(macOS)
+        if request.content.categoryIdentifier == MacCallNotifications.category {
+            await MacCallNotifications.shared.handleResponse(identifier: request.identifier, action: response.actionIdentifier)
+            return
+        }
+        #endif
         guard response.actionIdentifier == UNNotificationDefaultActionIdentifier,
               Self.isManaged(request.identifier),
               let rawID = request.content.userInfo["noteID"] as? String, let id = UUID(uuidString: rawID) else { return }

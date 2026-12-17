@@ -1,6 +1,192 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Microphone only": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Только микрофон" } } }
+    },
+    "Audio source": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Источник звука" } } }
+    },
+    "Microphone + %@": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Микрофон + %@" } } }
+    },
+    "All audio from the selected app will be recorded.": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Будет записан весь звук выбранного приложения." } } }
+    },
+    "Transcribed on this device": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Расшифровка на устройстве" } } }
+    },
+    "Audio will be sent to OpenAI for transcription.": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Аудио будет отправлено в OpenAI для расшифровки." } } }
+    },
+    "No call audio. Check the connection.": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Нет звука звонка. Проверьте подключение." } } }
+    },
+    "Live Activity unavailable. Recording continues.": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Live Activity недоступна. Запись продолжается." } } }
+    },
+    "No microphone signal. Check the input.": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Нет сигнала микрофона. Проверьте вход." } } }
+    },
+    "Recording interrupted. The available audio was saved.": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Запись прервана. Доступное аудио сохранено." } } }
+    },
+    "Transcribe meetings with OpenAI": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Расшифровывать встречи через OpenAI" } } }
+    },
+    "When enabled, meeting audio is sent to OpenAI, including when you retry transcription.": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "При включении аудио встреч отправляется в OpenAI, в том числе при повторной расшифровке." } } }
+    },
+    "Couldn’t finish the recording. The source files are kept on this device.": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Не удалось завершить запись. Исходные файлы сохранены на устройстве." } } }
+    },
+    "Suggest Call Recording": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Предлагать запись звонков" } } }
+    },
+    "Allow Notrail notifications in System Settings to receive call suggestions.": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Разрешите уведомления Notrail в Системных настройках, чтобы получать предложения записи звонков." } } }
+    },
+    "Preparing recording…": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Готовим запись…" } } }
+    },
+    "A call is already recording.": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Запись звонка уже идёт." } } }
+    },
+    "The call’s audio is no longer available.": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Звук звонка больше недоступен." } } }
+    },
+    "This call’s audio format isn’t supported.": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Формат звука этого звонка не поддерживается." } } }
+    },
+    "The call didn’t provide audio. Check System Audio Recording permissions.": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Звук звонка недоступен. Проверьте разрешение на запись системного звука." } } }
+    },
+    "The call’s audio changed while recording.": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Источник звука звонка изменился во время записи." } } }
+    },
+    "Couldn’t capture the audio from this call.": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Не удалось записать звук звонка." } } }
+    },
+    "Couldn’t combine the microphone and call audio.": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Не удалось объединить звук микрофона и звонка." } } }
+    },
+    "Record your microphone and audio from this browser?": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Записать микрофон и звук браузера?" } } }
+    },
+    "Record Call": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Записать звонок" } } }
+    },
+    "Record your microphone and the call audio?": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Записать микрофон и звук собеседников?" } } }
+    },
+    "Call in %@": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Звонок в %@" } } }
+    },
+    "Possible browser call": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Возможный звонок в браузере" } } }
+    },
+    "Call Audio": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Звук звонка" } } }
+    },
+    "Microphone": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Микрофон" } } }
+    },
+    "Saving recording…": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Сохраняем запись…" } } }
+    },
+    "The microphone was saved. Call audio was unavailable.": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Запись микрофона сохранена. Звук звонка недоступен." } } }
+    },
+    "Play Recording": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Воспроизвести запись"
+          }
+        }
+      }
+    },
+    "Stop Recording": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Остановить запись"
+          }
+        }
+      }
+    },
+    "Recording continues when you lock the screen.": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Запись продолжится при блокировке экрана."
+          }
+        }
+      }
+    },
+    "Recording in progress": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Идёт запись"
+          }
+        }
+      }
+    },
+    "Ready to record": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Готово к записи"
+          }
+        }
+      }
+    },
+    "Meeting Recording": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Запись встречи"
+          }
+        }
+      }
+    },
+    "Hold and slide toward the waveform to record a meeting": {
+      "localizations": {
+        "ru": { "stringUnit": { "state": "translated", "value": "Удерживайте микрофон и проведите к значку волны, чтобы начать запись встречи" } }
+      }
+    },
+    "Start Meeting Recording": {
+      "localizations": {
+        "ru": { "stringUnit": { "state": "translated", "value": "Начать запись встречи" } }
+      }
+    },
+    "Meetings": {
+      "localizations": {
+        "ru": { "stringUnit": { "state": "translated", "value": "Встречи" } }
+      }
+    },
+    "Meeting": {
+      "localizations": {
+        "ru": { "stringUnit": { "state": "translated", "value": "Встреча" } }
+      }
+    },
+    "Record Meeting": {
+      "localizations": {
+        "ru": { "stringUnit": { "state": "translated", "value": "Записать встречу" } }
+      }
+    },
+    "Open Meeting Note": {
+      "localizations": {
+        "ru": { "stringUnit": { "state": "translated", "value": "Открыть заметку о встрече" } }
+      }
+    },
     "Pending Changes": {
       "extractionState": "manual",
       "localizations": {

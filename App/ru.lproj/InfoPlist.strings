@@ -1,7 +1,7 @@
 "CFBundleDisplayName" = "Notrail";
 "CFBundleName" = "Notrail";
 "NSFaceIDUsageDescription" = "Открывать защищённые заметки с помощью Face ID.";
-"NSMicrophoneUsageDescription" = "Создавать голосовые черновики.";
+"NSMicrophoneUsageDescription" = "Записывать голосовые заметки и встречи.";
 "NSLocationWhenInUseUsageDescription" = "Показывать ваше местоположение на картах поездок и предлагать документы и заметки, которые могут пригодиться рядом с вами. Notrail использует геопозицию, пока приложение открыто.";
 "NSLocationUsageDescription" = "Показывать ваше местоположение на картах поездок и предлагать документы и заметки, которые могут пригодиться рядом с вами. Notrail использует геопозицию, пока приложение открыто.";
 "NSCameraUsageDescription" = "Делать фотографии и прикреплять их к заметкам.";
@@ -9,3 +9,4 @@
 "NSAppleEventsUsageDescription" = "Показывать выбранные заметки из Apple Notes перед импортом в Notrail.";
 "New Note" = "Новая заметка";
 "Voice Note" = "Голосовая заметка";
+"NSAudioCaptureUsageDescription" = "Записывать звук собеседников после запуска записи звонка.";

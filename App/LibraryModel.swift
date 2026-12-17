@@ -33,6 +33,7 @@ final class LibraryModel {
     var voiceBusy = Set<UUID>()
     var voiceStatus: [UUID: String] = [:]
     var voiceCapture: VoiceCaptureSession?
+    var meetingCapture: MeetingRecordingSession?
     var voiceRecordingToReveal: UUID?
     var voiceRecordingTranscriptStatus: [NoteVoiceRecordingID: VoiceRecordingTranscriptStatus] = [:]
     var voiceRecordingInsertion: NoteEditHistory.RecordingInsertion?
@@ -196,6 +197,10 @@ final class LibraryModel {
             snapshot = loaded
             suggestions.replaceNotes(loaded.notes)
             ready = true
+            Task {
+                await MeetingRecovery.restore(in: self)
+                await resumeMeetingTranscriptions()
+            }
             checklistNotifications?.replaceNotes(with: loaded.notes)
             #if os(macOS)
             if allowsCloudSync {
@@ -291,6 +296,10 @@ final class LibraryModel {
         do { _ = try disk.ensureTripsFolder() }
         catch is DecodingError {
             // The snapshot will report the damaged record without replacing it.
+        }
+        do { _ = try disk.ensureMeetingsFolder() }
+        catch is DecodingError {
+            // Report damaged records through the same snapshot as the Trips folder.
         }
         var shareError: String?
         do { try inbox?.drain(into: disk) }
@@ -568,6 +577,19 @@ final class LibraryModel {
         put(saved)
         indexNote(saved)
         return saved.id
+    }
+
+    func saveMeetingRecording(id: UUID, title: String, audio: URL, language: String, body: String = "") throws -> UUID {
+        flush(id)
+        guard !pending.contains(id) else { throw VoiceFailure.saving }
+        let note = try disk.saveMeetingRecording(id: id, title: title, audio: audio, transcript: nil,
+                                                 language: language, body: body)
+        if !snapshot.folders.contains(where: \.isMeetings) { putFolder(try disk.ensureMeetingsFolder()) }
+        if record(id) != note {
+            put(note)
+            indexNote(note)
+        }
+        return note.id
     }
 
     func saveVoiceRecordingTranscript(_ transcript: String, attachmentID: UUID, noteID: UUID) throws {

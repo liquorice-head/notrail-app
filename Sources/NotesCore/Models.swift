@@ -24,12 +24,15 @@ public struct Folder: Codable, Identifiable, Equatable, Sendable {
     public var isInbox: Bool { systemInbox == true }
     public static let tripsID = UUID(uuidString: "A6E4AB95-BA82-46F4-9CF5-D40261FBA4C4")!
     public var isTrips: Bool { id == Self.tripsID }
-    public var isSystemFolder: Bool { isInbox || isTrips }
+    public static let meetingsID = UUID(uuidString: "F6CC6532-35B2-4287-A741-228B5C2D686A")!
+    public var isMeetings: Bool { id == Self.meetingsID }
+    public var isSystemFolder: Bool { isInbox || isTrips || isMeetings }
     var isRetiredInbox: Bool { isInbox && parentID != nil }
 
     public static func orderedBefore(_ lhs: Self, _ rhs: Self) -> Bool {
         if lhs.isInbox != rhs.isInbox { return lhs.isInbox }
         if lhs.isTrips != rhs.isTrips { return lhs.isTrips }
+        if lhs.isMeetings != rhs.isMeetings { return lhs.isMeetings }
         if lhs.sortOrder != rhs.sortOrder {
             return (lhs.sortOrder ?? .max) < (rhs.sortOrder ?? .max)
         }
@@ -48,6 +51,12 @@ public struct Folder: Codable, Identifiable, Equatable, Sendable {
     static var trips: Self {
         var folder = Self(name: "Trips", icon: "suitcase.rolling")
         folder.id = tripsID
+        return folder
+    }
+
+    static var meetings: Self {
+        var folder = Self(name: "Meetings", icon: "waveform")
+        folder.id = meetingsID
         return folder
     }
 
@@ -125,6 +134,8 @@ public struct VoiceDraft: Codable, Equatable, Sendable {
     public var language: String
     public var stage: Stage = .recorded
     public var transcript: String?
+    /// Preserved when a meeting is moved or duplicated. Older recordings had no origin flag.
+    public var isMeeting: Bool?
 
     public init(attachmentID: UUID, language: String) {
         self.attachmentID = attachmentID

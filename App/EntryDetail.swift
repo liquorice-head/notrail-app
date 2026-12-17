@@ -1666,12 +1666,13 @@ struct EntryDetail: View {
 
     private var recordVoiceAction: some View {
         Button("Record Voice", systemImage: "mic", action: openVoiceRecording)
-            .disabled(library.voiceCapture != nil)
+            .disabled(library.voiceCapture != nil || library.meetingCapture != nil)
             .accessibilityIdentifier("record-note-voice")
     }
 
     private func openVoiceRecording() {
-        guard library.voiceCapture == nil, let note = library.record(id), note.allowsVoiceRecording else { return }
+        guard library.voiceCapture == nil, library.meetingCapture == nil,
+              let note = library.record(id), note.allowsVoiceRecording else { return }
         endEditing()
         editorPanel = nil
         AppHaptics.play(.selection)

@@ -154,10 +154,27 @@ enum VoiceTranscriber {
     }
 }
 
+private final class MeetingRecorderDelegate: NSObject, AVAudioRecorderDelegate, Sendable {
+    private let failure: @MainActor @Sendable () -> Void
+
+    init(failure: @escaping @MainActor @Sendable () -> Void) { self.failure = failure }
+
+    func audioRecorderEncodeErrorDidOccur(_ recorder: AVAudioRecorder, error: Error?) {
+        Task { @MainActor in failure() }
+    }
+
+    func audioRecorderDidFinishRecording(_ recorder: AVAudioRecorder, successfully flag: Bool) {
+        // A normal stop disconnects the delegate before closing the file.
+        Task { @MainActor in failure() }
+    }
+}
+
 @MainActor @Observable
 final class Recorder {
     var recording = false
     private var recorder: AVAudioRecorder?
+    @ObservationIgnored private var recordingDelegate: MeetingRecorderDelegate?
+    var isRecording: Bool { recorder?.isRecording == true }
     private(set) var file: URL?
     private var playbackSuspension: UUID?
 
@@ -167,7 +184,7 @@ final class Recorder {
         return CGFloat(pow(10, Double(recorder.averagePower(forChannel: 0)) / 30))
     }
 
-    func start() async throws {
+    func start(at destination: URL? = nil, onFailure: (@MainActor @Sendable () -> Void)? = nil) async throws {
         #if os(iOS)
         let allowed = await AVAudioApplication.requestRecordPermission()
         #else
@@ -182,11 +199,21 @@ final class Recorder {
             try session.setCategory(.record, mode: .default)
             try session.setActive(true)
             #endif
-            let url = URL.temporaryDirectory.appending(component: UUID().uuidString).appendingPathExtension("m4a")
-            let recorder = try AVAudioRecorder(url: url, settings: [
+            let url = destination ?? URL.temporaryDirectory.appending(component: UUID().uuidString).appendingPathExtension("m4a")
+            // PCM in CAF can be read after an interruption even when the encoder never closed.
+            let settings: [String: Any] = url.pathExtension == "caf" ? [
+                AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 44_100,
+                AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 16,
+                AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false
+            ] : [
                 AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 44_100,
                 AVNumberOfChannelsKey: 1, AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue,
-            ])
+            ]
+            let recorder = try AVAudioRecorder(url: url, settings: settings)
+            if let onFailure {
+                recordingDelegate = MeetingRecorderDelegate(failure: onFailure)
+                recorder.delegate = recordingDelegate
+            }
             recorder.isMeteringEnabled = true
             guard recorder.record() else { throw VoiceFailure.recording }
             self.recorder = recorder
@@ -202,6 +229,8 @@ final class Recorder {
         #if os(iOS)
         let deactivateSession = playbackSuspension != nil
         #endif
+        recorder?.delegate = nil
+        recordingDelegate = nil
         recorder?.stop()
         recorder = nil
         recording = false
@@ -1064,16 +1093,18 @@ extension LibraryModel {
               let note = record(id.note), note.allowsVoiceRecording,
               let draft = note.voiceRecordings?.first(where: { $0.attachmentID == id.attachment && $0.stage == .recorded }),
               let attachment = note.attachments.first(where: { $0.id == id.attachment }) else { return }
+        beginMeetingTranscription(note: note, draft: draft)
         voiceRecordingTranscriptStatus[id] = .transcribing
         do {
             let text: String
-            text = try await VoiceTranscriber.transcribe(disk.attachmentURL(attachment), language: draft.language,
-                                                         prepareLanguage: true)
+            text = try await transcribeAttachedAudio(note: note, draft: draft, attachment: attachment)
             try Task.checkCancellation()
             guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw VoiceFailure.noText }
             try saveVoiceRecordingTranscript(text, attachmentID: id.attachment, noteID: id.note)
             voiceRecordingTranscriptStatus[id] = nil
+            finishMeetingTranscription(id)
         } catch {
+            if !Task.isCancelled { finishMeetingTranscription(id) }
             voiceRecordingTranscriptStatus[id] = Task.isCancelled ? nil : .failed(VoiceProcessingMessage.error(error).text)
         }
     }
@@ -1132,6 +1163,7 @@ extension LibraryModel {
     }
 
     func resumeVoiceProcessing(prepareLanguage: Bool = false) async {
+        await resumeMeetingTranscriptions()
         let pending = snapshot.activeNotes.filter { $0.voice?.stage == .recorded }
         for note in pending {
             guard !Task.isCancelled else { return }

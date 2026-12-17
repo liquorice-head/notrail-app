@@ -13,6 +13,10 @@ final class MacLibraryLifecycle: NSObject, NSApplicationDelegate {
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         library?.startChecklistReminderNotifications()
+        MacCallNotifications.shared.configure { [weak self] in
+            guard let library = self?.library, library.ready else { return false }
+            return library.voiceCapture == nil && library.meetingCapture == nil && !NoteAudioPlayback.activity.isRecording
+        }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -22,9 +26,15 @@ final class MacLibraryLifecycle: NSObject, NSApplicationDelegate {
             Task { @MainActor in MacDockIcon.refresh() }
         }
         Self.updateController.startUpdater()
+        Task { await MacCallNotifications.shared.resume() }
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        Task { await MacCallNotifications.shared.resume() }
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if library?.meetingCapture?.requiresStopOrSave == true { return .terminateCancel }
         // Commit IME and control editing before flushing the durable note store.
         if let text = sender.keyWindow?.firstResponder as? NSTextView, text.hasMarkedText() { text.unmarkText() }
         sender.keyWindow?.makeFirstResponder(nil)
@@ -40,6 +50,7 @@ final class MacLibraryLifecycle: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        MacCallNotifications.shared.stopMonitoring()
         _ = library?.prepareForTermination()
     }
 }

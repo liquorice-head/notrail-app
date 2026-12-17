@@ -25,6 +25,9 @@ struct NotesPrototypeApp: App {
     }
 
     init() {
+        #if os(iOS)
+        MeetingRecordingSession.endAbandonedActivities()
+        #endif
         appDelegate.library = Self.sharedLibrary
         // A CloudKit wake can launch the process without activating a window.
         Self.sharedLibrary.startCloudSync()
@@ -34,43 +37,50 @@ struct NotesPrototypeApp: App {
         return LibraryModel(shareInbox: ShareInbox.shared(), allowsCloudSync: true, allowsChecklistNotifications: true)
     }
 
-    private var window: some Scene {
-        WindowGroup("Notrail") {
-            Group {
-                LibraryView()
-            }
-                #if os(macOS)
-                .background { MacWindowTitleBar() }
-                #endif
-                .environment(library)
-                .environment(\.locale, AppLocalization.locale)
-                .appTheme(theme, darkAppearance: darkAppearance, lightAppearance: lightAppearance,
-                          accent: Palette.color(accent))
-                .modifier(TripWidgetsLifecycle(library: library))
-                .modifier(NoteChecklistWidgetLifecycle(library: library))
-                .onChange(of: showSuggestions, initial: true) { _, visible in
-                    library.suggestions.configure(enabled: visible, foreground: scenePhase == .active)
-                }
-                .onChange(of: scenePhase, initial: true) { _, phase in
-                    library.suggestions.configure(enabled: showSuggestions, foreground: phase == .active)
-                    if phase == .active { library.reconcileChecklistReminderNotifications() }
-                    #if os(iOS)
-                    library.automaticBackup.setActive(phase == .active)
-                    if phase == .background { library.finishChecklistReminderNotificationChangesInBackground() }
-                    #endif
-                }
-                .onContinueUserActivity(CSSearchableItemActionType) { activity in
-                    if let id = activity.userInfo?[CSSearchableItemActivityIdentifier] as? String {
-                        library.spotlightNote = UUID(uuidString: id)
-                    }
-                }
+    private var libraryContent: some View {
+        Group {
+            LibraryView()
         }
-        .commands {
-            NoteKeyboardCommands()
-            #if os(macOS)
-            NotePasteCommands()
+        #if os(macOS)
+        .background {
+            MacWindowTitleBar { MacCallNotifications.shared.registerLibraryWindow($0) }
+        }
+        #endif
+        .environment(library)
+        .environment(\.locale, AppLocalization.locale)
+        .appTheme(theme, darkAppearance: darkAppearance, lightAppearance: lightAppearance,
+                  accent: Palette.color(accent))
+        .modifier(TripWidgetsLifecycle(library: library))
+        .modifier(NoteChecklistWidgetLifecycle(library: library))
+        .onChange(of: showSuggestions, initial: true) { _, visible in
+            library.suggestions.configure(enabled: visible, foreground: scenePhase == .active)
+        }
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            library.suggestions.configure(enabled: showSuggestions, foreground: phase == .active)
+            if phase == .active { library.reconcileChecklistReminderNotifications() }
+            #if os(iOS)
+            library.automaticBackup.setActive(phase == .active)
+            if phase == .background { library.finishChecklistReminderNotificationChangesInBackground() }
             #endif
         }
+        .onContinueUserActivity(CSSearchableItemActionType) { activity in
+            if let id = activity.userInfo?[CSSearchableItemActivityIdentifier] as? String {
+                library.spotlightNote = UUID(uuidString: id)
+            }
+        }
+    }
+
+    private var window: some Scene {
+        #if os(macOS)
+        WindowGroup("Notrail", id: MacCallNotifications.libraryWindowID) { libraryContent }
+            .commands {
+                NoteKeyboardCommands()
+                NotePasteCommands()
+            }
+        #else
+        WindowGroup("Notrail") { libraryContent }
+            .commands { NoteKeyboardCommands() }
+        #endif
     }
 
     var body: some Scene {

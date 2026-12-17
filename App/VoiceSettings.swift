@@ -6,16 +6,38 @@ struct VoiceSettings: View {
     @AppStorage("showVoiceCapture") private var showCapture = true
     @AppStorage("voiceLanguage") private var language = VoiceLanguage.russian
     @AppStorage("voiceAutoFormat") private var automatic = false
+    @AppStorage("meetingCloudTranscription") private var meetingCloud = false
     @State private var installingLanguage = false
     @State private var checkingLanguage = true
     @State private var offlineReady = false
     @State private var installationProgress: Progress?
     @State private var installationMessage: String?
+    #if os(macOS)
+    @State private var callNotifications = MacCallNotifications.shared
+    #endif
 
     var body: some View {
         Section("Voice Recording Section") {
             Toggle("Voice Note Button", isOn: $showCapture)
                 .accessibilityIdentifier("show-voice-capture")
+            #if os(macOS)
+            Toggle("Suggest Call Recording", isOn: Binding(
+                get: { callNotifications.enabled },
+                set: { enabled in Task { await callNotifications.setEnabled(enabled) } }
+            ))
+            .disabled(callNotifications.requestingAuthorization)
+            .accessibilityIdentifier("suggest-call-recording")
+            if callNotifications.authorizationUnavailable {
+                Text("Allow Notrail notifications in System Settings to receive call suggestions.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            #endif
+            Toggle(isOn: $meetingCloud) {
+                Text("Transcribe meetings with OpenAI")
+                Text("When enabled, meeting audio is sent to OpenAI, including when you retry transcription.")
+            }
+            .accessibilityIdentifier("meeting-cloud-transcription")
             Picker("Speech Language", selection: $language) {
                 ForEach(VoiceLanguage.allCases) { item in Text(item.title).tag(item) }
             }
