@@ -23,17 +23,20 @@ struct MeetingProcessButton: View {
             .buttonStyle(.borderless)
             .accessibilityIdentifier("meeting-reprocess")
             .confirmationDialog("Process Meeting", isPresented: $choosing, titleVisibility: .visible) {
-                Button("Summary and speakers with OpenAI") {
-                    Task { await library.reprocessMeeting(id, cloud: true) }
+                Button("Summary with a local model") {
+                    Task { await library.reprocessMeeting(id, request: .localSummary) }
                 }
-                if draft.meetingAnalysis?.isLocal != false {
+                Button("Summary and speakers with OpenAI") {
+                    Task { await library.reprocessMeeting(id, request: .openAI) }
+                }
+                if draft.meetingAnalysis?.isLocal != false, draft.meetingAnalysis?.hasSummary != true {
                     Button("Transcript on this device") {
-                        Task { await library.reprocessMeeting(id, cloud: false) }
+                        Task { await library.reprocessMeeting(id, request: .device) }
                     }
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("OpenAI receives the recording and transcript for this meeting only. API charges apply. Existing results are replaced only after success.")
+                Text("The local model uses the saved transcript or transcribes on this device. Choosing OpenAI sends audio and text for this meeting only. API charges apply.")
             }
         }
     }
@@ -44,7 +47,7 @@ struct MeetingProcessingStatus: View {
     let id: NoteVoiceRecordingID
 
     var body: some View {
-        if let progress = library.meetingProgress[id], progress.count > 0 {
+        if let progress = library.meetingProgress[id] {
             if progress.part >= progress.count {
                 ProgressView("Preparing summary…")
             } else {
@@ -73,7 +76,7 @@ struct MeetingDetail: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            if !analysis.isLocal {
+            if analysis.hasSummary {
                 Picker("Meeting View", selection: $mode) {
                     Text("Summary").tag(0)
                     Text("Transcript").tag(1)
@@ -84,7 +87,7 @@ struct MeetingDetail: View {
             } else {
                 Text("Transcript").font(.headline).accessibilityAddTraits(.isHeader)
             }
-            if mode == 0 && !analysis.isLocal {
+            if mode == 0 && analysis.hasSummary {
                 summary
             } else {
                 transcript

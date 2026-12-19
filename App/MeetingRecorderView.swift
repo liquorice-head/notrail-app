@@ -1,3 +1,4 @@
+import NotesCore
 import SwiftUI
 
 struct MeetingRecordingButton: View {
@@ -17,7 +18,11 @@ struct MeetingRecorderView: View {
     let onOpenSaved: (UUID) -> Void
     let onClose: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @AppStorage("meetingCloudTranscription") private var cloud = false
+    @AppStorage(AISettings.revisionKey) private var processingRevision = 0
+    private var cloud: Bool {
+        _ = processingRevision
+        return AISettings.engine(.meetings) == .openAI
+    }
     @State private var showTranscript = false
 
     var body: some View {
@@ -90,7 +95,7 @@ struct MeetingRecorderView: View {
                     .font(.callout).foregroundStyle(.orange)
                     .multilineTextAlignment(.center).padding(.horizontal, 18).padding(.bottom, 12)
             }
-            if cloud && !busy {
+            if cloud && !busy && (!active || session.cloudAllowedAtStart) {
                 Text("Audio and text will be sent to OpenAI for a transcript and summary.")
                     .font(.footnote).foregroundStyle(.secondary)
                     .multilineTextAlignment(.center).padding(.horizontal, 18).padding(.bottom, 10)
@@ -161,14 +166,16 @@ struct MeetingRecorderView: View {
             #endif
             switch session.transcriptionStatus {
             case .transcribing:
-                ProgressView("Transcribing…")
+                if session.isPreparingSummary { ProgressView("Preparing summary…") }
+                else { ProgressView("Transcribing…") }
             case .failed(let message):
                 Text(verbatim: message).foregroundStyle(.secondary)
             case nil:
-                if let transcript = session.transcript {
-                    DisclosureGroup("Transcript", isExpanded: $showTranscript) {
-                        Text(verbatim: transcript).textSelection(.enabled)
-                    }
+                EmptyView()
+            }
+            if let transcript = session.transcript {
+                DisclosureGroup("Transcript", isExpanded: $showTranscript) {
+                    Text(verbatim: transcript).textSelection(.enabled)
                 }
             }
             if session.canRetryFinalization {

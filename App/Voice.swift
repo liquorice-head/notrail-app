@@ -30,7 +30,7 @@ enum VoiceFailure: LocalizedError {
         case .missingAPIKey: "Add an OpenAI key in Voice Settings or choose on-device transcription."
         case .noText: "No speech was recognized. Your recording was saved."
         case .saving: "Couldn’t save the recording. Try again."
-        case .unsupportedFormatting: "Enable cloud formatting in Settings for this language."
+        case .unsupportedFormatting: "System formatting is unavailable for this language. Choose another model in Settings."
         }
     }
 }
@@ -41,6 +41,7 @@ enum VoiceProcessingMessage {
     private static let clarify = "Specify what to add and where."
 
     static func error(_ error: any Error) -> (key: String, text: String) {
+        if let ai = error as? AIError { return (ai.key, ai.localizedDescription) }
         let source = error.localizedDescription
         if let localized = localized(source) { return (source, localized) }
         if let failure = error as? VoiceCommand.Failure, case .clarification(let question) = failure {
@@ -75,13 +76,13 @@ enum VoiceProcessingMessage {
 }
 
 enum VoiceTranscriber {
+    @MainActor
     static func transcribe(_ url: URL, language: String, prepareLanguage: Bool) async throws -> String {
-        let key = VoiceKey.load()
-        if VoicePreferences.source(hasAPIKey: key != nil) == .openAI {
-            guard let key else { throw VoiceFailure.missingAPIKey }
-            return try await VoiceOfflineFallback.recover(enabled: VoicePreferences.offlineFallbackEnabled) {
+        if AISettings.engine(.voice) == .openAI {
+            guard let key = VoiceKey.load() else { throw VoiceFailure.missingAPIKey }
+            return try await VoiceOfflineFallback.recover(enabled: VoicePreferences.offlineFallbackEnabled) { @Sendable in
                 try await CloudVoice.transcribe(url, language: language, key: key)
-            } local: {
+            } local: { @Sendable in
                 try await text(from: url, language: language)
             }
         }
@@ -438,6 +439,7 @@ final class VoiceCaptureSession: Identifiable {
             try await processAttachment(job)
             return
         }
+        let engine = AISettings.engine(.voice)
         if library.voiceOperationResult(job.id) == nil {
             background?.update(0, subtitle: "Transcribing recording")
             if transcript.isEmpty {
@@ -448,14 +450,20 @@ final class VoiceCaptureSession: Identifiable {
             }
             background?.update(1, subtitle: "Understanding command")
             if self.job?.command == nil {
-                let command = try await services.interpret(transcript, clarification, library, folder, note, language.rawValue)
+                // Never switch an in-flight dictation to a newly enabled cloud engine.
+                let command: VoiceCommand
+                if engine == AISettings.engine(.voice) {
+                    command = try await services.interpret(transcript, clarification, library, folder, note, language.rawValue)
+                } else {
+                    command = VoiceCommand(kind: .create_note, body: transcript)
+                }
                 try Task.checkCancellation()
                 self.job?.command = command
                 try persist()
             }
         }
         guard let command = self.job?.command else { throw VoiceFailure.saving }
-        try await apply(command)
+        try await apply(command, engine: engine)
     }
 
     private func processAttachment(_ job: VoiceCaptureJob) async throws {
@@ -501,7 +509,7 @@ final class VoiceCaptureSession: Identifiable {
         resultExcerpt = transcript.isEmpty ? AppLocalization.text("Audio saved for transcription.") : excerpt(transcript)
     }
 
-    private func apply(_ command: VoiceCommand) async throws {
+    private func apply(_ command: VoiceCommand, engine: AIEngine) async throws {
         guard let job else { throw VoiceFailure.recording }
         try Task.checkCancellation()
         background?.update(2, subtitle: "Saving result")
@@ -523,9 +531,9 @@ final class VoiceCaptureSession: Identifiable {
         recorder.clear()
         completed = true
         summarize(command)
-        background?.update(3, subtitle: "Formatting note")
-        if command.kind == .create_note, let resultID,
+        if command.kind == .create_note, let resultID, engine != .off, AISettings.engine(.voice) == engine,
            UserDefaults.standard.bool(forKey: "voiceAutoFormat") {
+            background?.update(3, subtitle: "Formatting note")
             await library.formatVoice(resultID)
             summarize(command)
         }
@@ -589,7 +597,7 @@ final class VoiceCaptureSession: Identifiable {
             job?.transcript = transcript
             try persist()
             run(processing: true) {
-                try await self.apply(command)
+                try await self.apply(command, engine: AISettings.engine(.voice))
                 if self.transcript.isEmpty {
                     self.resultHeading = AppLocalization.text("Voice draft saved")
                     self.resultExcerpt = AppLocalization.text("Audio saved for transcription.")
@@ -969,6 +977,7 @@ enum VoiceRecordingTranscriptStatus: Equatable {
 
 struct VoiceDraftSection: View {
     @Environment(LibraryModel.self) private var library
+    @AppStorage(AISettings.revisionKey) private var processingRevision = 0
     let id: UUID
     let draft: VoiceDraft
     let attachment: NotesCore.Attachment?
@@ -1024,7 +1033,7 @@ struct VoiceDraftSection: View {
                         Text(isOriginal ? LocalizedStringKey("Original Transcript") : LocalizedStringKey("Transcript"))
                     }
                     .accessibilityIdentifier("voice-transcript-disclosure")
-                    if isOriginal && draft.stage == .transcribed {
+                    if isOriginal && draft.stage == .transcribed && AISettings.engine(.voice) != .off {
                         Button("Format Note", systemImage: "wand.and.stars") {
                             Task { await library.formatVoice(id) }
                         }
@@ -1085,8 +1094,10 @@ extension LibraryModel {
         voiceBusy.insert(id)
         voiceStatus[id] = nil
         do {
+            let engine = AISettings.engine(.voice)
             let url = disk.attachmentURL(attachment)
             let text = try await VoiceTranscriber.transcribe(url, language: draft.language, prepareLanguage: prepareLanguage)
+            try Task.checkCancellation()
             guard record(id)?.voice == draft else { voiceBusy.remove(id); return }
             edit(id) {
                 $0.voice?.transcript = text
@@ -1095,7 +1106,8 @@ extension LibraryModel {
             }
             flush(id)
             voiceBusy.remove(id)
-            if UserDefaults.standard.bool(forKey: "voiceAutoFormat") { await formatVoice(id) }
+            if engine != .off, AISettings.engine(.voice) == engine,
+               UserDefaults.standard.bool(forKey: "voiceAutoFormat") { await formatVoice(id) }
         } catch {
             voiceBusy.remove(id)
             if !Task.isCancelled { voiceStatus[id] = VoiceProcessingMessage.error(error).text }
@@ -1128,9 +1140,11 @@ extension LibraryModel {
     }
 
     func formatVoice(_ id: UUID) async {
-        guard !voiceBusy.contains(id), let note = record(id), let draft = note.voice,
+        let engine = AISettings.engine(.voice)
+        guard engine != .off, !voiceBusy.contains(id), let note = record(id), note.isActive,
+              note.sealed == nil, let draft = note.voice,
               draft.stage == .transcribed, let text = draft.transcript else { return }
-        guard note.body == text else {
+        guard note.body.utf8.elementsEqual(text.utf8) else {
             voiceStatus[id] = AppLocalization.text("The text has already been edited manually.")
             return
         }
@@ -1138,14 +1152,18 @@ extension LibraryModel {
         voiceStatus[id] = nil
         defer { voiceBusy.remove(id) }
         do {
-            let formatted = try await formattedVoice(text, language: draft.language)
+            let formatted = try await formattedVoice(text, language: draft.language, engine: engine)
             try Task.checkCancellation()
-            guard let current = record(id), current.body == text, current.voice == draft else { return }
+            guard AISettings.engine(.voice) == engine,
+                  let current = record(id), current.isActive, current.sealed == nil,
+                  current.body.utf8.elementsEqual(text.utf8), current.voice == draft else { return }
             let lines = formatted.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "\n", maxSplits: 1)
             guard let first = lines.first, !first.isEmpty else { throw VoiceFailure.noText }
             edit(id) {
                 if first.hasPrefix("# "), lines.count == 2 {
-                    if VoiceDraftTitle.matches($0.title) { $0.title = String(first.dropFirst(2)) }
+                    if $0.title == note.title, $0.title.isEmpty || VoiceDraftTitle.matches($0.title) {
+                        $0.title = String(first.dropFirst(2))
+                    }
                     $0.body = lines[1].trimmingCharacters(in: .whitespacesAndNewlines)
                 } else {
                     $0.body = formatted
@@ -1158,38 +1176,41 @@ extension LibraryModel {
         }
     }
 
-    private func formattedVoice(_ transcript: String, language: String) async throws -> String {
-        func localFormat() async throws -> String {
-            let model = SystemLanguageModel.default
-            guard model.isAvailable, model.supportsLocale(Locale(identifier: language)) else {
-                throw VoiceFailure.unsupportedFormatting
+    private func formattedVoice(_ transcript: String, language: String, engine: AIEngine) async throws -> String {
+        func format(using provider: AIEngine) async throws -> String {
+            if provider == .system {
+                let model = SystemLanguageModel.default
+                guard model.isAvailable, model.supportsLocale(Locale(identifier: language)) else {
+                    throw VoiceFailure.unsupportedFormatting
+                }
             }
-            let session = LanguageModelSession(instructions: CloudVoice.instructions)
-            return try await session.respond(to: transcript).content
+            return try await AIProcessing.generate(instructions: CloudVoice.instructions, text: transcript,
+                                                   engine: provider, maxTokens: 4096)
         }
-        if let key = VoiceKey.load() {
-            do {
-                return try await CloudVoice.format(transcript, token: key, model: VoicePreferences.model,
-                                                   effort: VoicePreferences.effort)
-            } catch {
-                guard VoicePreferences.offlineFallbackEnabled,
-                      VoiceOfflineFallback.isConnectivityFailure(error) else { throw error }
-                return try await localFormat()
-            }
+        do {
+            return try await format(using: engine)
+        } catch {
+            guard engine == .openAI, VoicePreferences.offlineFallbackEnabled,
+                  VoiceOfflineFallback.isConnectivityFailure(error) else { throw error }
+            return try await format(using: .system)
         }
-        return try await localFormat()
     }
 
     func resumeVoiceProcessing(prepareLanguage: Bool = false) async {
         await resumeMeetingTranscriptions()
+        // Don't retry formatting twice during one pass if generation fails
+        // immediately after a new transcription.
+        let engine = AISettings.engine(.voice)
+        let transcribed = snapshot.activeNotes.filter { $0.voice?.stage == .transcribed && $0.body == $0.voice?.transcript }
         let pending = snapshot.activeNotes.filter { $0.voice?.stage == .recorded }
         for note in pending {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, AISettings.engine(.voice) == engine else { return }
             await transcribeVoice(note.id, prepareLanguage: prepareLanguage)
         }
-        guard UserDefaults.standard.bool(forKey: "voiceAutoFormat") else { return }
-        for note in snapshot.activeNotes where note.voice?.stage == .transcribed && note.body == note.voice?.transcript {
-            guard !Task.isCancelled else { return }
+        guard engine != .off else { return }
+        for note in transcribed {
+            guard !Task.isCancelled, AISettings.engine(.voice) == engine,
+                  UserDefaults.standard.bool(forKey: "voiceAutoFormat") else { return }
             await formatVoice(note.id)
         }
     }

@@ -1,4 +1,5 @@
 #if os(macOS)
+import NotesCore
 import SwiftUI
 
 struct MacMenuContent: View {
@@ -9,7 +10,11 @@ struct MacMenuContent: View {
     let show: (MacMenuAction) -> Void
     @State private var hovering = ""
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @AppStorage("meetingCloudTranscription") private var cloud = false
+    @AppStorage(AISettings.revisionKey) private var processingRevision = 0
+    private var cloud: Bool {
+        _ = processingRevision
+        return AISettings.engine(.meetings) == .openAI
+    }
 
     private var voice: VoiceCaptureSession? {
         guard let voice = library.voiceCapture, voice.recorder.recording else { return nil }

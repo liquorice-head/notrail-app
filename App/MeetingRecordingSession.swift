@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import NotesCore
 import Observation
 #if os(iOS)
 import ActivityKit
@@ -18,6 +19,7 @@ final class MeetingRecordingSession {
 
     private(set) var warning: String?
     private var interrupted = false
+    private(set) var cloudAllowedAtStart = false
     private var recovery: MeetingRecovery?
     @ObservationIgnored private var monitoring: Task<Void, Never>?
     @ObservationIgnored private var lastMicSignal = Date()
@@ -93,6 +95,11 @@ final class MeetingRecordingSession {
         library?.voiceRecordingTranscriptStatus[.init(note: id, attachment: id)]
     }
 
+    var isPreparingSummary: Bool {
+        guard let progress = library?.meetingProgress[.init(note: id, attachment: id)] else { return false }
+        return progress.part >= progress.count
+    }
+
     var transcript: String? {
         library?.record(id)?.voiceRecordings?.first(where: { $0.attachmentID == id })?.transcript
     }
@@ -104,6 +111,7 @@ final class MeetingRecordingSession {
             return
         }
 
+        cloudAllowedAtStart = AISettings.engine(.meetings) == .openAI
         phase = .starting
         errorMessage = nil
         let isRussian = AppLocalization.locale.language.languageCode?.identifier == "ru"
@@ -272,7 +280,7 @@ final class MeetingRecordingSession {
             let stored = library.disk.attachmentURL(attachment)
             guard stored != audioURL, FileManager.default.fileExists(atPath: stored.path) else { throw VoiceFailure.saving }
             if let draft = note.voiceRecordings?.first(where: { $0.attachmentID == id }) {
-                library.beginMeetingTranscription(note: note, draft: draft)
+                library.beginMeetingTranscription(note: note, draft: draft, forceLocal: !cloudAllowedAtStart)
             }
             savedMeetingID = savedID
             errorMessage = interrupted ? AppLocalization.text("Recording interrupted. The available audio was saved.") : nil

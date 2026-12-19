@@ -10,7 +10,7 @@ extension LibraryModel {
     }
 
     private var permitsCloudMeetings: Bool {
-        UserDefaults.standard.bool(forKey: "meetingCloudTranscription")
+        AISettings.engine(.meetings) == .openAI
     }
 
     func beginMeetingTranscription(note: Note, draft: VoiceDraft, forceLocal: Bool = false) {
@@ -41,39 +41,52 @@ extension LibraryModel {
         }
     }
 
-    enum MeetingRequest { case automatic, device, openAI }
+    enum MeetingRequest { case automatic, device, localSummary, openAI }
 
     /// One-time processing does not change the preference for future meetings.
-    func reprocessMeeting(_ id: NoteVoiceRecordingID, cloud: Bool) async {
+    func reprocessMeeting(_ id: NoteVoiceRecordingID, request: MeetingRequest) async {
         guard let note = record(id.note), note.allowsVoiceRecording,
               let draft = note.voiceRecordings?.first(where: { $0.attachmentID == id.attachment }),
               draft.isMeeting == true || id.attachment == id.note,
-              cloud || draft.meetingAnalysis?.isLocal != false,
+              request != .device || (draft.meetingAnalysis?.isLocal != false && draft.meetingAnalysis?.hasSummary != true),
               let attachment = note.attachments.first(where: { $0.id == id.attachment }) else { return }
-        await processMeeting(id, note: note, draft: draft, attachment: attachment, request: cloud ? .openAI : .device)
+        await processMeeting(id, note: note, draft: draft, attachment: attachment, request: request)
     }
 
     func processMeeting(_ id: NoteVoiceRecordingID, note: Note, draft: VoiceDraft, attachment: Attachment,
                         request: MeetingRequest) async {
         guard meetingJobs[id] == nil, voiceRecordingTranscriptStatus[id] != .transcribing else { return }
         let automatic = request == .automatic
+        let engine = AISettings.engine(.meetings)
+        if automatic && engine == .off {
+            finishMeetingTranscription(id)
+            return
+        }
+        let summarizeLocally = automatic ? engine == .local : request == .localSummary
         let upload = automatic ? permitsCloudMeetings && unfinishedMeetings[note.id.uuidString] == true : request == .openAI
         let url = disk.attachmentURL(attachment)
         let progress: @Sendable (Int, Int) -> Void = { [weak self] elapsed, total in
             Task { @MainActor in
                 guard let self, self.meetingJobs[id] != nil else { return }
+                guard self.meetingProgress[id]?.count != 0 else { return }
                 self.meetingProgress[id] = (elapsed, total)
             }
         }
         voiceRecordingTranscriptStatus[id] = .transcribing
-        let job = Task<MeetingAnalysis, Error> {
+        let job = Task<MeetingAnalysis, Error> { @MainActor in
+            if summarizeLocally {
+                if let previous = draft.meetingAnalysis, !previous.turns.isEmpty { return previous }
+                if let text = draft.transcript, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    return MeetingAnalysis(turns: [.init(start: 0, speaker: "", text: text)], isLocal: true)
+                }
+            }
             guard FileManager.default.fileExists(atPath: url.path) else { throw VoiceFailure.missingAudio }
             if upload, let key = VoiceKey.load() {
                 do {
                     return try await MeetingAnalysisService.analyze(
                         url, language: draft.language, key: key, model: VoicePreferences.model,
                         progress: progress, permitsUpload: {
-                            !automatic || UserDefaults.standard.bool(forKey: "meetingCloudTranscription")
+                            !automatic || AISettings.engine(.meetings) == .openAI
                         })
                 } catch {
                     guard automatic, VoicePreferences.offlineFallbackEnabled,
@@ -97,13 +110,41 @@ extension LibraryModel {
             } onCancel: { job.cancel() }
             try Task.checkCancellation()
             guard !job.isCancelled else { throw CancellationError() }
-            try saveMeetingResult(analysis, replacing: draft, noteID: id.note)
+            if summarizeLocally {
+                var source = draft
+                if draft.transcript?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false,
+                   draft.meetingAnalysis == nil {
+                    // Commit recognition first so a model download failure or cancellation never loses the transcript.
+                    try saveMeetingResult(analysis, replacing: draft, noteID: id.note)
+                    source.isMeeting = true
+                    source.meetingAnalysis = analysis
+                    source.transcript = analysis.transcript
+                    source.stage = .transcribed
+                }
+                meetingProgress[id] = (0, 0)
+                let summaryJob = Task<MeetingAnalysis, Error> {
+                    try await LocalMeetingSummary.generate(from: analysis, language: draft.language)
+                }
+                meetingJobs[id] = summaryJob
+                let result = try await withTaskCancellationHandler {
+                    try await summaryJob.value
+                } onCancel: {
+                    summaryJob.cancel()
+                }
+                try Task.checkCancellation()
+                guard !summaryJob.isCancelled else { throw CancellationError() }
+                try saveMeetingResult(result, replacing: source, noteID: id.note)
+            } else {
+                try saveMeetingResult(analysis, replacing: draft, noteID: id.note)
+            }
             voiceRecordingTranscriptStatus[id] = nil
             finishMeetingTranscription(id)
         } catch {
             if !Task.isCancelled { finishMeetingTranscription(id) }
+            let message = error is AIError || error is LocalMeetingSummary.Failure
+                ? error.localizedDescription : VoiceProcessingMessage.error(error).text
             voiceRecordingTranscriptStatus[id] = Task.isCancelled || error is CancellationError
-                ? nil : .failed(VoiceProcessingMessage.error(error).text)
+                ? nil : .failed(message)
         }
     }
 }

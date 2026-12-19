@@ -1,6 +1,168 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "System processing": {
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "System" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Система" } }
+      }
+    },
+    "Apple Intelligence couldn’t process this text. Check availability and language.": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Apple Intelligence не удалось обработать текст. Проверьте доступность функции и язык." } } }
+    },
+    "Audio and text will be sent to OpenAI. API charges apply. This replaces individual feature settings.": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Аудио и текст будут отправляться в OpenAI. Запросы к API платные. Отдельные настройки функций будут сброшены." } } }
+    },
+    "Changing the main mode resets individual choices. Speaker identification requires OpenAI.": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Смена общего режима сбросит настройки функций. Для разделения голосов нужен OpenAI." } } }
+    },
+    "Couldn’t download the model. Check your connection and free storage.": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Не удалось скачать модель. Проверьте подключение и свободное место." } } }
+    },
+    "Couldn’t remove the model.": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Не удалось удалить модель." } } }
+    },
+    "Download": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Скачать" } } }
+    },
+    "Download a local model in Model and features first.": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Сначала скачайте локальную модель в разделе «Модель и функции»." } } }
+    },
+    "Download a model to process text locally. Speech can still be transcribed on this device.": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Скачайте модель для локальной обработки текста. Распознавание речи на устройстве доступно и без неё." } } }
+    },
+    "Download model?": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Скачать модель?" } } }
+    },
+    "Download required": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Нужна загрузка" } } }
+    },
+    "Features": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Функции" } } }
+    },
+    "Features set to OpenAI send audio or text to OpenAI.": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Функции, для которых выбран OpenAI, отправляют туда аудио или текст." } } }
+    },
+    "Insufficient device memory": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Недостаточно оперативной памяти" } } }
+    },
+    "Local AI": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Локальный ИИ" } } }
+    },
+    "Local AI is unavailable on this device.": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Локальный ИИ недоступен на этом устройстве." } } }
+    },
+    "Local model": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Локальная модель" } } }
+    },
+    "Local models": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Локальные модели" } } }
+    },
+    "Meeting summaries": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Итоги встреч" } } }
+    },
+    "Model Actions": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Действия с моделью" } } }
+    },
+    "Model and features": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Модель и функции" } } }
+    },
+    "No changes suggested.": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Нет предложенных правок." } } }
+    },
+    "Original text": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Исходный текст" } } }
+    },
+    "Preparing suggested edits…": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Подготовка правок…" } } }
+    },
+    "Processing": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Обработка" } } }
+    },
+    "Processing settings changed. Try again.": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Настройки обработки изменились. Повторите попытку." } } }
+    },
+    "Proofreading": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Корректура" } } }
+    },
+    "Remove Download": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Удалить модель" } } }
+    },
+    "Remove downloaded model?": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Удалить скачанную модель?" } } }
+    },
+    "Send the note text to OpenAI for editing? API charges apply.": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Отправить текст заметки в OpenAI для редактирования? Запрос платный." } } }
+    },
+    "Send to OpenAI": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Отправить в OpenAI" } } }
+    },
+    "Speech and text processing": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Обработка речи и текста" } } }
+    },
+    "Speech and text processing runs on this device.": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Речь и текст обрабатываются на устройстве." } } }
+    },
+    "Suggested edits": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Предложенные правки" } } }
+    },
+    "Summary with a local model": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Итоги с локальной моделью" } } }
+    },
+    "System formatting is unavailable for this language. Choose another model in Settings.": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Системное форматирование недоступно для этого языка. Выберите другую модель в настройках." } } }
+    },
+    "Text formatting": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Форматирование" } } }
+    },
+    "The local model couldn’t produce a complete summary. Your transcript is unchanged.": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Локальная модель не смогла составить полные итоги. Расшифровка сохранена без изменений." } } }
+    },
+    "The local model is busy. Try again when processing finishes.": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Локальная модель занята. Повторите попытку после завершения обработки." } } }
+    },
+    "The local model uses the saved transcript or transcribes on this device. Choosing OpenAI sends audio and text for this meeting only. API charges apply.": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Локальная модель использует сохранённую расшифровку или создаёт её на устройстве. Если выбрать OpenAI, аудио и текст этой встречи будут отправлены в OpenAI. Запрос платный." } } }
+    },
+    "The model didn’t return a complete response.": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Модель выдала неполный ответ." } } }
+    },
+    "The model files failed verification. Download the model again.": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Файлы модели не прошли проверку. Скачайте модель заново." } } }
+    },
+    "The proposed changes could damage the note structure. No edits were applied.": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Предложенные правки могут нарушить структуру заметки. Изменения не применены." } } }
+    },
+    "The text is too long for the selected model.": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Текст слишком длинный для выбранной модели." } } }
+    },
+    "There is no editable prose in this note.": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "В заметке нет текста для обработки." } } }
+    },
+    "There isn’t enough memory to run this model.": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Недостаточно оперативной памяти для запуска этой модели." } } }
+    },
+    "This feature will send audio or text to OpenAI. API charges apply.": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "При использовании этой функции аудио или текст будут отправляться в OpenAI. Запросы к API платные." } } }
+    },
+    "This note changed. Reopen it to review the latest text.": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Заметка изменилась. Откройте её заново, чтобы проверить актуальный текст." } } }
+    },
+    "Use OpenAI": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Использовать OpenAI" } } }
+    },
+    "Use OpenAI for all features?": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Использовать OpenAI для всех функций?" } } }
+    },
+    "Use OpenAI for this feature?": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Использовать OpenAI для этой функции?" } } }
+    },
+    "Voice notes": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Голосовые заметки" } } }
+    },
+    "Your note stays unchanged until you apply the edits.": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Заметка изменится только после применения правок." } } }
+    },
     "New Voice Note": {"localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Новая голосовая заметка"}}}},
     "Open Notrail": {"localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Открыть Notrail"}}}},
     "Speaker name": {"localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Имя участника"}}}},

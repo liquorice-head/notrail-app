@@ -72,6 +72,7 @@ struct AppearanceSettings: View {
     @AppStorage(AppHaptics.preference) private var haptics = true
     #endif
     @AppStorage(CloudLibrary.preference) private var syncNotesWithiCloud = false
+    @State private var processing = ProcessingSettingsState()
     @State private var cloudStatus = CloudSyncStatus()
     @State private var retryingCloudSync = false
     @State private var backupPreviewShown = false
@@ -111,7 +112,7 @@ struct AppearanceSettings: View {
             #if os(macOS)
             NotrailMCPSettings()
             #endif
-            VoiceAPISettings()
+            ProcessingSettings(state: processing)
             VoiceSettings()
             Section("Appearance") {
                 Picker("Theme", selection: theme) {
@@ -188,6 +189,7 @@ struct AppearanceSettings: View {
             if surfaces.isCustom { surfaces.workspace.ignoresSafeArea() }
         }
         .navigationTitle("Settings")
+        .sheet(isPresented: $processing.showDetail) { ModelSettings(state: processing) }
         .task(id: syncNotesWithiCloud) {
             guard syncNotesWithiCloud else {
                 cloudStatus = CloudSyncStatus()

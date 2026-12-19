@@ -51,7 +51,7 @@ enum CloudVoice {
     }
 
     static func format(_ transcript: String, token: String, model: String,
-                       effort: VoiceReasoningEffort, session: URLSession = .shared) async throws -> String {
+                       effort: VoiceReasoningEffort, instructions: String = CloudVoice.instructions, session: URLSession = .shared) async throws -> String {
         var request = authorized("responses", token: token)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")

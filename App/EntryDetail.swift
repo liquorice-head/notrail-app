@@ -88,6 +88,7 @@ struct EntryDetail: View {
     @State private var pendingClipboardAttachments: [Attachment] = []
     @State private var drawingExport = NoteDrawingExport()
     @State private var canvasEdit: NoteCanvasEdit?
+    @State private var aiRequest: NoteAIRequest?
     @State private var editHistory = NoteEditHistory()
     @State private var selection = AttributedTextSelection()
     @State private var editingLink = false
@@ -291,6 +292,7 @@ struct EntryDetail: View {
             find?.search(query)
         }
         .onChange(of: library.isUnlocked(id)) { wasUnlocked, isUnlocked in
+            aiRequest = nil
             attachmentActionTask?.cancel()
             linkPreviewExpansion.removeAll()
             if wasUnlocked && !isUnlocked {
@@ -311,6 +313,7 @@ struct EntryDetail: View {
             }
         }
         .onChange(of: id) { previous, _ in
+            aiRequest = nil
             checklistReminderSelection = nil
             tableSession.clear()
             closeSpeechPresentation()
@@ -370,6 +373,16 @@ struct EntryDetail: View {
 
     private var attachmentContent: some View {
         editorContent
+        .sheet(item: $aiRequest) { request in
+            NoteAIReview(request: request) { body in
+                guard aiRequest?.id == request.id, request.noteID == id,
+                      let note = library.editableNote(id), canReviewText(note),
+                      NoteEditHistory.Text(note) == request.source else { return false }
+                guard updateText({ $0.body = body }) != nil else { return false }
+                library.flush(id)
+                return true
+            }
+        }
         .sheet(item: $frontMatterDraft) { draft in
             #if os(iOS)
             let compact = horizontalSizeClass == .compact
@@ -2737,9 +2750,33 @@ struct EntryDetail: View {
             .accessibilityIdentifier("presenter")
     }
 
+    private func canReviewText(_ note: Note) -> Bool {
+        note.id == id && note.isActive && note.sealed == nil && !library.isUnlocked(id)
+            && note.board == nil && note.trip == nil && note.hasIncompleteFrontMatter != true
+            && !note.body.isEmpty
+    }
+
+    private func reviewText(_ feature: AIFeature) {
+        endEditing()
+        closeFind()
+        let engine = AISettings.engine(feature)
+        guard engine != .off, let note = library.editableNote(id), canReviewText(note) else { return }
+        aiRequest = NoteAIRequest(noteID: id, source: .init(note), feature: feature, engine: engine)
+    }
+
     @ViewBuilder private func noteEditingActions(_ note: Note) -> some View {
         if note.board == nil {
             Section {
+                if canReviewText(note) {
+                    if AISettings.engine(.proofreading) != .off {
+                        Button("Proofreading", systemImage: "text.badge.checkmark") { reviewText(.proofreading) }
+                            .accessibilityIdentifier("proofread-note")
+                    }
+                    if AISettings.engine(.formatting) != .off {
+                        Button("Text formatting", systemImage: "text.alignleft") { reviewText(.formatting) }
+                            .accessibilityIdentifier("format-note-text")
+                    }
+                }
                 if markdown && library.record(id)?.allowsVoiceRecording == true {
                     recordVoiceAction
                 }

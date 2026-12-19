@@ -25,6 +25,20 @@ enum VoiceCommands {
     @MainActor
     static func interpret(_ transcript: String, clarification: String, library: LibraryModel,
                           folder: UUID?, note: UUID?, language: String) async throws -> VoiceCommand {
+        let engine = AISettings.engine(.voice)
+        // Local dictation saves the recording and exact transcript first. Qwen
+        // formats the saved text only when requested, without a library catalog.
+        switch engine {
+        case .off, .local:
+            return VoiceCommand(kind: .create_note, body: transcript)
+        case .system:
+            let model = SystemLanguageModel.default
+            guard model.isAvailable, model.supportsLocale(Locale(identifier: language)) else {
+                return VoiceCommand(kind: .create_note, body: transcript)
+            }
+        case .openAI:
+            break
+        }
         let snapshot = library.snapshot
         func path(_ folder: Folder) -> String {
             var names = [folder.name]
@@ -46,7 +60,8 @@ enum VoiceCommands {
             transcript: transcript, clarification: clarification
         )
         let input = String(decoding: try JSONEncoder().encode(catalog), as: UTF8.self)
-        if let key = VoiceKey.load() {
+        if engine == .openAI {
+            guard let key = VoiceKey.load() else { throw VoiceFailure.missingAPIKey }
             do {
                 return try await CloudVoice.command(input, key: key,
                     model: VoicePreferences.model, effort: VoicePreferences.effort)
