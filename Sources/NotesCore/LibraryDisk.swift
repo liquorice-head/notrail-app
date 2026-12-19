@@ -443,6 +443,33 @@ public struct LibraryDisk: Sendable {
         }
     }
 
+    /// Compare the exact source recording to reject stale processing results while
+    /// retaining unrelated edits to the note made during transcription.
+    public func saveMeetingAnalysis(_ analysis: MeetingAnalysis, replacing draft: VoiceDraft, noteID: UUID,
+                                    preservingEdits: Bool = true) throws -> Note? {
+        try withLock {
+            guard draft.isMeeting == true || draft.attachmentID == noteID,
+                  !(analysis.isLocal && draft.meetingAnalysis?.isLocal == false),
+                  analysis.turns.allSatisfy({ $0.start.isFinite && $0.start >= 0 }),
+                  var note = try readIfPresent(Note.self, from: record(noteID, in: notesDirectory)),
+                  note.allowsVoiceRecording, note.attachments.contains(where: { $0.id == draft.attachmentID }),
+                  let index = note.voiceRecordings?.firstIndex(of: draft) else { return nil }
+            let transcript = analysis.transcript
+            guard !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            var updated = draft
+            updated.isMeeting = true
+            updated.transcript = transcript
+            updated.stage = .transcribed
+            if preservingEdits, let previous = draft.meetingAnalysis {
+                updated.meetingAnalysis = analysis.preservingEdits(from: previous)
+            } else {
+                updated.meetingAnalysis = analysis
+            }
+            note.voiceRecordings?[index] = updated
+            return try saveNote(note, refreshFrontMatterDates: false)
+        }
+    }
+
     @discardableResult
     public func createTrip(id: UUID = UUID(), title: String, trip: Trip) throws -> Note {
         try withLock {
@@ -1184,6 +1211,19 @@ public struct LibraryDisk: Sendable {
                 incomingAudio.contains($0.attachmentID) && !incomingRecordings.contains($0.attachmentID)
             }
             if !retained.isEmpty { next.voiceRecordings = (next.voiceRecordings ?? []) + retained }
+            // Transcript-only clients omit structured metadata on every save.
+            // Never attach an analysis to a different transcript or deleted audio.
+            if var recordings = next.voiceRecordings {
+                for index in recordings.indices where recordings[index].meetingAnalysis == nil {
+                    let draft = recordings[index]
+                    guard incomingAudio.contains(draft.attachmentID),
+                          let previous = previousRecordings.first(where: { $0.attachmentID == draft.attachmentID }),
+                          previous.meetingAnalysis != nil,
+                          draft.transcript == previous.transcript || draft.stage == .recorded else { continue }
+                    recordings[index] = previous
+                }
+                next.voiceRecordings = recordings
+            }
         }
         if next.hiddenFrontMatterDates == nil {
             next.hiddenFrontMatterDates = previous.hiddenFrontMatterDates

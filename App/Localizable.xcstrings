@@ -1,6 +1,30 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "New Voice Note": {"localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Новая голосовая заметка"}}}},
+    "Open Notrail": {"localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Открыть Notrail"}}}},
+    "Speaker name": {"localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Имя участника"}}}},
+    "Process Meeting": {"localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Обработать встречу"}}}},
+    "Reprocess": {"localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Обработать заново"}}}},
+    "Summary and speakers with OpenAI": {"localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Итоги и участники через OpenAI"}}}},
+    "Transcript on this device": {"localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Расшифровать на устройстве"}}}},
+    "OpenAI receives the recording and transcript for this meeting only. API charges apply. Existing results are replaced only after success.": {"localizations": {"ru": {"stringUnit": {"state": "translated", "value": "При выборе OpenAI запись и текст только этой встречи будут отправлены в OpenAI. Запрос платный. Текущие результаты заменятся только после успешной обработки."}}}},
+    "Preparing summary\u2026": {"localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Составляем итоги…"}}}},
+    "Meeting View": {"localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Режим встречи"}}}},
+    "Summary": {"localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Итоги"}}}},
+    "Rename Speaker": {"localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Переименовать участника"}}}},
+    "The name changes throughout this meeting. Clear it to restore the speaker number.": {"localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Имя изменится во всей встрече. Очистите поле, чтобы вернуть номер участника."}}}},
+    "What we discussed": {"localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Что обсудили"}}}},
+    "What we agreed on": {"localizations": {"ru": {"stringUnit": {"state": "translated", "value": "О чём договорились"}}}},
+    "Tasks": {"localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Задачи"}}}},
+    "No discussion topics, decisions or tasks were identified.": {"localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Не удалось выделить темы, договорённости или задачи."}}}},
+    "Speaker %@": {"localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Участник %@"}}}},
+    "Play from this point": {"localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Воспроизвести с этого момента"}}}},
+    "The recording is not available on this device.": {"localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Запись недоступна на этом устройстве."}}}},
+    "Process meetings with OpenAI": {"localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Обрабатывать встречи через OpenAI"}}}},
+    "OpenAI receives meeting audio and text for speaker identification and summaries. Without an API key, transcription runs on this device.": {"localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Аудио и текст встреч отправляются в OpenAI для разделения реплик по участникам и составления итогов. Без ключа API расшифровка выполняется на устройстве."}}}},
+    "Audio and text will be sent to OpenAI for a transcript and summary.": {"localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Аудио и текст будут отправлены в OpenAI для расшифровки и составления итогов."}}}},
+
     "Microphone only": {
       "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Только микрофон" } } }
     },

@@ -401,6 +401,7 @@ struct LibraryView: View {
     @Environment(\.openSettings) private var openSettings
     @Environment(\.openWindow) private var openWindow
     @State private var callNotifications = MacCallNotifications.shared
+    @State private var menuWindowID = UUID()
     #else
     @State private var settings = false
     #endif
@@ -596,6 +597,18 @@ struct LibraryView: View {
         }
         #endif
         #if os(macOS)
+        .background {
+            MacWindowTitleBar { callNotifications.registerLibraryWindow($0, id: menuWindowID) }
+        }
+        .onChange(of: availableMenuRequest, initial: true) { _, requestID in
+            guard let requestID, let action = callNotifications.takeMenuAction(requestID) else { return }
+            switch action {
+            case .note: performQuickCapture(.editor)
+            case .voice:
+                if canStartCapture { performQuickCapture(.voice) }
+            case .open: break
+            }
+        }
         .task {
             callNotifications.setLibraryPresenter { [openWindow] in
                 openWindow(id: MacCallNotifications.libraryWindowID)
@@ -2722,6 +2735,15 @@ struct LibraryView: View {
     private var canStartCapture: Bool { recording == nil && library.meetingCapture == nil }
 
     #if os(macOS)
+    private var availableMenuRequest: UUID? {
+        guard let request = callNotifications.menuRequest,
+              request.windowID == nil || request.windowID == menuWindowID,
+              library.ready, scenePhase == .active, !importing, meetingPage == nil,
+              folderEditor == nil, folderToMove == nil, folderToDelete == nil,
+              noteMove == nil, !creatingTrip, suggestedDocument == nil else { return nil }
+        return request.id
+    }
+
     private var availableCallRequest: UUID? {
         library.ready && scenePhase == .active && canStartCapture ? callNotifications.recordingRequest?.id : nil
     }

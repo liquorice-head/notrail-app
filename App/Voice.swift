@@ -19,9 +19,10 @@ enum VoiceLanguage: String, CaseIterable, Identifiable {
 }
 
 enum VoiceFailure: LocalizedError {
-    case microphone, recording, unsupported, missingModel, missingAPIKey, noText, saving, unsupportedFormatting
+    case microphone, recording, missingAudio, unsupported, missingModel, missingAPIKey, noText, saving, unsupportedFormatting
     var errorDescription: String? {
         switch self {
+        case .missingAudio: "The recording is not available on this device."
         case .microphone: "Allow microphone access in your device settings."
         case .recording: "Couldn’t start recording."
         case .unsupported: "This language isn’t available for transcription on this device."
@@ -34,7 +35,7 @@ enum VoiceFailure: LocalizedError {
     }
 }
 
-private enum VoiceProcessingMessage {
+enum VoiceProcessingMessage {
     static let paused = "Processing paused. Audio and text are saved. You can resume processing."
     private static let failed = "Couldn’t process the recording. Try again."
     private static let clarify = "Specify what to add and where."
@@ -981,27 +982,40 @@ struct VoiceDraftSection: View {
         isOriginal ? library.voiceBusy.contains(id) : library.voiceRecordingTranscriptStatus[recordingID] == .transcribing
     }
 
+    private var meeting: Bool { !isOriginal && (draft.isMeeting == true || draft.attachmentID == id) }
+    @State private var playback = NoteAudioPlayback()
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                Label("Voice Recording", systemImage: "mic")
+                Label(meeting ? "Meeting" : "Voice Recording", systemImage: meeting ? "waveform" : "mic")
                     .font(.headline)
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
+                if meeting, attachment != nil, library.record(id)?.allowsVoiceRecording == true {
+                    MeetingProcessButton(id: recordingID, draft: draft, busy: isTranscribing)
+                }
                 if let attachment {
                     NoteAudioFileButton(attachment: attachment, iconOnly: true, perform: perform)
                 }
             }
             .frame(minHeight: 36)
             if let attachment {
-                NoteAudioAttachment(attachment: attachment, url: library.disk.attachmentURL(attachment), embedded: true,
+                NoteAudioAttachment(attachment: attachment, url: library.disk.attachmentURL(attachment), playback: playback, embedded: true,
                                     perform: perform)
             }
-            if draft.transcript != nil || isOriginal || attachment != nil {
+            if isTranscribing && meeting {
+                MeetingProcessingStatus(id: recordingID)
+            }
+            if draft.transcript != nil || isOriginal || (!meeting && attachment != nil) {
                 Divider()
             }
             VStack(alignment: .leading, spacing: 10) {
-                if let transcript = draft.transcript {
+                if meeting, let analysis = draft.meetingAnalysis {
+                    MeetingDetail(id: recordingID, analysis: analysis, playback: playback,
+                                  canEdit: !isTranscribing && library.record(id)?.allowsVoiceRecording == true)
+                        .id(recordingID)
+                } else if let transcript = draft.transcript {
                     DisclosureGroup(isExpanded: $transcriptExpanded) {
                         Text(transcript).textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1017,7 +1031,7 @@ struct VoiceDraftSection: View {
                         .buttonStyle(.glass)
                         .disabled(library.voiceBusy.contains(id))
                     }
-                } else if isOriginal || attachment != nil {
+                } else if !meeting && (isOriginal || attachment != nil) {
                     Button("Transcribe", systemImage: "waveform") {
                         Task {
                             if isOriginal { await library.transcribeVoice(id, prepareLanguage: true) }
@@ -1028,7 +1042,7 @@ struct VoiceDraftSection: View {
                     .disabled(isTranscribing)
                     .accessibilityIdentifier("transcribe-voice-recording")
                 }
-                if isTranscribing { ProgressView() }
+                if isTranscribing && !meeting { ProgressView() }
                 if isOriginal {
                     if let status = library.voiceStatus[id] {
                         Text(status).font(.footnote).foregroundStyle(.secondary)
@@ -1093,11 +1107,15 @@ extension LibraryModel {
               let note = record(id.note), note.allowsVoiceRecording,
               let draft = note.voiceRecordings?.first(where: { $0.attachmentID == id.attachment && $0.stage == .recorded }),
               let attachment = note.attachments.first(where: { $0.id == id.attachment }) else { return }
-        beginMeetingTranscription(note: note, draft: draft)
+        if draft.isMeeting == true || id.note == id.attachment {
+            beginMeetingTranscription(note: note, draft: draft)
+            await processMeeting(id, note: note, draft: draft, attachment: attachment, request: .automatic)
+            return
+        }
         voiceRecordingTranscriptStatus[id] = .transcribing
         do {
             let text: String
-            text = try await transcribeAttachedAudio(note: note, draft: draft, attachment: attachment)
+            text = try await VoiceTranscriber.transcribe(disk.attachmentURL(attachment), language: draft.language, prepareLanguage: true)
             try Task.checkCancellation()
             guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw VoiceFailure.noText }
             try saveVoiceRecordingTranscript(text, attachmentID: id.attachment, noteID: id.note)

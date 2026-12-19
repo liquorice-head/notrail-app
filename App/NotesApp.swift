@@ -41,11 +41,6 @@ struct NotesPrototypeApp: App {
         Group {
             LibraryView()
         }
-        #if os(macOS)
-        .background {
-            MacWindowTitleBar { MacCallNotifications.shared.registerLibraryWindow($0) }
-        }
-        #endif
         .environment(library)
         .environment(\.locale, AppLocalization.locale)
         .appTheme(theme, darkAppearance: darkAppearance, lightAppearance: lightAppearance,

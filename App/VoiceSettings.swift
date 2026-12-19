@@ -34,8 +34,8 @@ struct VoiceSettings: View {
             }
             #endif
             Toggle(isOn: $meetingCloud) {
-                Text("Transcribe meetings with OpenAI")
-                Text("When enabled, meeting audio is sent to OpenAI, including when you retry transcription.")
+                Text("Process meetings with OpenAI")
+                Text("OpenAI receives meeting audio and text for speaker identification and summaries. Without an API key, transcription runs on this device.")
             }
             .accessibilityIdentifier("meeting-cloud-transcription")
             Picker("Speech Language", selection: $language) {

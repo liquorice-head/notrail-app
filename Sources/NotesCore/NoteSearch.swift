@@ -12,7 +12,7 @@ public struct NoteSearchDocument: Sendable {
         }
         fields = [note.title, MarkdownPlainText.searchableDocument(note.body),
                   note.tags.joined(separator: " "), note.voice?.transcript ?? ""] +
-            (note.voiceRecordings ?? []).compactMap(\.transcript) +
+            (note.voiceRecordings ?? []).flatMap(\.searchableRecordingFields) +
             note.attachments.flatMap { [$0.name, $0.recognizedText ?? ""] } +
             (note.board?.cards.flatMap { [$0.title, $0.details] } ?? []) + (note.trip?.searchableFields ?? [])
     }
@@ -35,7 +35,7 @@ public struct NoteSearchIndex: Sendable {
         init(_ note: Note) {
             body = note.body
             fields = [note.title, note.tags.joined(separator: " "), note.voice?.transcript ?? ""] +
-                (note.voiceRecordings ?? []).compactMap(\.transcript) +
+                (note.voiceRecordings ?? []).flatMap(\.searchableRecordingFields) +
                 note.attachments.flatMap { [$0.name, $0.recognizedText ?? ""] } +
                 (note.board?.cards.flatMap { [$0.title, $0.details] } ?? []) + (note.trip?.searchableFields ?? [])
         }
@@ -109,4 +109,20 @@ public struct NoteSearchIndex: Sendable {
     }
 
     public mutating func remove(_ id: UUID) { entries[id] = nil }
+}
+
+private extension VoiceDraft {
+    var searchableRecordingFields: [String] {
+        var fields = [transcript].compactMap { $0 }
+        guard let analysis = meetingAnalysis else { return fields }
+        fields += analysis.topics
+        fields += analysis.decisions
+        fields += analysis.speakerNames.values.sorted()
+        for task in analysis.tasks {
+            fields.append(task.title)
+            if let owner = task.owner, Int(owner) == nil { fields.append(owner) }
+            if let deadline = task.deadline { fields.append(deadline) }
+        }
+        return fields
+    }
 }

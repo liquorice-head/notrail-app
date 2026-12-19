@@ -35,7 +35,7 @@ enum CloudVoice {
         let store = false
     }
 
-    private struct Response: Decodable {
+    struct Response: Decodable {
         struct Item: Decodable {
             struct Part: Decodable { let type: String; let text: String? }
             let type: String
@@ -101,17 +101,6 @@ enum CloudVoice {
         return try JSONDecoder().decode(VoiceCommand.self, from: Data(nonempty(result.text).utf8))
     }
 
-    static func transcribeMeeting(_ file: URL, language: String, key: String,
-                                  session: URLSession = .shared) async throws -> String {
-        let text = try await MeetingAudioParts.transcribe(file) { part in
-            guard UserDefaults.standard.bool(forKey: "meetingCloudTranscription") else { throw CancellationError() }
-            // A silent interval should not invalidate speech in the other parts.
-            do { return try await transcribe(part, language: language, key: key, session: session) }
-            catch Failure.empty { return "" }
-        }
-        return try nonempty(text)
-    }
-
     static func transcribe(_ file: URL, language: String, key: String,
                            session: URLSession = .shared) async throws -> String {
         struct Transcript: Decodable { let text: String }
@@ -136,13 +125,13 @@ enum CloudVoice {
         return try nonempty(JSONDecoder().decode(Transcript.self, from: data).text)
     }
 
-    private static func authorized(_ endpoint: String, token: String) -> URLRequest {
+    static func authorized(_ endpoint: String, token: String) -> URLRequest {
         var request = URLRequest(url: URL(string: "https://api.openai.com/v1/" + endpoint)!, timeoutInterval: 90)
         request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
         return request
     }
 
-    private static func validate(_ response: URLResponse) throws {
+    static func validate(_ response: URLResponse) throws {
         guard let status = (response as? HTTPURLResponse)?.statusCode else { throw Failure.unavailable }
         switch status {
         case 200..<300: return
@@ -152,7 +141,7 @@ enum CloudVoice {
         }
     }
 
-    private static func nonempty(_ value: String) throws -> String {
+    static func nonempty(_ value: String) throws -> String {
         let text = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { throw Failure.empty }
         return text

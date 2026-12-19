@@ -32,7 +32,7 @@ public enum MeetingAudioParts {
         return pieces.joined(separator: "\n")
     }
 
-    private static func writePart(from source: AVAudioFile, to url: URL, count: AVAudioFramePosition) throws {
+    public static func writePart(from source: AVAudioFile, to url: URL, count: AVAudioFramePosition) throws {
         let format = source.processingFormat
         guard count > 0, format.channelCount == 1,
               let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 16_384) else {

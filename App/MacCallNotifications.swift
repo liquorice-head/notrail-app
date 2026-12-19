@@ -4,8 +4,18 @@ import Observation
 import OSLog
 import UserNotifications
 
+enum MacMenuAction { case open, note, voice }
+
 @MainActor @Observable
 final class MacCallNotifications {
+    struct MenuRequest: Identifiable {
+        let id = UUID()
+        let action: MacMenuAction
+        let windowID: UUID?
+    }
+
+    private(set) var menuRequest: MenuRequest?
+
     struct RecordingRequest: Identifiable {
         let id = UUID()
         let candidate: MacCallCandidate
@@ -34,7 +44,7 @@ final class MacCallNotifications {
     @ObservationIgnored private var pending: [String: Suggestion] = [:]
     @ObservationIgnored private var canRecord: (() -> Bool)?
     @ObservationIgnored private var openLibrary: (() -> Void)?
-    @ObservationIgnored private let libraryWindows = NSHashTable<NSWindow>.weakObjects()
+    @ObservationIgnored private let libraryWindows = NSMapTable<NSWindow, NSUUID>.weakToStrongObjects()
 
     func configure(canRecord: @escaping () -> Bool) {
         self.canRecord = canRecord
@@ -44,8 +54,38 @@ final class MacCallNotifications {
         openLibrary = open
     }
 
-    func registerLibraryWindow(_ window: NSWindow) {
-        libraryWindows.add(window)
+    func registerLibraryWindow(_ window: NSWindow, id: UUID) {
+        libraryWindows.setObject(id as NSUUID, forKey: window)
+    }
+
+    private var libraryWindowsInOrder: [NSWindow] {
+        NSApp.orderedWindows.filter { libraryWindows.object(forKey: $0) != nil && ($0.isVisible || $0.isMiniaturized) }
+    }
+
+    func showLibraryFromMenu(_ action: MacMenuAction) {
+        let windows = libraryWindowsInOrder
+        let window = windows.first { action == .open || $0.attachedSheet == nil }
+        if action != .open {
+            let id = window.flatMap { libraryWindows.object(forKey: $0) as UUID? }
+            menuRequest = MenuRequest(action: action, windowID: id)
+        }
+        presentLibrary(window)
+    }
+
+    func takeMenuAction(_ requestID: UUID) -> MacMenuAction? {
+        guard let request = menuRequest, request.id == requestID else { return nil }
+        menuRequest = nil
+        return request.action
+    }
+
+    private func presentLibrary(_ window: NSWindow?) {
+        NSApp.activate()
+        if let window {
+            if window.isMiniaturized { window.deminiaturize(nil) }
+            window.makeKeyAndOrderFront(nil)
+        } else {
+            openLibrary?()
+        }
     }
 
     func resume() async {
@@ -112,16 +152,7 @@ final class MacCallNotifications {
 
         // Clicking the banner only opens the recorder. Recording requires an explicit action.
         recordingRequest = RecordingRequest(candidate: candidate, startsImmediately: action == Self.recordAction)
-        NSApplication.shared.activate()
-        let windows = libraryWindows.allObjects
-        let window = windows.first(where: \.isKeyWindow)
-            ?? windows.first(where: { $0.isVisible || $0.isMiniaturized })
-        if let window {
-            if window.isMiniaturized { window.deminiaturize(nil) }
-            window.makeKeyAndOrderFront(nil)
-        } else {
-            openLibrary?()
-        }
+        presentLibrary(libraryWindowsInOrder.first)
     }
 
     func takeRecordingRequest() -> RecordingRequest? {

@@ -9,6 +9,7 @@ final class MacLibraryLifecycle: NSObject, NSApplicationDelegate {
     )
 
     var library: LibraryModel?
+    private var menuBar: MacMenuBar?
     private var dockIconAppearance: NSKeyValueObservation?
 
     func applicationWillFinishLaunching(_ notification: Notification) {
@@ -20,7 +21,11 @@ final class MacLibraryLifecycle: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        if let library { library.automaticBackup.start(library: library) }
+        if let library {
+            library.automaticBackup.start(library: library)
+            menuBar = MacMenuBar(library: library)
+            menuBar?.install()
+        }
         MacDockIcon.refresh()
         dockIconAppearance = NSApplication.shared.observe(\.effectiveAppearance) { _, _ in
             Task { @MainActor in MacDockIcon.refresh() }
@@ -50,6 +55,7 @@ final class MacLibraryLifecycle: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        menuBar?.uninstall()
         MacCallNotifications.shared.stopMonitoring()
         _ = library?.prepareForTermination()
     }

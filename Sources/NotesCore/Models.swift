@@ -136,6 +136,7 @@ public struct VoiceDraft: Codable, Equatable, Sendable {
     public var transcript: String?
     /// Preserved when a meeting is moved or duplicated. Older recordings had no origin flag.
     public var isMeeting: Bool?
+    public var meetingAnalysis: MeetingAnalysis?
 
     public init(attachmentID: UUID, language: String) {
         self.attachmentID = attachmentID

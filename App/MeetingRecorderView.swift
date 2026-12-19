@@ -91,7 +91,7 @@ struct MeetingRecorderView: View {
                     .multilineTextAlignment(.center).padding(.horizontal, 18).padding(.bottom, 12)
             }
             if cloud && !busy {
-                Text("Audio will be sent to OpenAI for transcription.")
+                Text("Audio and text will be sent to OpenAI for a transcript and summary.")
                     .font(.footnote).foregroundStyle(.secondary)
                     .multilineTextAlignment(.center).padding(.horizontal, 18).padding(.bottom, 10)
             }
@@ -123,26 +123,7 @@ struct MeetingRecorderView: View {
         else {
             #if os(macOS)
             if !active {
-                Menu {
-                    Picker("Audio source", selection: Binding(get: { session.selectedCallID }, set: { session.selectCall($0) })) {
-                        Text("Microphone only").tag(String?.none)
-                        ForEach(session.availableCalls) { call in
-                            Text("Microphone + \(call.applicationName)").tag(Optional(call.id))
-                        }
-                    }.pickerStyle(.inline)
-                    if !session.availableCalls.isEmpty {
-                        Divider()
-                        Text("All audio from the selected app will be recorded.")
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "mic.fill")
-                        if session.recordsCallAudio { Text("Microphone + \(session.callName)") }
-                        else { Text("Microphone only") }
-                    }
-                }
-                .menuStyle(.borderlessButton).menuIndicator(.visible).fixedSize()
-                .accessibilityIdentifier("meeting-audio-source")
+                MacMeetingSource(session: session)
             } else if session.recordsCallAudio {
                 Label("Microphone + \(session.callName)", systemImage: "mic.fill")
                     .accessibilityIdentifier("mac-call-audio-sources")
@@ -206,7 +187,7 @@ struct MeetingRecorderView: View {
         .background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: AppLayout.cornerRadius))
     }
 
-    private static func elapsed(_ seconds: TimeInterval) -> String {
+    static func elapsed(_ seconds: TimeInterval) -> String {
         let total = max(0, Int(seconds))
         if total >= 3600 {
             return String(format: "%d:%02d:%02d", total / 3600, total / 60 % 60, total % 60)
@@ -215,7 +196,7 @@ struct MeetingRecorderView: View {
     }
 }
 
-private struct MeetingWave: View {
+struct MeetingWave: View {
     let level: CGFloat
     let time: Double
     @Environment(\.colorScheme) private var scheme
@@ -249,3 +230,32 @@ private struct MeetingWave: View {
         }
     }
 }
+
+#if os(macOS)
+struct MacMeetingSource: View {
+    let session: MeetingRecordingSession
+
+    var body: some View {
+        Menu {
+            Picker("Audio source", selection: Binding(get: { session.selectedCallID }, set: { session.selectCall($0) })) {
+                Text("Microphone only").tag(String?.none)
+                ForEach(session.availableCalls) { call in
+                    Text("Microphone + \(call.applicationName)").tag(Optional(call.id))
+                }
+            }.pickerStyle(.inline)
+            if !session.availableCalls.isEmpty {
+                Divider()
+                Text("All audio from the selected app will be recorded.")
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "mic.fill")
+                if session.recordsCallAudio { Text("Microphone + \(session.callName)") }
+                else { Text("Microphone only") }
+            }
+        }
+        .menuStyle(.borderlessButton).menuIndicator(.visible).fixedSize()
+        .accessibilityIdentifier("meeting-audio-source")
+    }
+}
+#endif

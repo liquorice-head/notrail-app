@@ -36,6 +36,8 @@ final class LibraryModel {
     var meetingCapture: MeetingRecordingSession?
     var voiceRecordingToReveal: UUID?
     var voiceRecordingTranscriptStatus: [NoteVoiceRecordingID: VoiceRecordingTranscriptStatus] = [:]
+    var meetingProgress: [NoteVoiceRecordingID: (part: Int, count: Int)] = [:]
+    @ObservationIgnored var meetingJobs: [NoteVoiceRecordingID: Task<MeetingAnalysis, Error>] = [:]
     var voiceRecordingInsertion: NoteEditHistory.RecordingInsertion?
     var tripDayDrafts: [TripDayDraft.ID: TripDayDraft] = [:]
     private var pending = Set<UUID>()
@@ -590,6 +592,31 @@ final class LibraryModel {
             indexNote(note)
         }
         return note.id
+    }
+
+    func saveMeetingResult(_ analysis: MeetingAnalysis, replacing draft: VoiceDraft, noteID: UUID,
+                           preservingEdits: Bool = true) throws {
+        flush(noteID)
+        guard !pending.contains(noteID),
+              let saved = try disk.saveMeetingAnalysis(analysis, replacing: draft, noteID: noteID,
+                                                       preservingEdits: preservingEdits) else {
+            throw VoiceFailure.saving
+        }
+        put(saved)
+        indexNote(saved)
+    }
+
+    func editMeeting(_ id: NoteVoiceRecordingID, change: (inout MeetingAnalysis) -> Void) {
+        guard voiceRecordingTranscriptStatus[id] != .transcribing,
+              let draft = record(id.note)?.voiceRecordings?.first(where: { $0.attachmentID == id.attachment }),
+              var analysis = draft.meetingAnalysis else { return }
+        change(&analysis)
+        guard analysis != draft.meetingAnalysis else { return }
+        do {
+            try saveMeetingResult(analysis, replacing: draft, noteID: id.note, preservingEdits: false)
+        } catch {
+            self.error = AppLocalization.message(for: VoiceFailure.saving)
+        }
     }
 
     func saveVoiceRecordingTranscript(_ transcript: String, attachmentID: UUID, noteID: UUID) throws {

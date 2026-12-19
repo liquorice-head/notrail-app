@@ -68,6 +68,12 @@ final class NoteAudioPlayback: NSObject, AVAudioPlayerDelegate {
         }
     }
 
+    func playFrom(_ seconds: TimeInterval) {
+        guard isReady, !Self.activity.isRecording, !isSeeking else { return }
+        seek(to: seconds)
+        if !isPlaying { play() }
+    }
+
     private func play() {
         guard let audio, !Self.activity.isRecording else { return }
         if Self.activity.player !== self { Self.activity.player?.pause() }
