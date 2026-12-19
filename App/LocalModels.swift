@@ -42,10 +42,17 @@ enum LocalModel: String, Sendable, CaseIterable {
             defer { try? data.close() }
             var hash = SHA256()
             var length: Int64 = 0
-            while let block = try data.read(upToCount: 2 * 1024 * 1024), !block.isEmpty {
+            while true {
                 try Task.checkCancellation()
-                length += Int64(block.count)
-                hash.update(data: block)
+                // FileHandle can retain autoreleased buffers until the entire worker returns.
+                // Drain them per chunk, including during recovery on a cold launch.
+                let count = try autoreleasepool { () throws -> Int in
+                    guard let block = try data.read(upToCount: 2 * 1024 * 1024) else { return 0 }
+                    hash.update(data: block)
+                    return block.count
+                }
+                if count == 0 { break }
+                length += Int64(count)
             }
             guard length == size, hash.finalize().map({ String(format: "%02x", $0) }).joined() == digest else {
                 throw AIError.invalidModel

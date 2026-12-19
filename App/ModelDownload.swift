@@ -15,6 +15,7 @@ final class ModelDownload: NSObject, @preconcurrency URLSessionDownloadDelegate 
     private final class Job {
         let id: String
         let model: LocalModel
+        let isRestored: Bool
         var tasks: [String: URLSessionDownloadTask] = [:]
         var bytes: [String: Int64] = [:]
         var verification: Task<Void, Never>?
@@ -23,8 +24,9 @@ final class ModelDownload: NSObject, @preconcurrency URLSessionDownloadDelegate 
         var activity: ModelDownloadActivity?
         #endif
 
-        init(_ model: LocalModel, id: String = UUID().uuidString) {
-            self.id = id
+        init(_ model: LocalModel, id: String? = nil) {
+            self.id = id ?? UUID().uuidString
+            self.isRestored = id != nil
             self.model = model
         }
     }
@@ -239,6 +241,11 @@ final class ModelDownload: NSObject, @preconcurrency URLSessionDownloadDelegate 
         let model = job.model
         guard job.verification == nil, job.tasks.isEmpty,
               model.files.allSatisfy({ job.bytes[$0.name] == $0.size }) else { return }
+        #if os(iOS)
+        // Allow one automatic verification retry. If it is interrupted again,
+        // keep the staged files for a manual retry without looping on launch.
+        if job.isRestored { UserDefaults.standard.removeObject(forKey: key(model)) }
+        #endif
         job.verification = Task {
             for file in model.files {
                 let url = model.stagingDirectory.appending(path: file.name)
