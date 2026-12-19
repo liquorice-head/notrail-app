@@ -6,11 +6,7 @@ import AppKit
 import UIKit
 #endif
 
-enum AppIconFamily: String, CaseIterable, Identifiable {
-    case original, paper, dracula, ink
-
-    var id: String { rawValue }
-
+extension AppIconFamily {
     var title: LocalizedStringKey {
         switch self {
         case .original: "Original"
@@ -20,18 +16,7 @@ enum AppIconFamily: String, CaseIterable, Identifiable {
         }
     }
 
-    func previewName(isDark: Bool) -> String {
-        #if os(macOS)
-        let prefix = "Dock"
-        #else
-        let prefix = "Preview"
-        #endif
-        return prefix + rawValue.capitalized + (isDark ? "Dark" : "Light")
-    }
-
-    #if os(macOS)
-    static let dockPreference = "preferredIconFamily"
-    #else
+    #if os(iOS)
     var alternateName: String? { self == .original ? nil : "Icon" + rawValue.capitalized }
 
     @MainActor static var active: Self? {
@@ -121,7 +106,7 @@ struct AppIconPicker: View {
 
     private var footnote: LocalizedStringKey {
         #if os(macOS)
-        "The selected icon appears in the Dock while Notrail is open."
+        "The selected icon appears in the Dock."
         #else
         "Choose Auto in Home Screen customization to switch between the light and dark versions automatically."
         #endif

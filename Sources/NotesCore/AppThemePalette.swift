@@ -39,6 +39,11 @@ public struct AppThemePalette: Identifiable, Equatable, Sendable {
         contrast(0, background) >= contrast(0xFF_FFFF, background) ? 0 : 0xFF_FFFF
     }
 
+    /// The caret and selection outline are non-text indicators. Keep readable accent overrides.
+    public static func editingAccent(_ accent: UInt32, on background: UInt32) -> UInt32 {
+        contrast(accent, background) >= 3 ? accent : contrastingMonochrome(on: background)
+    }
+
     private static func contrast(_ foreground: UInt32, _ background: UInt32) -> Double {
         func luminance(_ color: UInt32) -> Double {
             func component(_ shift: UInt32) -> Double {

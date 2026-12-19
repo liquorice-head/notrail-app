@@ -19,10 +19,8 @@ extension LibraryBackground.Style {
 
 extension LibraryBackground {
     var contentColorScheme: ColorScheme? {
-        guard style != .system, style != .image, color.hasPrefix("#"),
-              let rgb = Int(color.dropFirst(), radix: 16) else { return nil }
-        let luminance = (Double(rgb >> 16) * 0.299 + Double((rgb >> 8) & 255) * 0.587 + Double(rgb & 255) * 0.114) / 255
-        return luminance > 0.55 ? .light : .dark
+        guard let backdropRGB else { return nil }
+        return AppThemePalette.contrastingMonochrome(on: backdropRGB) == 0 ? .light : .dark
     }
 }
 

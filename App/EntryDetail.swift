@@ -178,13 +178,14 @@ struct EntryDetail: View {
             }
     }
 
-    private var appearanceAccent: Color? {
-        Palette.color(library.appearance.accent) ?? surfaces.tint
+    private func appearanceAccent(for note: Note?) -> Color? {
+        surfaces.editingAccent(Palette.color(library.appearance.accent),
+                               on: note?.background ?? library.appearance.noteBackground)
     }
 
     private func completionAccent(for note: Note?) -> Color? {
         let palette = surfaces.forBackground(note?.background ?? library.appearance.noteBackground)
-        guard palette.hasSemanticColors else { return appearanceAccent }
+        guard palette.hasSemanticColors else { return appearanceAccent(for: note) }
         return palette.color(for: .completion) ?? palette.contrastingMonochrome
     }
 
@@ -203,8 +204,10 @@ struct EntryDetail: View {
                         .modifier(PersonalizedBackground(background: note.background ?? library.appearance.noteBackground))
                         .toolbar { options(for: note) }
                 } else {
+                    let background = note.background ?? library.appearance.noteBackground
                     editor(note)
-                        .modifier(PersonalizedBackground(background: note.background ?? library.appearance.noteBackground))
+                        .environment(\.noteInsertionColor, background?.backdropRGB == nil ? nil : appearanceAccent(for: note))
+                        .modifier(PersonalizedBackground(background: background))
                         .focusedSceneValue(\.noteKeyboardActions, keyboardActions)
                         .toolbar { options(for: note) }
                         #if os(macOS)
@@ -674,6 +677,7 @@ struct EntryDetail: View {
                     TextField("Heading", text: textBinding(\.title, field: .title), axis: .vertical)
                         .font(.largeTitle.weight(.bold))
                         .textFieldStyle(.plain)
+                        .tint(appearanceAccent(for: note))
                         .focused($focus, equals: .title)
                         .modifier(NoteHistoryKeyPress(history: keyboardHistory))
                         .accessibilityIdentifier("note-title")
@@ -851,6 +855,7 @@ struct EntryDetail: View {
             }), prompt: note.tags.isEmpty ? Text("Tags").foregroundStyle(.tertiary) : nil)
                 .textFieldStyle(.plain)
                 .font(.callout)
+                .tint(appearanceAccent(for: note))
                 .focused($tagsFocused)
                 .autocorrectionDisabled()
                 #if os(iOS)
@@ -1242,7 +1247,8 @@ struct EntryDetail: View {
     }
 
     private func macDocument(_ note: Note) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let editorAccent = appearanceAccent(for: note)
+        return VStack(alignment: .leading, spacing: 12) {
             if let edit = canvasEdit, edit.kind == .code {
                 TextField("Code Language", text: Binding(
                     get: { canvasEdit?.language ?? "" },
@@ -1254,13 +1260,14 @@ struct EntryDetail: View {
                 ))
                 .textFieldStyle(.plain)
                 .font(.caption)
+                .tint(appearanceAccent(for: note))
                 .focused($focus, equals: .codeLanguage)
                 .modifier(NoteHistoryKeyPress(history: keyboardHistory))
             }
             PlatformNoteTextEditor(markdown: note.body, request: macEditorRequest, typingEdit: canvasEdit,
                               typingAttributes: canvasEdit.map { selection.typingAttributes(in: $0.text) },
                               tableEditing: NoteTableEditing(noteID: note.id, session: tableSession, locale: locale,
-                                                            accent: appearanceAccent,
+                                                            accent: editorAccent,
                                                             history: keyboardHistory, changeCell: changeTableCell)) { body in
                 canvasEdit = nil
                 updateText(field: .markdown) { $0.body = body }
@@ -1334,7 +1341,7 @@ struct EntryDetail: View {
             .headingFolding(excludingBodyTitle: note.titleInBody == true)
             .hidingCompletedChecklistItems(completedChecklistItemsHidden)
             .checklistReminders(enabled: canEditChecklistReminders(for: note), onOpen: openChecklistReminder)
-            .editingAccent(appearanceAccent)
+            .editingAccent(editorAccent)
             .checklistAccent(completionAccent(for: note))
             .bodyTitleMetadata(gap: usesBodyTitleMetadata(note) ? titleMetadataHeight + 12 : 0) { bottom in
                 bodyTitleBottom = bottom

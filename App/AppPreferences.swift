@@ -153,10 +153,20 @@ enum AppSurfacePalette: Equatable {
     }
 
     func forBackground(_ background: LibraryBackground?) -> Self {
-        guard case .named(let palette, _) = self, let background, background.style != .system,
-              background.style != .image, background.color.hasPrefix("#"), background.color.count == 7,
-              let rgb = UInt32(background.color.dropFirst(), radix: 16) else { return self }
+        guard case .named(let palette, _) = self, let rgb = background?.backdropRGB else { return self }
         return .named(palette, contrastBackdrop: rgb)
+    }
+
+    func editingAccent(_ override: Color?, on background: LibraryBackground?) -> Color? {
+        let accent = override ?? tint
+        guard let rgb = background?.backdropRGB, let scheme = background?.contentColorScheme else { return accent }
+        var environment = EnvironmentValues()
+        environment.colorScheme = scheme
+        let resolved = (accent ?? .accentColor).resolve(in: environment)
+        func byte(_ component: Float) -> UInt32 { UInt32((min(1, max(0, component)) * 255).rounded()) }
+        let value = byte(resolved.red) << 16 | byte(resolved.green) << 8 | byte(resolved.blue)
+        let readable = AppThemePalette.editingAccent(value, on: rgb)
+        return readable == value ? accent : Self.color(readable)
     }
 
     var contrastingMonochrome: Color? {
@@ -198,6 +208,7 @@ enum AppSurfacePalette: Equatable {
 }
 
 extension EnvironmentValues {
+    @Entry var noteInsertionColor: Color? = nil
     @Entry var appSurfacePalette: AppSurfacePalette = .system
 }
 

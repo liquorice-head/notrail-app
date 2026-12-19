@@ -1461,16 +1461,12 @@ struct LibraryView: View {
 
     private var compactView: some View {
         NavigationStack(path: $libraryPath) {
-            homePage.navigationDestination(for: Route.self) { route in
-                destination(route)
-                    #if os(iOS)
-                    .background {
-                        NavigationBackPalette(color: surfaces.color(for: .navigation))
-                            .frame(width: 0, height: 0)
-                            .accessibilityHidden(true)
-                    }
-                    #endif
-            }
+            homePage
+                .navigationBackPalette(surfaces.color(for: .navigation))
+                .navigationDestination(for: Route.self) { route in
+                    destination(route)
+                        .navigationBackPalette(surfaces.color(for: .navigation))
+                }
         }
         #if os(iOS)
         .searchToolbarBehavior(UIDevice.current.userInterfaceIdiom == .pad ? .minimize : .automatic)

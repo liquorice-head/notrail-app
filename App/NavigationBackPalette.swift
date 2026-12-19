@@ -1,8 +1,23 @@
-#if os(iOS)
 import SwiftUI
+
+extension View {
+    func navigationBackPalette(_ color: Color?) -> some View {
+        #if os(iOS)
+        background {
+            NavigationBackPalette(color: color)
+                .frame(width: 0, height: 0)
+                .accessibilityHidden(true)
+        }
+        #else
+        self
+        #endif
+    }
+}
+
+#if os(iOS)
 import UIKit
 
-/// The preceding navigation item supplies UIKit's Back button for the current destination.
+/// Prepare the source item before UIKit starts animating the next screen.
 struct NavigationBackPalette: UIViewRepresentable {
     let color: Color?
 
@@ -25,8 +40,8 @@ struct NavigationBackPalette: UIViewRepresentable {
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
-            if window == nil { restoreAppearance() }
-            else { scheduleUpdate() }
+            // UIKit detaches the source view during a push but still uses its Back item.
+            if window != nil { scheduleUpdate() }
         }
 
         func update(_ color: UIColor?) {
@@ -39,15 +54,15 @@ struct NavigationBackPalette: UIViewRepresentable {
             Task { @MainActor [weak self] in self?.applyAppearance() }
         }
 
-        private func precedingItem() -> UINavigationItem? {
+        private func sourceItem() -> UINavigationItem? {
             var responder: UIResponder? = self
             while let current = responder {
                 if let controller = current as? UIViewController,
                    let navigation = controller as? UINavigationController ?? controller.navigationController,
                    let index = navigation.viewControllers.lastIndex(where: {
                        $0.viewIfLoaded.map { isDescendant(of: $0) } ?? false
-                   }), index > 0 {
-                    return navigation.viewControllers[index - 1].navigationItem
+                   }) {
+                    return navigation.viewControllers[index].navigationItem
                 }
                 responder = current.next
             }
@@ -55,10 +70,11 @@ struct NavigationBackPalette: UIViewRepresentable {
         }
 
         private func applyAppearance() {
-            guard window != nil, let color = paletteTint, let item = precedingItem() else {
+            guard let color = paletteTint else {
                 restoreAppearance()
                 return
             }
+            guard let item = window == nil ? navigationItem : sourceItem() else { return }
             if item !== navigationItem || item.backBarButtonItem !== styledButton {
                 restoreAppearance()
                 navigationItem = item

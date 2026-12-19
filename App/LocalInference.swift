@@ -5,14 +5,13 @@ import MLX
 import MLXLLM
 import MLXLMCommon
 #endif
-import os
 
 enum LocalInference {
     @MainActor static func generate(instructions: String, text: String, maxTokens: Int) async throws -> String {
         let model = AISettings.model
         guard let directory = model.installedURL else { throw AIError.missingModel }
-        guard model.supported else { throw AIError.memory }
         guard LocalModels.shared.active == nil else { throw AIError.busy }
+        guard model.supported else { throw AIError.memory }
         LocalModels.shared.active = model
         defer { LocalModels.shared.active = nil }
         do {
@@ -28,10 +27,11 @@ enum LocalInference {
         #if canImport(MLXLLM)
         guard MTLCreateSystemDefaultDevice() != nil else { throw AIError.unavailable }
         #if os(iOS)
-        guard os_proc_available_memory() > Int(model.size) + 1_200_000_000 else { throw AIError.memory }
         let inputLimit = 6000
+        let prefillStepSize = 128
         #else
         let inputLimit = 22000
+        let prefillStepSize = 256
         #endif
         try Task.checkCancellation()
         MLX.Memory.cacheLimit = 128 * 1024 * 1024
@@ -40,7 +40,7 @@ enum LocalInference {
         guard await container.encode(instructions + text).count <= inputLimit else { throw AIError.tooLong }
         try Task.checkCancellation()
         let session = ChatSession(container, instructions: instructions,
-                                  generateParameters: .init(maxTokens: maxTokens, temperature: 0, prefillStepSize: 256),
+                                  generateParameters: .init(maxTokens: maxTokens, temperature: 0, prefillStepSize: prefillStepSize),
                                   additionalContext: ["enable_thinking": false])
         var output = ""
         var complete = false

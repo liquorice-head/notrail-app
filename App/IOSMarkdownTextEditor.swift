@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 /// A source-only responder: its accessory never follows focus into the title,
 /// Find fields, or the visual editor.
 struct IOSMarkdownTextEditor: UIViewRepresentable {
+    @Environment(\.noteInsertionColor) private var noteInsertionColor
     @Environment(\.colorScheme) private var colorScheme
     @Binding var text: String
     @Binding var focused: Bool
@@ -415,6 +416,7 @@ struct IOSMarkdownTextEditor: UIViewRepresentable {
     }
 
     func updateUIView(_ view: TextView, context: Context) {
+        view.tintColor = noteInsertionColor.map(UIColor.init)
         context.coordinator.parent = self
         view.darkSyntax = colorScheme == .dark
         view.pasteAttachments = onPasteAttachments

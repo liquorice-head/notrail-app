@@ -4,6 +4,7 @@ import SwiftUI
 
 /// The cell keeps its native selection and marked text as the surrounding Markdown document redraws.
 struct MacTableCellTextEditor: NSViewRepresentable {
+    @Environment(\.noteInsertionColor) private var noteInsertionColor
     @Binding var text: AttributedString
     let history: NoteHistoryCommands?
     let isHeader: Bool
@@ -131,6 +132,7 @@ struct MacTableCellTextEditor: NSViewRepresentable {
     }
 
     func updateNSView(_ view: TextView, context: Context) {
+        view.insertionPointColor = noteInsertionColor.map(NSColor.init) ?? .textColor
         context.coordinator.owner = self
         view.noteUndoManager.history = history
         refresh(view, coordinator: context.coordinator)

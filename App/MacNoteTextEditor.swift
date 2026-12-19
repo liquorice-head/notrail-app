@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 
 /// A single native responder owns selection across every paragraph and list item.
 struct MacNoteTextEditor: NSViewRepresentable {
+    @Environment(\.noteInsertionColor) private var noteInsertionColor
     @Environment(\.appSurfacePalette) private var surfaces
     let markdown: String
     let request: MacNoteEditorRequest?
@@ -934,6 +935,7 @@ struct MacNoteTextEditor: NSViewRepresentable {
     }
 
     func updateNSView(_ view: TextView, context: Context) {
+        view.insertionPointColor = noteInsertionColor.map(NSColor.init) ?? .textColor
         let coordinator = context.coordinator
         if coordinator.owner.checklistAccent != checklistAccent { view.updateChecklistAccent(checklistAccent) }
         let checklistRemindersChanged = coordinator.owner.checklistRemindersEnabled != checklistRemindersEnabled

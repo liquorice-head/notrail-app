@@ -22,6 +22,12 @@ public struct LibraryBackground: Codable, Equatable, Sendable {
         self.imageScale = imageScale
     }
 
+    /// Photos and the system canvas do not display the stored color.
+    public var backdropRGB: UInt32? {
+        guard style != .system, style != .image, color.count == 7, color.hasPrefix("#") else { return nil }
+        return UInt32(color.dropFirst(), radix: 16)
+    }
+
     public var assets: [Attachment] { style == .image ? image.map { [$0] } ?? [] : [] }
 }
 

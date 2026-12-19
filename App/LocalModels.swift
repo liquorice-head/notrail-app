@@ -1,6 +1,9 @@
 import CryptoKit
 import Foundation
 import Observation
+#if os(iOS)
+import os
+#endif
 
 enum LocalModel: String, Sendable, CaseIterable {
     case qwen4 = "Qwen3-4B-4bit"
@@ -8,9 +11,20 @@ enum LocalModel: String, Sendable, CaseIterable {
 
     var title: String { self == .qwen4 ? "Qwen3 4B" : "Qwen3 8B" }
     var size: Int64 { self == .qwen4 ? 2_278_969_756 : 4_623_782_544 }
+
+    // Downloading weights is useful only if the process can also load them.
+    // Leave room for the tokenizer, temporary Metal buffers and attention cache.
+    func fitsMobileMemory(physical: UInt64, available: Int) -> Bool {
+        physical >= (self == .qwen4 ? 5 : 9) * 1_000_000_000
+            && available > Int(size) + 1_200_000_000
+    }
+
     var supported: Bool {
         #if os(macOS)
         return ProcessInfo.processInfo.physicalMemory >= (self == .qwen4 ? 6 : 10) * 1_000_000_000
+        #elseif os(iOS)
+        return fitsMobileMemory(physical: ProcessInfo.processInfo.physicalMemory,
+                                available: os_proc_available_memory())
         #else
         return ProcessInfo.processInfo.physicalMemory >= (self == .qwen4 ? 5 : 9) * 1_000_000_000
         #endif
@@ -121,7 +135,8 @@ final class LocalModels {
     }
 
     func download(_ model: LocalModel) {
-        guard progress[model] == nil, !installed(model), model.supported else { return }
+        guard progress[model] == nil, !installed(model) else { return }
+        guard model.supported else { error = AIError.memory.localizedDescription; return }
         error = nil
         transfers.start(model)
     }

@@ -16027,19 +16027,19 @@
         }
       }
     },
-    "The selected icon appears in the Dock while Notrail is open.": {
+    "The selected icon appears in the Dock.": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "The selected icon appears in the Dock while Notrail is open."
+            "value": "The selected icon appears in the Dock."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Выбранный значок виден в Dock, пока Notrail открыт."
+            "value": "Выбранный значок отображается в Dock."
           }
         }
       }

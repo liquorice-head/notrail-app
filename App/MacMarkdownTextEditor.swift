@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 /// Plain Markdown source with layout-only room for imported-title metadata.
 /// Every source character remains in one native responder and one history.
 struct MacMarkdownTextEditor: NSViewRepresentable {
+    @Environment(\.noteInsertionColor) private var noteInsertionColor
     @Environment(\.colorScheme) private var colorScheme
     @Binding var text: String
     @Binding var focused: Bool
@@ -299,6 +300,7 @@ struct MacMarkdownTextEditor: NSViewRepresentable {
     }
 
     func updateNSView(_ view: TextView, context: Context) {
+        view.insertionPointColor = noteInsertionColor.map(NSColor.init) ?? .textColor
         context.coordinator.parent = self
         view.darkSyntax = colorScheme == .dark
         view.pasteAttachments = onPasteAttachments
