@@ -594,16 +594,19 @@ final class LibraryModel {
         return note.id
     }
 
+    @discardableResult
     func saveMeetingResult(_ analysis: MeetingAnalysis, replacing draft: VoiceDraft, noteID: UUID,
-                           preservingEdits: Bool = true) throws {
+                           preservingEdits: Bool = true) throws -> VoiceDraft {
         flush(noteID)
         guard !pending.contains(noteID),
               let saved = try disk.saveMeetingAnalysis(analysis, replacing: draft, noteID: noteID,
-                                                       preservingEdits: preservingEdits) else {
+                                                       preservingEdits: preservingEdits),
+              let updated = saved.voiceRecordings?.first(where: { $0.attachmentID == draft.attachmentID }) else {
             throw VoiceFailure.saving
         }
         put(saved)
         indexNote(saved)
+        return updated
     }
 
     func editMeeting(_ id: NoteVoiceRecordingID, change: (inout MeetingAnalysis) -> Void) {

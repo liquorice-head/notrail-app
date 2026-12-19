@@ -1,6 +1,20 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Downloading model…": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Downloading model…"}}, "ru": {"stringUnit": {"state": "translated", "value": "Загрузка модели…"}}}},
+    "Verifying model…": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Verifying model…"}}, "ru": {"stringUnit": {"state": "translated", "value": "Проверка модели…"}}}},
+    "Not enough free storage to download the model.": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Not enough free storage to download the model."}}, "ru": {"stringUnit": {"state": "translated", "value": "На устройстве недостаточно свободного места для загрузки модели."}}}},
+    "The model server rejected the download. Try again later.": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "The model server rejected the download. Try again later."}}, "ru": {"stringUnit": {"state": "translated", "value": "Сервер модели отклонил запрос. Повторите попытку позже."}}}},
+    "The download was interrupted. Tap Download to retry.": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "The download was interrupted. Tap Download to retry."}}, "ru": {"stringUnit": {"state": "translated", "value": "Загрузка прервана. Нажмите «Скачать», чтобы повторить попытку."}}}},
+    "The network connection was interrupted. Tap Download to retry.": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "The network connection was interrupted. Tap Download to retry."}}, "ru": {"stringUnit": {"state": "translated", "value": "Соединение прервано. Нажмите «Скачать», чтобы повторить попытку."}}}},
+    "Couldn’t save the downloaded model on this device.": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Couldn’t save the downloaded model on this device."}}, "ru": {"stringUnit": {"state": "translated", "value": "Не удалось сохранить загруженную модель на устройстве."}}}},
+    "The system couldn’t start the download. Tap Download to retry.": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "The system couldn’t start the download. Tap Download to retry."}}, "ru": {"stringUnit": {"state": "translated", "value": "Системе не удалось начать загрузку. Нажмите «Скачать», чтобы повторить попытку."}}}},
+    "The OpenAI API credit balance is exhausted.": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "The OpenAI API credit balance is exhausted."}}, "ru": {"stringUnit": {"state": "translated", "value": "Кредиты OpenAI API закончились."}}}},
+    "The OpenAI organization reached its spending limit.": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "The OpenAI organization reached its spending limit."}}, "ru": {"stringUnit": {"state": "translated", "value": "Достигнут лимит расходов организации OpenAI."}}}},
+    "The OpenAI project reached its spending limit.": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "The OpenAI project reached its spending limit."}}, "ru": {"stringUnit": {"state": "translated", "value": "Достигнут лимит расходов проекта OpenAI."}}}},
+    "This OpenAI API key reached its spending limit.": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "This OpenAI API key reached its spending limit."}}, "ru": {"stringUnit": {"state": "translated", "value": "Достигнут лимит расходов для этого ключа OpenAI API."}}}},
+    "OpenAI reached a request or token limit. Try again later.": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "OpenAI reached a request or token limit. Try again later."}}, "ru": {"stringUnit": {"state": "translated", "value": "Достигнут лимит запросов или токенов OpenAI. Повторите попытку позже."}}}},
+    "OpenAI declined the request (HTTP 429). Check API limits and billing.": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "OpenAI declined the request (HTTP 429). Check API limits and billing."}}, "ru": {"stringUnit": {"state": "translated", "value": "OpenAI отклонил запрос (HTTP 429). Проверьте лимиты API и оплату."}}}},
     "System processing": {
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "System" } },
@@ -13,8 +27,8 @@
     "Audio and text will be sent to OpenAI. API charges apply. This replaces individual feature settings.": {
       "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Аудио и текст будут отправляться в OpenAI. Запросы к API платные. Отдельные настройки функций будут сброшены." } } }
     },
-    "Changing the main mode resets individual choices. Speaker identification requires OpenAI.": {
-      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Смена общего режима сбросит настройки функций. Для разделения голосов нужен OpenAI." } } }
+    "Changing the main mode resets individual choices. In OpenAI mode, this device separates speakers and sends speech clips to OpenAI.": {
+      "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Смена общего режима сбросит настройки функций. В режиме OpenAI устройство разделяет голоса и отправляет фрагменты речи в OpenAI." } } }
     },
     "Couldn’t download the model. Check your connection and free storage.": {
       "localizations": { "ru": { "stringUnit": { "state": "translated", "value": "Не удалось скачать модель. Проверьте подключение и свободное место." } } }

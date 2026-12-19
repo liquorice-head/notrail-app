@@ -98,3 +98,52 @@ public struct MeetingAnalysis: Codable, Equatable, Sendable {
         return forward.compactMapValues(majority).filter { back[$0.value] == $0.key }
     }
 }
+
+extension Note {
+    /// A text edit on another client does not invalidate a recording. Only
+    /// recover data while both notes still refer to the same audio attachment.
+    mutating func preserveMeetingResults(from other: Note) {
+        guard id == other.id, sealed == nil, other.sealed == nil,
+              let drafts = other.voiceRecordings else { return }
+        for draft in drafts where draft.isMeeting == true || draft.attachmentID == id {
+            guard let file = attachments.first(where: { $0.id == draft.attachmentID }),
+                  other.attachments.contains(where: { $0.id == file.id && $0.type == file.type }) else { continue }
+            retainMeeting(draft)
+        }
+    }
+
+    mutating func retainMeeting(_ candidate: VoiceDraft) {
+        guard let index = voiceRecordings?.firstIndex(where: { $0.attachmentID == candidate.attachmentID }),
+              let current = voiceRecordings?[index] else {
+            voiceRecordings = (voiceRecordings ?? []) + [candidate]
+            return
+        }
+        guard let analysis = candidate.meetingAnalysis, !analysis.turns.isEmpty else {
+            if current.meetingAnalysis == nil, current.transcript?.isEmpty != false,
+               candidate.transcript?.isEmpty == false { voiceRecordings?[index] = candidate }
+            return
+        }
+        if let existing = current.meetingAnalysis, !existing.turns.isEmpty {
+            // Prefer explicit speaker labels. For equal coverage keep the normal
+            // conflict winner, including deliberate speaker renames and task edits.
+            let labelled = analysis.turns.contains { !$0.speaker.isEmpty }
+            let currentLabelled = existing.turns.contains { !$0.speaker.isEmpty }
+            if labelled == currentLabelled {
+                if existing.hasSummary || !analysis.hasSummary { return }
+            } else {
+                var combined = labelled ? candidate : current
+                var dialogue = labelled ? analysis : existing
+                let alternative = labelled ? existing : analysis
+                if !dialogue.hasSummary && alternative.hasSummary {
+                    dialogue.topics = alternative.topics
+                    dialogue.decisions = alternative.decisions
+                    dialogue.tasks = alternative.tasks
+                    combined.meetingAnalysis = dialogue
+                }
+                voiceRecordings?[index] = combined
+                return
+            }
+        }
+        voiceRecordings?[index] = candidate
+    }
+}

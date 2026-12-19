@@ -26,7 +26,25 @@ enum MeetingAnalysisService {
                         session: URLSession = .shared,
                         progress: @escaping @Sendable (Int, Int) -> Void = { _, _ in },
                         permitsUpload: @escaping @Sendable () -> Bool = { true }) async throws -> MeetingAnalysis {
+        let transcript = try await recognize(file, language: language, key: key, session: session,
+                                             progress: progress, permitsUpload: permitsUpload)
+        return try await summarize(transcript.turns, key: key, model: model, session: session, permitsUpload: permitsUpload)
+    }
+
+    static func recognize(_ file: URL, language: String, key: String, session: URLSession = .shared,
+                          progress: @escaping @Sendable (Int, Int) -> Void,
+                          permitsUpload: @escaping @Sendable () -> Bool) async throws -> MeetingAnalysis {
         try Task.checkCancellation()
+        #if canImport(FluidAudio)
+        guard permitsUpload() else { throw CancellationError() }
+        let speakers = try await MeetingSpeakerDetector.detect(file)
+        return try await MeetingSpeakerTranscription.run(
+            file, spans: speakers, language: language, progress: progress, permitsUpload: permitsUpload
+        ) { audio in
+            try await MeetingSpeechClient.transcribe(audio, language: language, key: key,
+                                                     session: session, permitsUpload: permitsUpload)
+        }
+        #else
         let source = try AVAudioFile(forReading: file)
         let rate = source.processingFormat.sampleRate
         guard rate > 0, source.length > 0 else { throw CocoaError(.fileReadCorruptFile) }
@@ -106,8 +124,8 @@ enum MeetingAnalysisService {
         guard !turns.isEmpty else { throw CloudVoice.Failure.empty }
         progress(total, total)
         try Task.checkCancellation()
-        guard permitsUpload() else { throw CancellationError() }
-        return try await summarize(turns, key: key, model: model, session: session, permitsUpload: permitsUpload)
+        return MeetingAnalysis(turns: turns)
+        #endif
     }
 
     // Cut through the quietest 200 ms around the target. Frame offsets keep the original timeline intact.
@@ -172,12 +190,12 @@ enum MeetingAnalysisService {
         try Task.checkCancellation()
         guard permitsUpload() else { throw CancellationError() }
         let (data, response) = try await session.upload(for: request, from: body)
-        try CloudVoice.validate(response)
+        try CloudVoice.validate(response, data: data)
         return try JSONDecoder().decode(Transcript.self, from: data).segments
     }
 
-    private static func summarize(_ turns: [MeetingTurn], key: String, model: String,
-                                  session: URLSession, permitsUpload: @Sendable () -> Bool) async throws -> MeetingAnalysis {
+    static func summarize(_ turns: [MeetingTurn], key: String, model: String,
+                          session: URLSession = .shared, permitsUpload: @Sendable () -> Bool) async throws -> MeetingAnalysis {
         struct Summary: Decodable {
             struct Action: Decodable {
                 let title: String
@@ -222,7 +240,7 @@ enum MeetingAnalysisService {
         guard permitsUpload() else { throw CancellationError() }
         let (data, response) = try await session.data(for: request)
         try Task.checkCancellation()
-        try CloudVoice.validate(response)
+        try CloudVoice.validate(response, data: data)
         let result = try JSONDecoder().decode(CloudVoice.Response.self, from: data)
         guard result.status == "completed" else { throw CloudVoice.Failure.unavailable }
         let summary = try JSONDecoder().decode(Summary.self, from: Data(CloudVoice.nonempty(result.text).utf8))

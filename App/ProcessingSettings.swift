@@ -187,7 +187,7 @@ struct ModelSettings: View {
                 } header: {
                     Text("Features")
                 } footer: {
-                    Text("Changing the main mode resets individual choices. Speaker identification requires OpenAI.")
+                    Text("Changing the main mode resets individual choices. In OpenAI mode, this device separates speakers and sends speech clips to OpenAI.")
                 }
                 VoiceAPISettings(state: state)
             }

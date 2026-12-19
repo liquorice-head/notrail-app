@@ -630,6 +630,7 @@ public struct LibraryDisk: Sendable {
                 throw Failure.invalidFolder
             }
         }
+        if let current { updated.preserveMeetingResults(from: current) }
         updated.createdAt = current?.creationDate ?? note.creationDate
         if updated.folderPinID != updated.folderID { updated.folderPinID = nil }
         updated.modified = .now
@@ -653,6 +654,7 @@ public struct LibraryDisk: Sendable {
             let current = try read(Note.self, from: url)
             guard current.revision == note.revision else { throw Failure.conflict(current) }
             var updated = note
+            updated.preserveMeetingResults(from: current)
             updated.modified = current.modified
             updated.createdAt = current.createdAt
             updated.lastOpened = current.lastOpened
@@ -1211,19 +1213,6 @@ public struct LibraryDisk: Sendable {
                 incomingAudio.contains($0.attachmentID) && !incomingRecordings.contains($0.attachmentID)
             }
             if !retained.isEmpty { next.voiceRecordings = (next.voiceRecordings ?? []) + retained }
-            // Transcript-only clients omit structured metadata on every save.
-            // Never attach an analysis to a different transcript or deleted audio.
-            if var recordings = next.voiceRecordings {
-                for index in recordings.indices where recordings[index].meetingAnalysis == nil {
-                    let draft = recordings[index]
-                    guard incomingAudio.contains(draft.attachmentID),
-                          let previous = previousRecordings.first(where: { $0.attachmentID == draft.attachmentID }),
-                          previous.meetingAnalysis != nil,
-                          draft.transcript == previous.transcript || draft.stage == .recorded else { continue }
-                    recordings[index] = previous
-                }
-                next.voiceRecordings = recordings
-            }
         }
         if next.hiddenFrontMatterDates == nil {
             next.hiddenFrontMatterDates = previous.hiddenFrontMatterDates
@@ -1372,13 +1361,15 @@ public struct LibraryDisk: Sendable {
                 let localWins = diverged && (previous.modified, localVersion ?? "") > (next.modified, sourceVersion)
                 if localWins {
                     var retained = previous
+                    retained.preserveMeetingResults(from: next)
                     retained.mergeVersions(from: next, includeCurrentBodies: differentText)
-                    if retained.versions != previous.versions {
+                    if retained != previous {
                         retained.revision += 1
                         try write(retained, to: record(retained.id, in: notesDirectory))
                     }
                     return
                 }
+                next.preserveMeetingResults(from: previous)
                 next.mergeVersions(from: previous, includeCurrentBodies: diverged && differentText)
                 incoming = .note(next)
             }

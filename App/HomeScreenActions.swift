@@ -5,10 +5,16 @@ import UIKit
 final class HomeScreenAppDelegate: NSObject, UIApplicationDelegate {
     var library: LibraryModel?
 
+    func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String,
+                     completionHandler: @escaping () -> Void) {
+        LocalModels.shared.backgroundEvents(identifier: identifier, completion: completionHandler)
+    }
+
     func application(
         _ application: UIApplication,
         willFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
+        LocalModels.shared.restoreDownloads()
         if let library {
             library.automaticBackup.registerBackgroundTask()
             library.automaticBackup.start(library: library)

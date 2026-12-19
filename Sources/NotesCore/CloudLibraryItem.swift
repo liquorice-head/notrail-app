@@ -62,6 +62,8 @@ public enum CloudLibraryItem: Codable, Sendable {
             // Opening a note and receiving a new local revision do not change its cloud version.
             note.lastOpened = nil
             note.revision = 0
+            CloudMeetingTranscript.restore(&note)
+            try CloudMeetingTranscript.project(&note, encoder: encoder)
             try CloudNoteCompatibility.project(&note)
             encoder.userInfo[CloudNoteCompatibility.projectTrip] = true
             LegacyLibraryMetadata.encodeChecklistSorting(in: &note)
@@ -88,6 +90,7 @@ public enum CloudLibraryItem: Codable, Sendable {
         case .note(var note):
             LegacyLibraryMetadata.restoreChecklistSorting(in: &note)
             CloudNoteCompatibility.restore(&note)
+            CloudMeetingTranscript.restore(&note)
             return .note(note)
         case .folder(var folder):
             LegacyLibraryMetadata.restoreFolderRedirect(in: &folder)
@@ -102,5 +105,41 @@ public enum CloudLibraryItem: Codable, Sendable {
 
     public static func version(of payload: Data) -> String {
         Data(SHA256.hash(data: payload)).base64EncodedString()
+    }
+}
+
+/// Clients predating voiceRecordings rewrite notes but preserve recognized text
+/// on attachments. Carry the meeting transcript on its own audio in the cloud
+/// representation only. Removing the audio also removes this recovery copy.
+private enum CloudMeetingTranscript {
+    static let prefix = "Notrail.meeting.v1:"
+
+    static func project(_ note: inout Note, encoder: JSONEncoder) throws {
+        guard note.sealed == nil, let recordings = note.voiceRecordings else { return }
+        for recording in recordings where recording.isMeeting == true || recording.attachmentID == note.id {
+            guard recording.meetingAnalysis != nil || recording.transcript?.isEmpty == false,
+                  let i = note.attachments.firstIndex(where: { $0.id == recording.attachmentID }),
+                  note.attachments[i].type == "public.mpeg-4-audio",
+                  note.attachments[i].recognizedText == nil else { continue }
+            var copy = recording
+            if let analysis = copy.meetingAnalysis, analysis.transcript == copy.transcript {
+                copy.transcript = nil
+            }
+            note.attachments[i].recognizedText = prefix + (try encoder.encode(copy)).base64EncodedString()
+        }
+    }
+
+    static func restore(_ note: inout Note) {
+        guard note.sealed == nil else { return }
+        for i in note.attachments.indices {
+            let audio = note.attachments[i]
+            guard audio.type == "public.mpeg-4-audio", let text = audio.recognizedText,
+                  text.hasPrefix(prefix), let data = Data(base64Encoded: String(text.dropFirst(prefix.count))),
+                  var draft = try? JSONDecoder().decode(VoiceDraft.self, from: data),
+                  draft.attachmentID == audio.id, draft.isMeeting == true || audio.id == note.id else { continue }
+            note.attachments[i].recognizedText = nil
+            if draft.transcript == nil { draft.transcript = draft.meetingAnalysis?.transcript }
+            note.retainMeeting(draft)
+        }
     }
 }

@@ -64,6 +64,10 @@ extension LibraryModel {
         }
         let summarizeLocally = automatic ? engine == .local : request == .localSummary
         let upload = automatic ? permitsCloudMeetings && unfinishedMeetings[note.id.uuidString] == true : request == .openAI
+        let cloudKey = upload ? VoiceKey.load() : nil
+        let permitsUpload: @Sendable () -> Bool = {
+            !automatic || AISettings.engine(.meetings) == .openAI
+        }
         let url = disk.attachmentURL(attachment)
         let progress: @Sendable (Int, Int) -> Void = { [weak self] elapsed, total in
             Task { @MainActor in
@@ -80,14 +84,17 @@ extension LibraryModel {
                     return MeetingAnalysis(turns: [.init(start: 0, speaker: "", text: text)], isLocal: true)
                 }
             }
+            // A complete cloud transcript without a summary is a checkpoint. Retry
+            // only the text request, even if the audio has not yet downloaded.
+            if cloudKey != nil, let previous = draft.meetingAnalysis, !previous.isLocal,
+               !previous.hasSummary, !previous.turns.isEmpty {
+                return previous
+            }
             guard FileManager.default.fileExists(atPath: url.path) else { throw VoiceFailure.missingAudio }
-            if upload, let key = VoiceKey.load() {
+            if let key = cloudKey {
                 do {
-                    return try await MeetingAnalysisService.analyze(
-                        url, language: draft.language, key: key, model: VoicePreferences.model,
-                        progress: progress, permitsUpload: {
-                            !automatic || AISettings.engine(.meetings) == .openAI
-                        })
+                    return try await MeetingAnalysisService.recognize(
+                        url, language: draft.language, key: key, progress: progress, permitsUpload: permitsUpload)
                 } catch {
                     guard automatic, VoicePreferences.offlineFallbackEnabled,
                           VoiceOfflineFallback.isConnectivityFailure(error) else { throw error }
@@ -110,20 +117,25 @@ extension LibraryModel {
             } onCancel: { job.cancel() }
             try Task.checkCancellation()
             guard !job.isCancelled else { throw CancellationError() }
-            if summarizeLocally {
+            let summaryKey = analysis.isLocal ? nil : cloudKey
+            if summarizeLocally || summaryKey != nil {
                 var source = draft
-                if draft.transcript?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false,
-                   draft.meetingAnalysis == nil {
-                    // Commit recognition first so a model download failure or cancellation never loses the transcript.
-                    try saveMeetingResult(analysis, replacing: draft, noteID: id.note)
-                    source.isMeeting = true
-                    source.meetingAnalysis = analysis
-                    source.transcript = analysis.transcript
-                    source.stage = .transcribed
+                let firstTranscript = draft.meetingAnalysis == nil &&
+                    draft.transcript?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false
+                let newDialogue = summaryKey != nil && draft.meetingAnalysis?.hasSummary != true &&
+                    draft.meetingAnalysis != analysis
+                if firstTranscript || newDialogue {
+                    // Preserve any complete prior result until its replacement succeeds.
+                    // The exact saved draft protects edits made while summarizing.
+                    source = try saveMeetingResult(analysis, replacing: draft, noteID: id.note)
                 }
                 meetingProgress[id] = (0, 0)
                 let summaryJob = Task<MeetingAnalysis, Error> {
-                    try await LocalMeetingSummary.generate(from: analysis, language: draft.language)
+                    if let key = summaryKey {
+                        return try await MeetingAnalysisService.summarize(
+                            analysis.turns, key: key, model: VoicePreferences.model, permitsUpload: permitsUpload)
+                    }
+                    return try await LocalMeetingSummary.generate(from: analysis, language: draft.language)
                 }
                 meetingJobs[id] = summaryJob
                 let result = try await withTaskCancellationHandler {

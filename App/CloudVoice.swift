@@ -10,11 +10,18 @@ enum CloudVoice {
 
     enum Failure: LocalizedError {
         case unauthorized, quota, unavailable, empty, tooLarge
+        case creditBalance, organizationBudget, projectBudget, keyBudget, rateLimit, unknownLimit
 
         var errorDescription: String? {
             switch self {
             case .unauthorized: "Check your OpenAI credentials in Settings."
             case .quota: "OpenAI usage limit reached. Your original text is preserved."
+            case .creditBalance: "The OpenAI API credit balance is exhausted."
+            case .organizationBudget: "The OpenAI organization reached its spending limit."
+            case .projectBudget: "The OpenAI project reached its spending limit."
+            case .keyBudget: "This OpenAI API key reached its spending limit."
+            case .rateLimit: "OpenAI reached a request or token limit. Try again later."
+            case .unknownLimit: "OpenAI declined the request (HTTP 429). Check API limits and billing."
             case .unavailable: "OpenAI couldn’t process the text right now."
             case .empty: "OpenAI returned no text. Your original text is preserved."
             case .tooLarge: "The recording exceeds 25 MB. Use transcription on this device."
@@ -60,7 +67,7 @@ enum CloudVoice {
             reasoning: .init(effort: effort)
         ))
         let (data, response) = try await session.data(for: request)
-        try validate(response)
+        try validate(response, data: data)
         let result = try JSONDecoder().decode(Response.self, from: data)
         guard result.status == "completed" else { throw Failure.unavailable }
         return try nonempty(result.text)
@@ -95,7 +102,7 @@ enum CloudVoice {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONSerialization.data(withJSONObject: payload)
         let (data, response) = try await session.data(for: request)
-        try validate(response)
+        try validate(response, data: data)
         let result = try JSONDecoder().decode(Response.self, from: data)
         guard result.status == "completed" else { throw Failure.unavailable }
         return try JSONDecoder().decode(VoiceCommand.self, from: Data(nonempty(result.text).utf8))
@@ -121,7 +128,7 @@ enum CloudVoice {
         request.httpMethod = "POST"
         request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
         let (data, response) = try await session.upload(for: request, from: body)
-        try validate(response)
+        try validate(response, data: data)
         return try nonempty(JSONDecoder().decode(Transcript.self, from: data).text)
     }
 
@@ -131,12 +138,31 @@ enum CloudVoice {
         return request
     }
 
-    static func validate(_ response: URLResponse) throws {
+    private struct ErrorResponse: Decodable {
+        struct Detail: Decodable {
+            let code: String?
+            let type: String?
+        }
+        let error: Detail
+    }
+
+    static func validate(_ response: URLResponse, data: Data) throws {
         guard let status = (response as? HTTPURLResponse)?.statusCode else { throw Failure.unavailable }
         switch status {
         case 200..<300: return
         case 401, 403: throw Failure.unauthorized
-        case 429: throw Failure.quota
+        case 429:
+            // Only use known identifiers. Server messages can contain private input.
+            let detail = try? JSONDecoder().decode(ErrorResponse.self, from: data).error
+            switch detail?.code ?? detail?.type {
+            case "credit_balance_exhausted": throw Failure.creditBalance
+            case "organization_spend_limit_exceeded": throw Failure.organizationBudget
+            case "project_spend_limit_exceeded": throw Failure.projectBudget
+            case "api_key_spend_limit_exceeded": throw Failure.keyBudget
+            case "organization_usage_limit_exceeded", "insufficient_quota": throw Failure.quota
+            case "rate_limit_exceeded", "rate_limit_error", "slow_down": throw Failure.rateLimit
+            default: throw Failure.unknownLimit
+            }
         default: throw Failure.unavailable
         }
     }

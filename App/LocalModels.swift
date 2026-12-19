@@ -76,48 +76,21 @@ enum LocalModel: String, Sendable, CaseIterable {
         ]
     }
 
-    func fetch(progress: @escaping @Sendable (Double) -> Void) async throws {
-        let manager = FileManager.default
-        var stage = directory.deletingLastPathComponent().appending(path: UUID().uuidString)
-        try manager.createDirectory(at: stage, withIntermediateDirectories: true)
-        defer { try? manager.removeItem(at: stage) }
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        try stage.setResourceValues(values)
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForResource = 24 * 3600
-        let session = URLSession(configuration: config)
-        defer { session.invalidateAndCancel() }
-        var written: Int64 = 0
-        for file in files {
-            try Task.checkCancellation()
-            let url = URL(string: "https://huggingface.co/mlx-community/\(rawValue)/resolve/\(revision)/\(file.name)")!
-            let offset = written
-            let observer = ModelTransfer { progress(min(0.999, Double(offset + $0) / Double(size))) }
-            let (temporary, response) = try await session.download(for: URLRequest(url: url), delegate: observer)
-            defer { try? manager.removeItem(at: temporary) }
-            guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw AIError.download }
-            let target = stage.appending(path: file.name)
-            try manager.moveItem(at: temporary, to: target)
-            try file.verify(target)
-            written += file.size
-        }
-        try Task.checkCancellation()
-        if manager.fileExists(atPath: directory.path) {
-            _ = try manager.replaceItemAt(directory, withItemAt: stage)
-        } else {
-            try manager.moveItem(at: stage, to: directory)
-        }
+    var stagingDirectory: URL {
+        directory.deletingLastPathComponent().appending(path: ".download-\(rawValue)-\(revision)")
     }
-}
 
-private final class ModelTransfer: NSObject, URLSessionDownloadDelegate {
-    private let report: @Sendable (Int64) -> Void
-    init(report: @escaping @Sendable (Int64) -> Void) { self.report = report }
-    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {}
-    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64,
-                    totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
-        report(totalBytesWritten)
+    func remoteURL(for file: File) -> URL {
+        URL(string: "https://huggingface.co/mlx-community/\(rawValue)/resolve/\(revision)/\(file.name)")!
+    }
+
+    func installVerifiedFiles() throws {
+        let manager = FileManager.default
+        if manager.fileExists(atPath: directory.path) {
+            _ = try manager.replaceItemAt(directory, withItemAt: stagingDirectory)
+        } else {
+            try manager.moveItem(at: stagingDirectory, to: directory)
+        }
     }
 }
 
@@ -128,7 +101,12 @@ final class LocalModels {
     private(set) var progress: [LocalModel: Double] = [:]
     private var revision = 0
     var error: String?
-    @ObservationIgnored private var jobs: [LocalModel: Task<Void, Never>] = [:]
+    @ObservationIgnored private lazy var transfers = ModelDownload(owner: self)
+
+    func restoreDownloads() { transfers.restore() }
+    func backgroundEvents(identifier: String, completion: @escaping () -> Void) {
+        transfers.backgroundEvents(identifier: identifier, completion: completion)
+    }
 
     func installed(_ model: LocalModel) -> Bool {
         _ = revision
@@ -136,29 +114,23 @@ final class LocalModels {
     }
 
     func download(_ model: LocalModel) {
-        guard jobs[model] == nil, !installed(model), model.supported else { return }
+        guard progress[model] == nil, !installed(model), model.supported else { return }
         error = nil
-        progress[model] = 0
-        jobs[model] = Task {
-            defer {
-                jobs[model] = nil
-                progress[model] = nil
-                revision += 1
-            }
-            do {
-                try await model.fetch { value in
-                    Task { @MainActor in
-                        if let old = self.progress[model], value > old + 0.001 { self.progress[model] = value }
-                    }
-                }
-                AISettings.model = model
-            } catch {
-                if !Task.isCancelled { self.error = ((error as? AIError) ?? .download).localizedDescription }
-            }
-        }
+        transfers.start(model)
     }
 
-    func cancel(_ model: LocalModel) { jobs[model]?.cancel() }
+    func cancel(_ model: LocalModel) { transfers.cancel(model) }
+
+    func update(_ model: LocalModel, bytes: Int64) {
+        progress[model] = min(0.999, Double(bytes) / Double(model.size))
+    }
+
+    func finish(_ model: LocalModel, failure: String? = nil, installed: Bool = false) {
+        progress[model] = nil
+        if let failure { error = failure }
+        if installed { AISettings.model = model }
+        revision += 1
+    }
 
     func remove(_ model: LocalModel) {
         guard active != model else { error = AIError.busy.localizedDescription; return }
