@@ -67,8 +67,15 @@ final class ModelDownload: NSObject, @preconcurrency URLSessionDownloadDelegate 
         guard !restored else { return }
         restored = true
         #if os(iOS)
+        var retiredTransfer = false
         for model in LocalModel.allCases {
             guard let id = UserDefaults.standard.string(forKey: key(model)) else { continue }
+            if model.retired {
+                // Detach obsolete daemon transfers without touching installed files.
+                UserDefaults.standard.removeObject(forKey: key(model))
+                retiredTransfer = true
+                continue
+            }
             if model.installedURL != nil {
                 UserDefaults.standard.removeObject(forKey: key(model))
                 continue
@@ -77,7 +84,7 @@ final class ModelDownload: NSObject, @preconcurrency URLSessionDownloadDelegate 
             owner.update(model, bytes: 0)
         }
         let pending = Array(jobs.values)
-        guard !pending.isEmpty else { return }
+        guard !pending.isEmpty || retiredTransfer else { return }
         reconnecting = true
         Task {
             defer {
@@ -118,7 +125,7 @@ final class ModelDownload: NSObject, @preconcurrency URLSessionDownloadDelegate 
 
     func start(_ model: LocalModel) {
         restore()
-        guard jobs[model] == nil else { return }
+        guard !model.retired, jobs[model] == nil else { return }
         let job = Job(model)
         jobs[model] = job
         owner.update(model, bytes: 0)

@@ -6,22 +6,17 @@ import SwiftUI
 import AppKit
 #endif
 
-private struct TripMapStop: Identifiable {
+private struct TripMapStop: Identifiable, Equatable {
     let id: UUID
     let title: String
-    let coordinate: CLLocationCoordinate2D
+    let point: Trip.Coordinate
+    var coordinate: CLLocationCoordinate2D { .init(latitude: point.latitude, longitude: point.longitude) }
 
     init?(item: Trip.MarkdownChecklistItem) {
-        let urls = item.detailLines.compactMap { line -> URL? in
-            guard let text = try? AttributedString(markdown: line,
-                                                   options: .init(interpretedSyntax: .inlineOnly)) else { return nil }
-            return text.runs.lazy.compactMap(\.link).first
-        }
-        guard let point = urls.lazy.compactMap(Trip.Coordinate.init(geoURL:)).first
-                ?? urls.lazy.compactMap(Trip.Coordinate.init(mapURL:)).first else { return nil }
+        guard let point = item.mapCoordinate else { return nil }
         id = item.id
         title = item.title
-        coordinate = .init(latitude: point.latitude, longitude: point.longitude)
+        self.point = point
     }
 }
 
@@ -32,6 +27,7 @@ private final class TripDayMapState: NSObject, @preconcurrency CLLocationManager
         case unavailable
     }
 
+    private(set) var stops: [TripMapStop]
     var position: MapCameraPosition
     var selected: UUID?
     var locationIssue: LocationIssue?
@@ -50,8 +46,16 @@ private final class TripDayMapState: NSObject, @preconcurrency CLLocationManager
     }()
 
     init(stops: [TripMapStop]) {
+        self.stops = stops
         position = Self.overview(for: stops)
         super.init()
+    }
+
+    func updateStops(_ updated: [TripMapStop]) {
+        let routeChanged = !stops.elementsEqual(updated) { $0.id == $1.id && $0.point == $1.point }
+        stops = updated
+        if let selected, !updated.contains(where: { $0.id == selected }) { self.selected = nil }
+        if routeChanged { showAll() }
     }
 
     func begin() {
@@ -84,7 +88,7 @@ private final class TripDayMapState: NSObject, @preconcurrency CLLocationManager
         }
     }
 
-    func showAll(_ stops: [TripMapStop]) {
+    func showAll() {
         cancelCentering()
         position = Self.overview(for: stops)
     }
@@ -256,7 +260,7 @@ struct TripDayMap: View {
                     VStack(spacing: 0) {
                         Group {
                             if expanded { Color.clear } else {
-                                TripMapCanvas(state: state, stops: stops)
+                                TripMapCanvas(state: state)
                             }
                         }
                         .frame(minHeight: 250, idealHeight: 340)
@@ -286,12 +290,24 @@ struct TripDayMap: View {
         .frame(width: 650, height: 590)
         #else
         .fullScreenCover(isPresented: $expanded) {
-            TripMapCanvas(state: state, stops: stops) {
+            TripMapCanvas(state: state) {
                 state.preserveCamera()
                 expanded = false
             }
         }
         #endif
+        .onChange(of: stops) { _, updated in
+            state.updateStops(updated)
+            if updated.isEmpty {
+                #if os(macOS)
+                expandedWindow?.close()
+                #endif
+                expanded = false
+                state.end()
+            } else {
+                state.begin()
+            }
+        }
         .onAppear {
             if !stops.isEmpty {
                 state.setForeground(scenePhase != .background)
@@ -350,7 +366,7 @@ struct TripDayMap: View {
         window.appearance = NSAppearance(named: colorScheme == .dark ? .darkAqua : .aqua)
         let close: () -> Void = { [weak window] in window?.close() }
         window.contentView = NSHostingView(rootView:
-            TripMapCanvas(state: state, stops: stops, exitFullScreen: close)
+            TripMapCanvas(state: state, exitFullScreen: close)
                 .environment(\.locale, locale)
                 .preferredColorScheme(colorScheme)
                 .onExitCommand(perform: close)
@@ -388,7 +404,7 @@ private final class TripMapExpandedWindow: NSWindow, NSWindowDelegate {
 private struct TripMapCanvas: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Bindable var state: TripDayMapState
-    let stops: [TripMapStop]
+    private var stops: [TripMapStop] { state.stops }
     var exitFullScreen: (() -> Void)?
     private var isFullScreen: Bool { exitFullScreen != nil }
     private let routeColor = Color(red: 0.13, green: 0.36, blue: 0.79)
@@ -442,7 +458,7 @@ private struct TripMapCanvas: View {
         .overlay(alignment: .topTrailing) {
             VStack(spacing: 8) {
                 control("Show All Stops", icon: "viewfinder", id: "trip-day-map-show-all") {
-                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { state.showAll(stops) }
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { state.showAll() }
                 }
                 control("Center on My Location", icon: "location", id: "trip-day-map-locate") {
                     withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { state.showLocation() }

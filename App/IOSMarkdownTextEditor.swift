@@ -10,6 +10,7 @@ struct IOSMarkdownTextEditor: UIViewRepresentable {
     @Environment(\.colorScheme) private var colorScheme
     @Binding var text: String
     @Binding var focused: Bool
+    private let source: NoteMarkdownSource?
     let history: NoteHistoryCommands?
     let onBoundary: () -> Void
     private var onPasteAttachments: (([NSItemProvider]) -> Void)?
@@ -23,9 +24,11 @@ struct IOSMarkdownTextEditor: UIViewRepresentable {
     private var matchesDisplay: ((String) -> Bool)?
     private var onTransaction: NoteMarkdownInput.Transaction?
 
-    init(text: Binding<String>, focused: Binding<Bool>, history: NoteHistoryCommands?, onBoundary: @escaping () -> Void) {
+    init(text: Binding<String>, focused: Binding<Bool>, history: NoteHistoryCommands?,
+         onBoundary: @escaping () -> Void, source: NoteMarkdownSource? = nil) {
         _text = text
         _focused = focused
+        self.source = source
         self.history = history
         self.onBoundary = onBoundary
     }
@@ -235,6 +238,147 @@ struct IOSMarkdownTextEditor: UIViewRepresentable {
             reportTitleBottom()
         }
 
+        private var canvas: UIScrollView? {
+            var ancestor = superview
+            while let candidate = ancestor {
+                if let scroll = candidate as? UIScrollView { return scroll }
+                ancestor = candidate.superview
+            }
+            return nil
+        }
+
+        // The document-sized editor cannot see the outer scroll view's edges.
+        // Observe movement without recognizing a gesture of our own. UIKit
+        // owns selection, scrolling and the edit menu throughout the drag.
+        private final class SelectionTouch: UIGestureRecognizer {
+            private(set) var finger: UITouch?
+            private(set) var draggingStart = false
+            private(set) var anchor = 0
+
+            override func canBePrevented(by other: UIGestureRecognizer) -> Bool { false }
+            override func canPrevent(_ other: UIGestureRecognizer) -> Bool { false }
+
+            override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+                super.touchesBegan(touches, with: event)
+                guard touches.count == 1, finger == nil else { state = .failed; return }
+                finger = touches.first
+                guard let editor = view as? TextView, let touch = finger,
+                      let range = editor.selectedTextRange, !range.isEmpty else { state = .failed; return }
+                let point = touch.location(in: editor)
+                let start = editor.caretRect(for: range.start)
+                let end = editor.caretRect(for: range.end)
+                let first = hypot(point.x - start.midX, point.y - start.minY)
+                let last = hypot(point.x - end.midX, point.y - end.maxY)
+                guard min(first, last) <= 26 else { state = .failed; return }
+                draggingStart = first < last
+                anchor = draggingStart ? NSMaxRange(editor.selectedRange) : editor.selectedRange.location
+            }
+
+            override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+                super.touchesMoved(touches, with: event)
+                (view as? TextView)?.trackSelection()
+            }
+
+            override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+                super.touchesEnded(touches, with: event)
+                (view as? TextView)?.finishSelectionDrag()
+                state = .failed
+            }
+
+            override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+                super.touchesCancelled(touches, with: event)
+                state = .failed
+            }
+
+            override func reset() {
+                finger = nil
+                (view as? TextView)?.stopTrackingSelection()
+                super.reset()
+            }
+        }
+
+        private let selectionTouch = SelectionTouch(target: nil, action: nil)
+
+        func observeSelection() {
+            selectionTouch.delaysTouchesEnded = false
+            selectionTouch.cancelsTouchesInView = false
+            addGestureRecognizer(selectionTouch)
+        }
+
+        private var selectionLink: CADisplayLink?
+        private var extendedSelection: NSRange?
+
+        // UIKit can commit the last range from before the stationary hold
+        // when it ends native handle tracking.
+        private func finishSelectionDrag() {
+            guard let range = extendedSelection else { return }
+            let anchor = selectionTouch.anchor
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.isFirstResponder, self.markedTextRange == nil,
+                      self.selectedRange.length > 0, self.selectedRange != range,
+                      NSMaxRange(range) <= self.textStorage.length,
+                      self.selectedRange.location == anchor || NSMaxRange(self.selectedRange) == anchor else { return }
+                self.selectedRange = range
+            }
+        }
+
+        private func trackSelection() {
+            // A new movement returns control to UIKit. Only a subsequent
+            // scroll can make its endpoint stale again, including at EOF.
+            extendedSelection = nil
+            guard selectionLink == nil else { return }
+            let link = CADisplayLink(target: self, selector: #selector(scrollSelection(_:)))
+            selectionLink = link
+            link.add(to: .main, forMode: .common)
+        }
+
+        func stopTrackingSelection() {
+            selectionLink?.invalidate()
+            selectionLink = nil
+            extendedSelection = nil
+        }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window == nil { stopTrackingSelection() }
+        }
+
+        @objc private func scrollSelection(_ link: CADisplayLink) {
+            guard let touch = selectionTouch.finger, touch.phase == .moved || touch.phase == .stationary,
+                  let window, isFirstResponder, markedTextRange == nil, selectedRange.length > 0,
+                  let scroll = canvas, !scroll.isDragging, !scroll.isDecelerating else {
+                stopTrackingSelection()
+                return
+            }
+            let draggingStart = selectionTouch.draggingStart
+            let finger = touch.location(in: window)
+            let insets = scroll.adjustedContentInset
+            let viewport = scroll.convert(scroll.bounds.inset(by: insets), to: window)
+            let top = viewport.minY
+            let bottom = viewport.maxY
+            guard bottom > top else { return }
+            let band = min(56, (bottom - top) / 4)
+            let distance = draggingStart ? finger.y - top : bottom - finger.y
+            guard distance < band else { return }
+            let speed = 60 + 420 * min(1, 1 - distance / band)
+            let step = speed * (link.targetTimestamp - link.timestamp) * (draggingStart ? -1 : 1)
+            let limit = scroll.contentSize.height + insets.bottom - scroll.bounds.height
+            let offset = scroll.contentOffset
+            let next = max(-insets.top, min(limit, offset.y + step))
+            guard next != offset.y else { return }
+            scroll.setContentOffset(CGPoint(x: offset.x, y: next), animated: false)
+            // The finger may be stationary. Resolve its new text position
+            // after scrolling, preserving UIKit's opposite selection endpoint.
+            let point = CGPoint(x: finger.x, y: min(bottom - 1, max(top + 1, finger.y)))
+            guard let position = closestPosition(to: convert(point, from: window)) else { return }
+            let index = self.offset(from: beginningOfDocument, to: position)
+            let anchor = selectionTouch.anchor
+            guard draggingStart ? index < anchor : index > anchor else { return }
+            let range = NSRange(location: min(anchor, index), length: abs(index - anchor))
+            extendedSelection = range
+            if range != selectedRange { selectedRange = range }
+        }
+
         @objc func revealSelection() {
             scrollToSelection(onlyWhenFocused: true)
         }
@@ -242,15 +386,9 @@ struct IOSMarkdownTextEditor: UIViewRepresentable {
         func scrollToSelection(onlyWhenFocused: Bool) {
             guard !onlyWhenFocused || isFirstResponder,
                   let position = position(from: beginningOfDocument, offset: NSMaxRange(selectedRange)) else { return }
-            var ancestor = superview
-            while let candidate = ancestor {
-                if let scroll = candidate as? UIScrollView {
-                    let caret = convert(caretRect(for: position).insetBy(dx: 0, dy: -12), to: scroll)
-                    scroll.scrollRectToVisible(caret, animated: false)
-                    return
-                }
-                ancestor = candidate.superview
-            }
+            guard let scroll = canvas else { return }
+            let caret = convert(caretRect(for: position).insetBy(dx: 0, dy: -12), to: scroll)
+            scroll.scrollRectToVisible(caret, animated: false)
         }
 
         func revealSelectionAfterLayout() {
@@ -326,6 +464,9 @@ struct IOSMarkdownTextEditor: UIViewRepresentable {
         private func installPhoneSymbols() {
             let accessory = UIInputView(frame: CGRect(x: 0, y: 0, width: 320, height: 44), inputViewStyle: .keyboard)
             accessory.autoresizingMask = .flexibleWidth
+            // Keyboard material can be transparent above the keys. Keep the
+            // scrolling source from showing through the Markdown symbols.
+            accessory.backgroundColor = .systemBackground
             accessory.accessibilityIdentifier = "markdown-keyboard-accessory"
             let scroll = UIScrollView()
             scroll.translatesAutoresizingMaskIntoConstraints = false
@@ -375,6 +516,7 @@ struct IOSMarkdownTextEditor: UIViewRepresentable {
 
     func makeUIView(context: Context) -> TextView {
         let view = TextView()
+        source?.read = { [weak view] in view?.text }
         view.darkSyntax = colorScheme == .dark
         view.delegate = context.coordinator
         view.beforeNativeEdit = { [weak coordinator = context.coordinator] range in
@@ -411,6 +553,7 @@ struct IOSMarkdownTextEditor: UIViewRepresentable {
         view.autocapitalizationType = .none
         view.accessibilityLabel = AppLocalization.locale.localized("Note Markdown")
         view.accessibilityIdentifier = "markdown-source-editor"
+        view.observeSelection()
         view.installSymbols()
         return view
     }
@@ -436,6 +579,7 @@ struct IOSMarkdownTextEditor: UIViewRepresentable {
             context.coordinator.applyingExternalText = true
             context.coordinator.pendingSelection = nil
             context.coordinator.pendingEdit = nil
+            view.stopTrackingSelection()
             view.invalidateSyntaxColors()
             context.coordinator.input = NoteMarkdownInput(source: text)
             view.unmarkText()
@@ -583,6 +727,7 @@ struct IOSMarkdownTextEditor: UIViewRepresentable {
         }
         func textViewDidEndEditing(_ textView: UITextView) {
             parent.onBoundary()
+            (textView as? TextView)?.stopTrackingSelection()
             parent.focused = false
         }
     }

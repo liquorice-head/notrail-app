@@ -45,6 +45,7 @@ struct NotesPrototypeApp: App {
         .environment(\.locale, AppLocalization.locale)
         .appTheme(theme, darkAppearance: darkAppearance, lightAppearance: lightAppearance,
                   accent: Palette.color(accent))
+        .modifier(TicketActivityLifecycle(library: library))
         .modifier(TripWidgetsLifecycle(library: library))
         .modifier(NoteChecklistWidgetLifecycle(library: library))
         .onChange(of: showSuggestions, initial: true) { _, visible in
@@ -54,6 +55,7 @@ struct NotesPrototypeApp: App {
             library.suggestions.configure(enabled: showSuggestions, foreground: phase == .active)
             if phase == .active { library.reconcileChecklistReminderNotifications() }
             #if os(iOS)
+            if phase == .active { LocalModels.shared.refreshDocuments() }
             library.automaticBackup.setActive(phase == .active)
             if phase == .background { library.finishChecklistReminderNotificationChangesInBackground() }
             #endif

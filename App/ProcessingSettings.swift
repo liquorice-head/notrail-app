@@ -7,8 +7,8 @@ final class ProcessingSettingsState {
     var previewKey = true
     private var previewMode = AIEngine.openAI
     private var previewFeatures: [AIFeature: AIEngine] = [:]
-    private var previewModel = LocalModel.qwen4
-    private var previewDownloads: Set<LocalModel> = [.qwen4]
+    private var previewModel = LocalModel.defaultModel
+    private var previewDownloads: Set<LocalModel> = [.defaultModel]
     let preview: Bool
 
     init() {
@@ -41,7 +41,7 @@ final class ProcessingSettingsState {
             AISettings.select(value)
         }
         if value == .local, !installed(model) {
-            if let existing = LocalModel.allCases.first(where: { $0.supported && installed($0) }) {
+            if let existing = LocalModel.catalog.first(where: { $0.supported && installed($0) }) {
                 choose(existing)
             } else {
                 showDetail = true
@@ -53,11 +53,13 @@ final class ProcessingSettingsState {
     }
 
     func choose(_ model: LocalModel) {
+        guard !model.retired else { return }
         if preview { previewModel = model }
         else { AISettings.model = model }
     }
 
     func download(_ model: LocalModel) {
+        guard !model.retired else { return }
         if preview {
             previewDownloads.insert(model)
             choose(model)
@@ -166,9 +168,10 @@ struct ModelSettings: View {
         NavigationStack {
             Form {
                 Section {
-                    ForEach(LocalModel.allCases, id: \.self) { model in
+                    ForEach(LocalModel.catalog, id: \.self) { model in
                         modelRow(model)
                     }
+                    if state.installed(.qwen8) { modelRow(.qwen8) }
                     if !state.preview, let error = store.error {
                         Text(error).font(.footnote).foregroundStyle(.secondary).textSelection(.enabled)
                     }
@@ -184,6 +187,7 @@ struct ModelSettings: View {
                     feature(.voice, "Voice notes", "waveform")
                     feature(.formatting, "Text formatting", "text.alignleft")
                     feature(.proofreading, "Proofreading", "text.badge.checkmark")
+                    feature(.tripDirections, "Getting There", "tram.fill")
                 } header: {
                     Text("Features")
                 } footer: {
@@ -220,8 +224,12 @@ struct ModelSettings: View {
         .alert("Use OpenAI for this feature?", isPresented: presented($pendingCloud), presenting: pendingCloud) { feature in
             Button("Cancel", role: .cancel) {}
             Button("Use OpenAI") { state.select(.openAI, for: feature) }
-        } message: { _ in
-            Text("This feature will send audio or text to OpenAI. API charges apply.")
+        } message: { feature in
+            if feature == .tripDirections {
+                Text("OpenAI will receive the start, destination and arrival time only after you confirm.")
+            } else {
+                Text("This feature will send audio or text to OpenAI. API charges apply.")
+            }
         }
         .alert("Download model?", isPresented: presented($pendingDownload), presenting: pendingDownload) { model in
             Button("Cancel", role: .cancel) {}
@@ -262,26 +270,31 @@ struct ModelSettings: View {
         let installed = state.installed(model)
         let supported = state.preview || model.supported
         let selected = installed && supported && state.model == model
+        let details = VStack(alignment: .leading, spacing: 2) {
+            Text(verbatim: model.title).font(.body.weight(.medium))
+            Text(model.size, format: .byteCount(style: .file, allowedUnits: [.gb]))
+                .font(.caption).foregroundStyle(.secondary)
+            if !model.retired && !supported {
+                Text("Insufficient device memory").font(.caption).foregroundStyle(.secondary)
+            }
+        }
         return HStack(spacing: 12) {
-            Button { state.choose(model) } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                        .foregroundStyle(selected ? Color.accentColor : Color.secondary.opacity(0.5))
-                        .font(.title3).frame(width: 24).accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(verbatim: model.title).font(.body.weight(.medium))
-                        Text(model.size, format: .byteCount(style: .file, allowedUnits: [.gb]))
-                            .font(.caption).foregroundStyle(.secondary)
-                        if !supported {
-                            Text("Insufficient device memory").font(.caption).foregroundStyle(.secondary)
-                        }
+            if model.retired {
+                details.padding(.leading, 34)
+            } else {
+                Button { state.choose(model) } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                            .foregroundStyle(selected ? Color.accentColor : Color.secondary.opacity(0.5))
+                            .font(.title3).frame(width: 24).accessibilityHidden(true)
+                        details
                     }
                 }
+                .buttonStyle(.plain)
+                .disabled(!installed || !supported)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                .accessibilityIdentifier("choose-\(model.rawValue)")
             }
-            .buttonStyle(.plain)
-            .disabled(!installed || !supported)
-            .accessibilityAddTraits(selected ? .isSelected : [])
-            .accessibilityIdentifier("choose-\(model.rawValue)")
             Spacer()
             if installed {
                 Menu {
@@ -300,7 +313,7 @@ struct ModelSettings: View {
                     .accessibilityValue(Text(fraction, format: .percent.precision(.fractionLength(0))))
                 Button("Cancel", systemImage: "xmark.circle") { store.cancel(model) }
                     .labelStyle(.iconOnly).buttonStyle(.borderless)
-            } else if supported {
+            } else if supported && !model.retired {
                 Button { pendingDownload = model } label: {
                     Label("Download", systemImage: "arrow.down.circle")
                 }

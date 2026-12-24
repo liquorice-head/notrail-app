@@ -202,7 +202,7 @@ struct NoteDrawingCard: View {
                 }
             }
             .background(.quaternary)
-            .clipShape(.rect(cornerRadius: 14))
+            .clipShape(.rect(cornerRadius: AppLayout.cornerRadius))
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
@@ -538,7 +538,7 @@ struct NoteDrawingControls: View {
             .accessibilityIdentifier("save-drawing")
         }
         .padding(6)
-        .glassEffect(.regular, in: .rect(cornerRadius: 20))
+        .glassEffect(.regular, in: .rect(cornerRadius: AppLayout.cornerRadius))
     }
 
     @ViewBuilder private func toolButton(_ tool: Tool, showsShapes: Bool = false) -> some View {
@@ -551,7 +551,7 @@ struct NoteDrawingControls: View {
         } label: {
             Image(systemName: tool.symbol)
                 .frame(maxWidth: .infinity, minHeight: 44)
-                .background(session.tool == tool ? Color.accentColor.opacity(0.16) : .clear, in: .rect(cornerRadius: 13))
+                .background(session.tool == tool ? Color.accentColor.opacity(0.16) : .clear, in: .rect(cornerRadius: AppLayout.cornerRadius))
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)
@@ -603,7 +603,7 @@ private struct NoteDrawingToolSettings: View {
                             Image(systemName: shape.symbol)
                                 .frame(maxWidth: .infinity, minHeight: 40)
                                 .background(shape == session.tool ? Color.accentColor.opacity(0.16) : .clear,
-                                            in: .rect(cornerRadius: 10))
+                                            in: .rect(cornerRadius: AppLayout.cornerRadius))
                                 .contentShape(.rect)
                         }
                         .buttonStyle(.plain)

@@ -355,6 +355,7 @@ struct LibraryView: View {
     @AppStorage(LibrarySuggestions.visibilityPreference) private var showNow = true
     @AppStorage("libraryNowExpanded") private var nowExpanded = true
     @State private var suggestedDocument: TripDocumentReference?
+    @State private var pendingTicket: TicketActivitySchedule.Key?
     @State private var suggestionViewID = UUID()
     @AppStorage("showLibraryRecent") private var showRecent = true
     @AppStorage("showLibraryFolders") private var showFolders = true
@@ -377,6 +378,7 @@ struct LibraryView: View {
     #if os(iOS)
     @State private var splitVisibility = NavigationSplitViewVisibility.all
     @State private var usesFolderDrawer = false
+    @State private var showsTripDaySource = false
     @State private var folderDrawerOpen = false
     #else
     @State private var splitVisibility = NavigationSplitViewVisibility.automatic
@@ -385,6 +387,37 @@ struct LibraryView: View {
     @State private var selected: UUID?
     @State private var batchSelection: Set<UUID>?
     @State private var noteMove: NoteMove?
+    @State private var tripDock = TripDockHost()
+    #if os(iOS)
+    private var phoneDock: Bool {
+        UIDevice.current.userInterfaceIdiom == .phone && !isSelecting && !isEditingLibrary
+    }
+
+    private var showsLibraryDock: Bool {
+        switch libraryPath.last {
+        case .note, .stored: false
+        default: true
+        }
+    }
+
+    private var showsTripDock: Bool {
+        guard UIDevice.current.userInterfaceIdiom == .phone, case let .note(id) = libraryPath.last,
+              let note = library.editableNote(id) else { return false }
+        return note.trip != nil && note.expiresAt == nil && note.sealed == nil
+    }
+
+    private var showsDockMicrophone: Bool {
+        showVoiceCapture && targetFolder != Folder.tripsID && targetFolder != Folder.meetingsID
+    }
+
+    private var captureMicrophone: some View {
+        MeetingHoldMicrophone(onDictate: beginQuickDictation,
+                              onReveal: { meetingHoldTarget = $0 },
+                              onCancel: cancelMeetingHold,
+                              onMeeting: beginMeeting)
+            .disabled(!canStartCapture)
+    }
+    #endif
     @State private var libraryPath: [Route] = []
     @State private var query = ""
     @State private var desktopSearch = ""
@@ -474,6 +507,7 @@ struct LibraryView: View {
         @Bindable var bindable = library
         let voiceRecoveryPresented = recording?.recoveryMessage != nil
         return navigation
+        .environment(tripDock)
         .disabled(voiceRecoveryPresented)
         .accessibilityHidden(voiceRecoveryPresented)
         #if os(iOS)
@@ -530,6 +564,7 @@ struct LibraryView: View {
         }
         .onChange(of: library.ready, initial: true) { _, ready in
             guard ready else { return }
+            openPendingTicket()
             openExternalNoteIfReady()
             guard desktop, !startupSelection else { return }
             startupSelection = true
@@ -575,6 +610,11 @@ struct LibraryView: View {
                 return
             }
             #endif
+            if let key = TicketActivitySchedule.Key(ticketURL: url) {
+                pendingTicket = key
+                openPendingTicket()
+                return
+            }
             if let link = TripNavigationLink(url: url) {
                 library.tripNavigation = link
                 library.spotlightNote = link.tripID
@@ -1231,7 +1271,8 @@ struct LibraryView: View {
                 .frame(width: noteListWidth)
                 Divider().padding(.vertical, 16)
                 // Keep the editor mounted when the window crosses the drawer threshold.
-                NavigationStack { iPadNoteDetail }
+                let sidebarWidth = showsSidebar ? Self.folderSidebarWidth : 0
+                NavigationStack { iPadNoteDetail(width: geometry.size.width - noteListWidth - sidebarWidth) }
             }
             .accessibilityHidden(narrow && folderDrawerOpen)
             .overlay(alignment: .leading) {
@@ -1266,11 +1307,17 @@ struct LibraryView: View {
         .animation(folderSidebarAnimation, value: shown)
     }
 
-    private var iPadNoteDetail: some View {
-        desktopDetail.toolbar {
-            ToolbarItem(placement: .topBarTrailing) { iPadLibrarySearch }
-                .sharedBackgroundVisibility(.hidden)
-        }
+    private func iPadNoteDetail(width: CGFloat) -> some View {
+        // Reserve space for the longer localized Save title as soon as Markdown opens.
+        let searchWidth: CGFloat = showsTripDaySource ? min(246, width - 410) : 246
+        return desktopDetail
+            .onPreferenceChange(TripDaySourceToolbar.self) { showsTripDaySource = $0 }
+            .toolbar {
+                if searchWidth >= 120 {
+                    ToolbarItem(placement: .topBarTrailing) { iPadLibrarySearch(width: searchWidth) }
+                        .sharedBackgroundVisibility(.hidden)
+                }
+            }
     }
     #endif
 
@@ -1365,12 +1412,13 @@ struct LibraryView: View {
     #endif
 
     #if os(iOS)
-    private var iPadLibrarySearch: some View {
-        HStack(spacing: 8) {
+    private func iPadLibrarySearch(width: CGFloat) -> some View {
+        let prompt: LocalizedStringKey = width < 246 ? "Search" : "Notes, tags, and attachments"
+        return HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
-            TextField("Notes, tags, and attachments", text: $desktopSearch)
+            TextField(prompt, text: $desktopSearch)
                 .textFieldStyle(.plain)
                 .focused($librarySearchFocused)
                 .submitLabel(.search)
@@ -1388,7 +1436,7 @@ struct LibraryView: View {
         }
         .font(.subheadline)
         .padding(.horizontal, 14)
-        .frame(width: 246, height: 44)
+        .frame(width: width, height: 44)
         .glassEffect(.regular, in: .capsule)
         .onChange(of: librarySearchFocused) { _, focused in
             if focused && splitVisibility == .detailOnly { splitVisibility = .doubleColumn }
@@ -1469,6 +1517,20 @@ struct LibraryView: View {
                 }
         }
         #if os(iOS)
+        .overlay(alignment: .bottom) {
+            if (phoneDock && showsLibraryDock) || (showsTripDock && tripDock.active != nil) {
+                PhoneTripDock(state: showsLibraryDock ? nil : tripDock.active, query: $query,
+                              focused: $librarySearchFocused, showsVoice: showsDockMicrophone) {
+                    captureMicrophone
+                } compose: {
+                    captureButtons
+                }
+                .ignoresSafeArea(.container, edges: .bottom)
+            }
+        }
+        .onChange(of: libraryPath) { _, path in
+            if case .note = path.last { librarySearchFocused = false }
+        }
         .searchToolbarBehavior(UIDevice.current.userInterfaceIdiom == .pad ? .minimize : .automatic)
         #endif
     }
@@ -1502,8 +1564,8 @@ struct LibraryView: View {
         }
         return Group {
             #if os(iOS)
-            if isEditingLibrary {
-                page
+            if isEditingLibrary || phoneDock {
+                page.contentMargins(.bottom, phoneDock ? 82 : 0, for: .scrollContent)
             } else {
                 page.searchable(text: $query, placement: .toolbar, prompt: "Search Notes")
                     .searchFocused($librarySearchFocused)
@@ -1523,7 +1585,7 @@ struct LibraryView: View {
                 LibraryWordmark(size: 34)
             }
             .sharedBackgroundVisibility(.hidden)
-            if !isEditingLibrary { compactSearchItem }
+            if !isEditingLibrary && !phoneDock { compactSearchItem }
             createToolbar(collection: term.isEmpty ? .all : .search, isLibraryHome: true)
             #else
             createToolbar(collection: term.isEmpty ? .all : .search, isLibraryHome: true)
@@ -1539,9 +1601,18 @@ struct LibraryView: View {
         #endif
     }
 
-    #if os(iOS)
     private static let phoneLibrarySectionSpacing: CGFloat = 10
-    #endif
+
+    private func showsHomeCard(_ section: LibrarySection) -> Bool {
+        switch section {
+        case .now: nowExpanded
+        case .pinned: pinsExpanded
+        case .recent: recentExpanded
+        case .folders: foldersExpanded
+        case .tags: tagsExpanded
+        case .archive, .trash: true
+        }
+    }
 
     @ViewBuilder private var homeSections: some View {
         let sections = LibrarySection.ordered(sectionOrder).filter { section in
@@ -1554,27 +1625,30 @@ struct LibraryView: View {
             default: true
             }
         }
-        ForEach(sections) { section in
-            homeSection(section)
+        ForEach(Array(sections.enumerated()), id: \.element) { index, section in
+            // A bottom margin on a grouped card can paint a full-width strip before
+            // a collapsed section. Keep this space inside the following header.
+            let followsCard = usesPhoneLibraryCards && index > 0 && showsHomeCard(sections[index - 1])
+            homeSection(section, topSpacing: followsCard ? Self.phoneLibrarySectionSpacing : 0)
         }
     }
 
-    @ViewBuilder private func homeSection(_ section: LibrarySection) -> some View {
+    @ViewBuilder private func homeSection(_ section: LibrarySection, topSpacing: CGFloat) -> some View {
         switch section {
         case .now:
-            homeDisclosureSection("Now", section: .now, expanded: $nowExpanded, identifier: "library-now-section") {
+            homeDisclosureSection("Now", section: .now, topSpacing: topSpacing, expanded: $nowExpanded, identifier: "library-now-section") {
                 nowRows
             }
         case .pinned:
             let pinned = NoteCollection.all.pinnedNotes(in: library.snapshot.notes)
             let folders = pinnedFolders
-            homeDisclosureSection("Pinned", section: .pinned,
+            homeDisclosureSection("Pinned", section: .pinned, topSpacing: topSpacing,
                               expanded: $pinsExpanded, identifier: "library-pinned-section") {
                 pinnedRows(
                     pinned, folders: folders, sort: sort(for: .all), collection: .all, names: folderNames, selecting: false)
             }
         case .recent:
-            homeDisclosureSection("Recents", section: .recent,
+            homeDisclosureSection("Recents", section: .recent, topSpacing: topSpacing,
                               expanded: $recentExpanded, identifier: "library-recent-disclosure") {
                 let sort = sort(for: .recent)
                 let notes = sort.sorted(recentNotes, locale: locale)
@@ -1582,7 +1656,7 @@ struct LibraryView: View {
                 noteRows(notes, sort: sort, collection: .recent, names: folderNames, selecting: false)
             }
         case .folders:
-            homeDisclosureSection("Folders", section: .folders,
+            homeDisclosureSection("Folders", section: .folders, topSpacing: topSpacing,
                               expanded: $foldersExpanded,
                               identifier: "library-folders-disclosure") {
                 allNotesFolderRow
@@ -1607,13 +1681,13 @@ struct LibraryView: View {
                     }, move: moveFolders, requestDelete: { folderToDelete = $0 }, expanded: $expandedFolders)
             }
         case .tags:
-            homeDisclosureSection("Tags", section: .tags,
+            homeDisclosureSection("Tags", section: .tags, topSpacing: topSpacing,
                               expanded: $tagsExpanded, identifier: "library-tags-disclosure") {
                 libraryTags
             }
         case .archive, .trash:
             let storage: StorageSection = section == .archive ? .archive : .trash
-            homeCard {
+            homeCard(topSpacing: topSpacing) {
                 NavigationLink(value: Route.stored(storage)) { storageLabel(storage) }
                     .accessibilityIdentifier("library-\(storage.rawValue)")
                     .modifier(sectionDrag(section))
@@ -1662,7 +1736,7 @@ struct LibraryView: View {
         }
     }
 
-    @ViewBuilder private func homeCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+    @ViewBuilder private func homeCard<Content: View>(topSpacing: CGFloat, @ViewBuilder content: () -> Content) -> some View {
         if usesPhoneLibraryCards {
             Section {
                 content()
@@ -1671,7 +1745,7 @@ struct LibraryView: View {
                     #endif
             }
             #if os(iOS)
-            .listSectionMargins(.bottom, Self.phoneLibrarySectionSpacing)
+            .listSectionMargins(.top, topSpacing)
             #endif
         } else {
             content()
@@ -1679,7 +1753,7 @@ struct LibraryView: View {
     }
 
     @ViewBuilder private func homeDisclosureSection<Content: View>(
-        _ title: LocalizedStringKey, section: LibrarySection,
+        _ title: LocalizedStringKey, section: LibrarySection, topSpacing: CGFloat,
         expanded: Binding<Bool>, identifier: String, @ViewBuilder content: () -> Content
     ) -> some View {
         let header = LibrarySectionHeader(title: title, section: section, expanded: expanded,
@@ -1687,7 +1761,8 @@ struct LibraryView: View {
             .modifier(folderRootDrop(section))
             .font(.headline)
             .accessibilityIdentifier(identifier)
-        let disclosure = Section {
+            .padding(.top, topSpacing)
+        Section {
             if expanded.wrappedValue {
                 content()
                     #if os(iOS)
@@ -1697,18 +1772,6 @@ struct LibraryView: View {
         } header: {
             header
         }
-        #if os(iOS)
-        if usesPhoneLibraryCards && expanded.wrappedValue {
-            // Leave the space below the card on the library background.
-            disclosure.listSectionMargins(.bottom, Self.phoneLibrarySectionSpacing)
-        } else if usesPhoneLibraryCards {
-            disclosure.listSectionSpacing(.custom(0))
-        } else {
-            disclosure
-        }
-        #else
-        disclosure
-        #endif
     }
 
     private func sectionPlaceholder(_ title: LocalizedStringKey) -> some View {
@@ -1795,6 +1858,10 @@ struct LibraryView: View {
             .buttonStyle(.plain)
             .selectionDisabled()
             .accessibilityIdentifier("library-now-ticket")
+            .contextMenu {
+                TicketActivityCommands(note: library.record(ticket.noteID), fileID: ticket.attachment.id,
+                                       bookingID: ticket.bookingID)
+            }
         }
         ForEach(library.suggestions.notes, id: \.noteID) { suggestion in
             if let note = library.record(suggestion.noteID), note.isActive, note.sealed == nil {
@@ -1810,6 +1877,35 @@ struct LibraryView: View {
                 .accessibilityIdentifier("library-now-note")
             }
         }
+    }
+
+    private func openPendingTicket() {
+        guard library.ready, let key = pendingTicket else { return }
+        pendingTicket = nil
+        guard let note = library.record(key.noteID), note.isActive, note.sealed == nil,
+              let trip = note.trip,
+              let file = note.attachments.first(where: { $0.id == key.attachmentID }),
+              let document = TripDocumentReference(attachment: file, disk: library.disk) else {
+            library.error = locale.localized("This ticket is no longer available.")
+            return
+        }
+        if let id = key.bookingID {
+            guard trip.bookings.contains(where: {
+                $0.id == id && $0.attachmentID == file.id && [.train, .ticket, .flight].contains($0.kind)
+            }) else {
+                library.error = locale.localized("This ticket is no longer available.")
+                return
+            }
+        } else if TicketActivitySchedule.resolve(key, in: note, isAvailable: { _ in true }) == nil {
+            library.error = locale.localized("This ticket is no longer available.")
+            return
+        }
+        library.markOpened(note.id)
+        #if os(iOS)
+        // Present over this scene's booking or editor without dismissing unfinished edits.
+        if suggestedDocument == nil, homeScreen.presentTicketOverSheet(document) { return }
+        #endif
+        suggestedDocument = document
     }
 
     private func openSuggestedDocument(_ ticket: TripSuggestions.Match) {
@@ -2120,7 +2216,7 @@ struct LibraryView: View {
         let isOpen = selected == note.id
         let canSwipe = note.trashedAt == nil
         let insets = canSwipe ? EdgeInsets() : EdgeInsets(top: 5, leading: 18, bottom: 5, trailing: 18)
-        let accent = Palette.color(library.appearance.accent) ?? surfaces.tint ?? .accentColor
+        let accent = surfaces.windowAccent(Palette.color(library.appearance.accent), dark: colorScheme == .dark) ?? .accentColor
         return Button {
             selected = note.id
         } label: {
@@ -2433,8 +2529,7 @@ struct LibraryView: View {
             #endif
         }
         #if os(iOS)
-        .searchable(text: $query, placement: .toolbar, prompt: "Search Notes")
-        .searchFocused($librarySearchFocused)
+        .modifier(CompactListSearch(phone: phoneDock && storage == nil, query: $query, focus: $librarySearchFocused))
         #endif
         .toolbar {
             #if os(iOS)
@@ -2447,7 +2542,7 @@ struct LibraryView: View {
                 }
                 .sharedBackgroundVisibility(.hidden)
             }
-            if !selecting {
+            if !selecting && (!phoneDock || storage != nil) {
                 compactSearchItem
             }
             #endif
@@ -2624,19 +2719,15 @@ struct LibraryView: View {
                 }
             }
             #else
-            let placement: ToolbarItemPlacement = desktop ? .primaryAction : .bottomBar
-            if showVoiceCapture && targetFolder != Folder.tripsID && targetFolder != Folder.meetingsID {
-                ToolbarItem(placement: placement) {
-                    MeetingHoldMicrophone(onDictate: beginQuickDictation,
-                                          onReveal: { meetingHoldTarget = $0 },
-                                          onCancel: cancelMeetingHold,
-                                          onMeeting: beginMeeting)
-                        .disabled(!canStartCapture)
+            if !phoneDock {
+                let placement: ToolbarItemPlacement = desktop ? .primaryAction : .bottomBar
+                if showsDockMicrophone {
+                    ToolbarItem(placement: placement) { captureMicrophone }
+                    ToolbarSpacer(.fixed, placement: placement)
+                    ToolbarItem(placement: placement) { newNoteCaptureButton }
+                } else {
+                    ToolbarItemGroup(placement: placement) { captureButtons }
                 }
-                ToolbarSpacer(.fixed, placement: placement)
-                ToolbarItem(placement: placement) { newNoteCaptureButton }
-            } else {
-                ToolbarItemGroup(placement: placement) { captureButtons }
             }
             #endif
             if !sharesLibraryMenu {
@@ -3290,6 +3381,18 @@ private nonisolated struct MacSearchToolbarWidth: ViewModifier, Animatable {
 
     func body(content: Content) -> some View {
         content.frame(width: width, height: 28, alignment: .trailing)
+    }
+}
+#endif
+
+#if os(iOS)
+private struct CompactListSearch: ViewModifier {
+    let phone: Bool
+    @Binding var query: String
+    @FocusState.Binding var focus: Bool
+    func body(content: Content) -> some View {
+        if phone { content.contentMargins(.bottom, 70, for: .scrollContent) }
+        else { content.searchable(text: $query, placement: .toolbar, prompt: "Search Notes").searchFocused($focus) }
     }
 }
 #endif

@@ -2,6 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>UIFileSharingEnabled</key>
+	<true/>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<true/>
 	<key>UTExportedTypeDeclarations</key>
 	<array>
 		<dict>
@@ -85,6 +89,7 @@
 	<array>
 		<string>audio</string>
 		<string>remote-notification</string>
+		<string>fetch</string>
 		<string>processing</string>
 	</array>
 	<key>NSSupportsLiveActivities</key>
@@ -94,6 +99,7 @@
 		<string>com.liquorice.notesprototype.voice.*</string>
 		<string>com.liquorice.notesprototype.model.*</string>
 		<string>com.liquorice.notesprototype.backup</string>
+		<string>com.liquorice.notesprototype.ticket-refresh</string>
 	</array>
 	<key>UISupportedInterfaceOrientations</key>
 	<array>

@@ -4,7 +4,7 @@ import QuickLook
 import SwiftUI
 import UniformTypeIdentifiers
 
-private enum TripTab: String, CaseIterable {
+enum TripTab: String, CaseIterable {
     case itinerary, bookings, bookmarks, preparation
 
     var title: LocalizedStringKey {
@@ -39,20 +39,42 @@ struct TripDetail: View {
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
     #endif
-    @State private var tab: TripTab = .itinerary
+    @Environment(TripDockHost.self) private var dockHost
+    @State private var dock = TripDockState()
+    @State private var direction = TripScrollDirection()
+    private var tab: TripTab {
+        get { dock.tab }
+        nonmutating set { dock.tab = newValue }
+    }
+    private var preparing: Bool {
+        get { dock.preparing }
+        nonmutating set { dock.preparing = newValue }
+    }
+
+    private var usesPhoneDock: Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .phone
+        #else
+        false
+        #endif
+    }
     @State private var editingLocation: Trip.ItemLocation?
     @State private var itemToMove: TripItemMove?
     @State private var pendingMoveUndo: PendingMoveUndo?
     @State private var focusedItem: TripItemMove?
     @State private var itemEditor: ItemEditorRoute?
+    @State private var hiddenDays: Set<String> = []
+    @State private var directions: TripDirectionsSession?
     @State private var showingDayMap = false
     @State private var reorderingDay = false
     @State private var dayPickerPosition = ScrollPosition(idType: String.self)
+    @State private var dayPickerOffset: CGFloat?
     @State private var didRevealInitialDay = false
     @State private var visibleDays: [String] = []
     @State private var dayAttachmentPreview: URL?
     @State private var selectedDay: String?
-    @State private var dateScrollEdges = DateScrollEdges()
+    @State private var tagScrollEdges = HorizontalScrollEdges()
+    @State private var dateScrollEdges = HorizontalScrollEdges()
     @State private var dateHeaderOrigin: CGFloat?
     @State private var dateHeaderDistance = DayScrollLayout.shiftStart
     @State private var dateHeaderHeight = DayScrollLayout.dateChipHeight
@@ -82,7 +104,18 @@ struct TripDetail: View {
     private struct ItemEditorRoute: Identifiable {
         let id = UUID()
         let location: Trip.ItemLocation
-        var itemID: UUID?
+        let tripID: UUID
+        let day: Trip.Day
+        let attachments: [Attachment]
+        let itemID: UUID?
+
+        init(note: Note, location: Trip.ItemLocation, itemID: UUID? = nil) {
+            self.location = location
+            self.tripID = note.id
+            self.day = note.trip?.day(at: location) ?? Trip.Day()
+            self.attachments = note.attachments
+            self.itemID = itemID
+        }
     }
 
     let note: Note
@@ -104,12 +137,28 @@ struct TripDetail: View {
         static let inlineNavigationCenterInset: CGFloat = 32
     }
 
-    private var accent: Color { Palette.color(library.appearance.accent) ?? .accentColor }
+    private var accent: Color {
+        let configured = Palette.color(library.appearance.accent) ?? surfaces.tint ?? .accentColor
+        let background = note.background ?? library.appearance.noteBackground
+        let backdrop = background?.backdropRGB.map { rgb in
+            Color(red: Double(rgb >> 16) / 255, green: Double((rgb >> 8) & 255) / 255,
+                  blue: Double(rgb & 255) / 255)
+        } ?? canvas
+        let foreground = luminance(configured)
+        let surface = luminance(backdrop)
+        let contrast = (max(foreground, surface) + 0.05) / (min(foreground, surface) + 0.05)
+        guard contrast < 3 else { return configured }
+        return surface > 0.179 ? .black : .white
+    }
+
+    private func luminance(_ color: Color) -> Float {
+        let rgb = color.resolve(in: environment)
+        return 0.2126 * rgb.linearRed + 0.7152 * rgb.linearGreen + 0.0722 * rgb.linearBlue
+    }
+
     private var accentWash: Color { accent.opacity(colorScheme == .dark ? 0.17 : 0.12) }
     private var selectedDayForeground: Color {
-        let rgb = accent.resolve(in: environment)
-        let lightness = 0.2126 * rgb.linearRed + 0.7152 * rgb.linearGreen + 0.0722 * rgb.linearBlue
-        return lightness > 0.179 ? .black : .white
+        luminance(accent) > 0.179 ? .black : .white
     }
     private var cardSurface: Color { colorScheme == .dark ? .white.opacity(0.065) : .white }
     private var compact: Bool {
@@ -157,6 +206,9 @@ struct TripDetail: View {
     }
 
     private var datesAtTop: Bool { dateHeaderDistance <= DayScrollLayout.pinnedDistance }
+    private var datesInNavigationBar: Bool {
+        tab == .itinerary && navigationOverlap > 0 && datesAtTop
+    }
 
     private var dateHeaderLeadingInset: CGFloat {
         guard navigationOverlap > 0 else { return 0 }
@@ -191,6 +243,18 @@ struct TripDetail: View {
     private var tripContent: some View {
         GeometryReader { viewport in
             tripScroller(height: viewport.size.height + navigationOverlap, bottomInset: viewport.safeAreaInsets.bottom)
+                #if os(iOS)
+                .toolbar {
+                    if datesInNavigationBar {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            itineraryDates
+                                .frame(width: max(0, min(790, viewport.size.width)
+                                                  - (compact ? 34 : 62) - DayScrollLayout.backButtonGutter))
+                        }
+                        .sharedBackgroundVisibility(.hidden)
+                    }
+                }
+                #endif
         }
         #if os(iOS)
         .toolbarBackgroundVisibility(tab == .itinerary && navigationOverlap > 0 ? .hidden : .automatic,
@@ -201,29 +265,62 @@ struct TripDetail: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if let pendingMoveUndo, pendingMoveUndo.tripID == note.id, note.isActive {
                 moveConfirmation(pendingMoveUndo)
+                    .padding(.bottom, usesPhoneDock ? 76 : 0)
             }
         }
+        .onAppear {
+            guard usesPhoneDock else { return }
+            dock.hidden = false
+            dockHost.active = dock
+        }
+        .onDisappear {
+            if dockHost.active === dock { dockHost.active = nil }
+        }
+        .onChange(of: accent, initial: true) { _, color in
+            if usesPhoneDock { dock.accent = color }
+        }
+        .onChange(of: note.isActive && !reorderingDay && !stagingDocument, initial: true) { _, active in
+            if usesPhoneDock { dock.canAdd = active }
+        }
+        .onChange(of: dock.request) { _, request in
+            guard let request else { return }
+            dock.request = nil
+            if case .select(let option) = request {
+                selectTab(option)
+            } else if note.isActive && dock.canAdd {
+                performAdd(request)
+            }
+        }
+        .onChange(of: voiceOverEnabled) { _, enabled in
+            if enabled { dock.hidden = false }
+        }
+        .onChange(of: tab) { _, _ in
+            dock.hidden = false
+            direction = TripScrollDirection()
+        }
         .quickLookPreview($dayAttachmentPreview)
+        .sheet(item: $directions) { session in
+            session.editor(library: library).tint(accent)
+        }
         .sheet(item: $itemEditor) { route in
-            if let latest = library.record(note.id) {
-                let plan = latest.trip?.day(at: route.location) ?? Trip.Day()
-                if let id = route.itemID, let item = plan.markdownChecklistItems.first(where: { $0.id == id }) {
-                    TripItemEditor(item: item, day: plan, attachments: latest.attachments, remove: {
-                        let draft = TripDayDraft(id: .init(trip: latest.id, location: route.location), day: plan)
-                        var revised = plan
-                        guard revised.removeChecklistItem(id) else { throw TripItemEditError.itemUnavailable }
-                        draft.install(revised)
-                        try await library.saveTripDay(draft)
-                    }) { change in
-                        try await saveItem(change, editor: route, tripID: latest.id, day: plan)
-                    }
-                    .tint(accent)
-                } else if route.itemID == nil {
-                    TripItemEditor(adding: route.location == .bookmarks ? .place : .checklist) { change in
-                        try await saveItem(change, editor: route, tripID: latest.id, day: plan)
-                    }
-                    .tint(accent)
+            let plan = route.day
+            if let id = route.itemID, let item = plan.markdownChecklistItems.first(where: { $0.id == id }) {
+                TripItemEditor(item: item, day: plan, location: route.location, attachments: route.attachments, remove: {
+                    let draft = TripDayDraft(id: .init(trip: route.tripID, location: route.location), day: plan)
+                    var revised = plan
+                    guard revised.removeChecklistItem(id) else { throw TripItemEditError.itemUnavailable }
+                    draft.install(revised)
+                    try await library.saveTripDay(draft)
+                }) { change in
+                    try await saveItem(change, editor: route)
                 }
+                .tint(accent)
+            } else if route.itemID == nil {
+                TripItemEditor(adding: route.location == .bookmarks ? .place : .checklist,
+                               day: plan, location: route.location) { change in
+                    try await saveItem(change, editor: route)
+                }
+                .tint(accent)
             }
         }
         .sheet(isPresented: $showingDayMap) {
@@ -324,13 +421,19 @@ struct TripDetail: View {
                             .id(cover.attachmentID)
                     }
                     tripHeading
-                    tabBar
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: AppLayout.cornerRadius))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.vertical, 4)
                         .onGeometryChange(for: CGFloat.self) { geometry in
                             geometry.frame(in: .named(DayScrollLayout.contentSpace)).maxY + DayScrollLayout.spacing
-                        } action: { dateHeaderOrigin = $0 }
+                        } action: { if usesPhoneDock { dateHeaderOrigin = $0 } }
+                    if !usesPhoneDock {
+                        tabBar
+                            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: AppLayout.cornerRadius))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.top, 4)
+                            .padding(.bottom, tab == .itinerary ? 0 : 4)
+                            .onGeometryChange(for: CGFloat.self) { geometry in
+                                geometry.frame(in: .named(DayScrollLayout.contentSpace)).maxY + DayScrollLayout.spacing
+                            } action: { dateHeaderOrigin = $0 }
+                    }
                     if tab == .itinerary {
                         Section {
                             selectedDayCard
@@ -339,7 +442,15 @@ struct TripDetail: View {
                                                      - DayScrollLayout.spacing - DayScrollLayout.bottomPadding), alignment: .top)
                                 .transition(sectionTransition)
                         } header: {
-                            itineraryDates
+                            // The transparent navigation bar intercepts touches on views behind it.
+                            // Keep the header's geometry while the bar owns the controls.
+                            Group {
+                                if datesInNavigationBar {
+                                    Color.clear.frame(height: dateHeaderHeight)
+                                } else {
+                                    itineraryDates
+                                }
+                            }
                                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { dateHeaderHeight = $0 }
                                 .padding(.leading, dateHeaderLeadingInset)
                                 .background {
@@ -360,13 +471,23 @@ struct TripDetail: View {
                 }
                 .padding(.horizontal, compact ? 17 : 31)
                 .padding(.top, (compact ? 10 : 24) + navigationOverlap)
-                .padding(.bottom, DayScrollLayout.bottomPadding)
+                .padding(.bottom, DayScrollLayout.bottomPadding + (usesPhoneDock ? 70 : 0))
                 .frame(maxWidth: 790)
                 .frame(maxWidth: .infinity)
                 .coordinateSpace(name: DayScrollLayout.contentSpace)
+                .id("trip-start")
             }
             .onScrollGeometryChange(for: CGFloat.self) { geometry in
-                // The lazy tab bar can leave the viewport before a fast scroll settles.
+                guard usesPhoneDock else { return 0 }
+                let end = geometry.contentSize.height + geometry.contentInsets.top + geometry.contentInsets.bottom - geometry.containerSize.height
+                return max(0, min(end, geometry.contentOffset.y + geometry.contentInsets.top))
+            } action: { _, offset in
+                guard usesPhoneDock, !voiceOverEnabled else { return }
+                let hide = direction.update(offset, hidden: dock.hidden)
+                if dock.hidden != hide { dock.hidden = hide }
+            }
+            .onScrollGeometryChange(for: CGFloat.self) { geometry in
+                // The lazy heading can leave the viewport before a fast scroll settles.
                 guard let dateHeaderOrigin else { return DayScrollLayout.shiftStart }
                 let scrolled = geometry.contentOffset.y + geometry.contentInsets.top
                 return max(0, min(DayScrollLayout.shiftStart, dateHeaderOrigin - scrolled))
@@ -382,7 +503,10 @@ struct TripDetail: View {
                 }
             }
             .defaultScrollAnchor(.top)
-            .onChange(of: activeDay) { _, _ in
+            .onChange(of: tab) { _, _ in
+                if usesPhoneDock { proxy.scrollTo("trip-start", anchor: .top) }
+            }
+            .onChange(of: preparing ? nil : activeDay) { _, _ in
                 if tab == .itinerary && datesAtTop {
                     withAnimation(sectionAnimation) { proxy.scrollTo("trip-dates-anchor", anchor: .top) }
                 }
@@ -437,6 +561,35 @@ struct TripDetail: View {
         .zIndex(1)
         .onExitCommand { showingTripActions = false }
         #endif
+    }
+
+    private var preparationChip: some View {
+        let tasks = trip.preparation.markdownChecklistItems
+        let done = tasks.filter(\.isCompleted).count
+        return Button {
+            if !preparing { AppHaptics.play(.selection) }
+            reorderingDay = false
+            withAnimation(sectionAnimation) { preparing = true }
+        } label: {
+            VStack(spacing: 3) {
+                Text("Preparation").font(.caption.weight(.medium))
+                HStack(spacing: 5) {
+                    Image(systemName: "checklist").accessibilityHidden(true)
+                    if !tasks.isEmpty {
+                        Text("\(done) of \(tasks.count)").monospacedDigit()
+                    }
+                }
+                .font(.subheadline.weight(.semibold))
+            }
+            .foregroundStyle(preparing ? selectedDayForeground : .primary)
+            .padding(.horizontal, 12)
+            .frame(minHeight: DayScrollLayout.dateChipHeight)
+            .background(preparing ? accent : cardSurface, in: RoundedRectangle(cornerRadius: AppLayout.cornerRadius))
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(preparing ? .isSelected : [])
+        .accessibilityIdentifier("trip-preparation-chip")
     }
 
     private var tripActions: some View {
@@ -547,27 +700,31 @@ struct TripDetail: View {
     @ViewBuilder private var tripTags: some View {
         #if os(iOS)
         ScrollView(.horizontal) {
-            tripTagLabels
+            HStack(spacing: 6) { tripTagLabels }
+                .fixedSize(horizontal: true, vertical: false)
         }
         .scrollIndicators(.never)
+        .onScrollGeometryChange(for: HorizontalScrollEdges.self) { geometry in
+            HorizontalScrollEdges(leading: geometry.visibleRect.minX > 1,
+                                  trailing: geometry.visibleRect.maxX < geometry.contentSize.width - 1)
+        } action: { _, edges in tagScrollEdges = edges }
+        .mask { scrollFade(tagScrollEdges) }
         #else
-        tripTagLabels
+        NoteTagWrapLayout(spacing: 6) { tripTagLabels }
         #endif
     }
 
     private var tripTagLabels: some View {
-        NoteTagWrapLayout {
-            ForEach(Array(note.tags.enumerated()), id: \.offset) { _, tag in
-                Button { onTag(tag) } label: {
-                    Text(tag)
-                        .font(.caption)
-                        .foregroundStyle(accent)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(accentWash, in: RoundedRectangle(cornerRadius: AppLayout.cornerRadius))
-                }
-                .buttonStyle(.plain)
+        ForEach(Array(note.tags.enumerated()), id: \.offset) { _, tag in
+            Button { onTag(tag) } label: {
+                Text(tag)
+                    .font(.caption)
+                    .foregroundStyle(accent)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(accentWash, in: RoundedRectangle(cornerRadius: AppLayout.cornerRadius))
             }
+            .buttonStyle(.plain)
         }
     }
 
@@ -597,14 +754,38 @@ struct TripDetail: View {
         .animation(nil, value: tab)
     }
 
+    private func performAdd(_ request: TripDockState.Request) {
+        showingTripActions = false
+        switch request {
+        case .item:
+            if tab == .bookmarks {
+                itemEditor = .init(note: note, location: .bookmarks)
+            } else if preparing {
+                itemEditor = .init(note: note, location: .preparation)
+            } else if let activeDay {
+                itemEditor = .init(note: note, location: .day(activeDay))
+            }
+        case .manual: enteringBookingManually = true
+        case .photo: choosingBookingPhoto = true
+        case .file:
+            documentKind = .booking
+            pickingDocument = true
+        case .select: break
+        }
+    }
+
+    private func selectTab(_ option: TripTab) {
+        let changed = tab != option
+        showingAddBookingActions = false
+        showingTripActions = false
+        reorderingDay = false
+        withAnimation(sectionAnimation) { tab = option }
+        if changed { AppHaptics.play(.selection) }
+    }
+
     private func tabButton(_ option: TripTab) -> some View {
         Button {
-            let changed = tab != option
-            showingAddBookingActions = false
-            showingTripActions = false
-            reorderingDay = false
-            withAnimation(sectionAnimation) { tab = option }
-            if changed { AppHaptics.play(.selection) }
+            selectTab(option)
         } label: {
             tabLabel(option)
                 .font((compact ? Font.caption : .subheadline).weight(.semibold))
@@ -644,7 +825,7 @@ struct TripDetail: View {
             let today = Trip.dateKey(for: .now, calendar: calendar)
             if trip.dateKeys.contains(today) {
                 Button {
-                    let changed = activeDay != today
+                    let changed = preparing || activeDay != today
                     reorderingDay = false
                     show(.day(today))
                     if changed { AppHaptics.play(.selection) }
@@ -666,7 +847,9 @@ struct TripDetail: View {
 
     private var selectedDayCard: some View {
         Group {
-            if let day = activeDay {
+            if preparing {
+                preparation.transition(sectionTransition)
+            } else if let day = activeDay {
                 dayCard(day)
                     .id(day)
                     .transition(.asymmetric(insertion: .opacity, removal: .identity))
@@ -690,10 +873,12 @@ struct TripDetail: View {
     private var dayPicker: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             LazyHStack(spacing: 8) {
+                if usesPhoneDock { preparationChip.id("preparation") }
                 ForEach(trip.dateKeys, id: \.self) { key in
                     if let date = Trip.calendarDate(key) {
-                        let isSelected = activeDay == key
+                        let isSelected = !preparing && activeDay == key
                         Button {
+                            withAnimation(sectionAnimation) { preparing = false }
                             selectedDay = key
                             reorderingDay = false
                             if !isSelected { AppHaptics.play(.selection) }
@@ -708,6 +893,7 @@ struct TripDetail: View {
                             .frame(minWidth: compact ? 58 : 66, minHeight: DayScrollLayout.dateChipHeight)
                             .background(isSelected ? accent : cardSurface,
                                         in: RoundedRectangle(cornerRadius: AppLayout.cornerRadius))
+                            .contentShape(.rect)
                             .animation(sectionAnimation, value: isSelected)
                         }
                         .buttonStyle(.plain)
@@ -723,30 +909,48 @@ struct TripDetail: View {
         .fixedSize(horizontal: false, vertical: true)
         .scrollPosition($dayPickerPosition, anchor: .center)
         .onAppear {
-            guard !didRevealInitialDay, let activeDay else { return }
-            didRevealInitialDay = true
-            dayPickerPosition.scrollTo(id: activeDay, anchor: .center)
-        }
-        .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.8) { visibleDays = $0 }
-        .scrollIndicators(.never, axes: .horizontal)
-        .onScrollGeometryChange(for: DateScrollEdges.self) { geometry in
-            DateScrollEdges(leading: geometry.visibleRect.minX > 1,
-                            trailing: geometry.visibleRect.maxX < geometry.contentSize.width - 1)
-        } action: { _, edges in dateScrollEdges = edges }
-        .mask {
-            HStack(spacing: 0) {
-                LinearGradient(colors: [dateScrollEdges.leading ? .clear : .black, .black],
-                               startPoint: .leading, endPoint: .trailing).frame(width: 14)
-                Rectangle().fill(.black)
-                LinearGradient(colors: [.black, dateScrollEdges.trailing ? .clear : .black],
-                               startPoint: .leading, endPoint: .trailing).frame(width: 24)
+            // Moving the picker between the scroll header and toolbar creates a new scroll view.
+            if let dayPickerOffset {
+                dayPickerPosition.scrollTo(x: dayPickerOffset)
             }
         }
+        .onScrollGeometryChange(for: CGFloat.self) { geometry in
+            max(0, geometry.visibleRect.minX)
+        } action: { previous, offset in
+            if previous != offset { dayPickerOffset = offset }
+        }
+        .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.99) { days in
+            visibleDays = days
+            // The initial iPad split view may still be measuring its columns on appearance.
+            guard !didRevealInitialDay, !days.isEmpty, let activeDay else { return }
+            didRevealInitialDay = true
+            if usesPhoneDock && (preparing || activeDay == trip.dateKeys.first) {
+                dayPickerPosition.scrollTo(x: 0)
+            } else {
+                dayPickerPosition.scrollTo(id: activeDay, anchor: .center)
+            }
+        }
+        .scrollIndicators(.never, axes: .horizontal)
+        .onScrollGeometryChange(for: HorizontalScrollEdges.self) { geometry in
+            HorizontalScrollEdges(leading: geometry.visibleRect.minX > 1,
+                                  trailing: geometry.visibleRect.maxX < geometry.contentSize.width - 1)
+        } action: { _, edges in dateScrollEdges = edges }
+        .mask { scrollFade(dateScrollEdges) }
         .accessibilityLabel("Trip Days")
         .accessibilityIdentifier("trip-day-picker")
     }
 
-    private struct DateScrollEdges: Equatable {
+    private func scrollFade(_ edges: HorizontalScrollEdges) -> some View {
+        HStack(spacing: 0) {
+            LinearGradient(colors: [edges.leading ? .clear : .black, .black],
+                           startPoint: .leading, endPoint: .trailing).frame(width: 14)
+            Rectangle().fill(.black)
+            LinearGradient(colors: [.black, edges.trailing ? .clear : .black],
+                           startPoint: .leading, endPoint: .trailing).frame(width: 24)
+        }
+    }
+
+    private struct HorizontalScrollEdges: Equatable {
         var leading = false
         var trailing = false
     }
@@ -754,14 +958,14 @@ struct TripDetail: View {
     private func dayCard(_ key: String) -> some View {
         let location = Trip.ItemLocation.day(key)
         let day = trip.day(at: location) ?? Trip.Day()
+        let filterKey = "\(note.id)-\(key)"
+        let hidesCompleted = hiddenDays.contains(filterKey)
         let source = day.markdownSource
         let blocks = MarkdownBlock.parse(source)
         let bookingDocuments = trip.bookingDocuments(on: key)
-        // The timeline presents standalone paragraph links as file buttons.
-        let authoredFileButtons = blocks.filter { $0.kind == .paragraph }.flatMap { block in
-            block.text.components(separatedBy: "\n").compactMap { NoteAttachmentReference.id(in: $0) }
-        }
-        let timelineFiles = Set(bookingDocuments.map(\.attachmentID)).union(authoredFileButtons)
+        let timeline = Trip.TimelineContent(blocks: blocks, bookingDocuments: bookingDocuments,
+                                            hidesCompleted: hidesCompleted && !reorderingDay)
+        let timelineFiles = timeline.documentIDs
         let topLevelTaskCount = blocks.filter {
             if case .checklist = $0.kind { return $0.raw.first?.isWhitespace != true }
             return false
@@ -780,10 +984,10 @@ struct TripDetail: View {
                         .accessibilityAddTraits(.isHeader)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                if note.isActive {
+                if note.isActive && (!usesPhoneDock || reorderingDay) {
                     Button {
                         if reorderingDay { reorderingDay = false }
-                        else { itemEditor = .init(location: location) }
+                        else { itemEditor = .init(note: note, location: location) }
                     } label: {
                         Label(reorderingDay ? "Done" : "Add Item", systemImage: reorderingDay ? "checkmark" : "plus")
                             .font(.subheadline.weight(.semibold))
@@ -801,6 +1005,11 @@ struct TripDetail: View {
                                 .accessibilityIdentifier("trip-reorder")
                         }
                     }
+                    Button(hidesCompleted ? "Show Completed" : "Hide Completed",
+                           systemImage: hidesCompleted ? "eye" : "eye.slash") {
+                        if hidesCompleted { hiddenDays.remove(filterKey) } else { hiddenDays.insert(filterKey) }
+                    }
+                    .accessibilityIdentifier("trip-toggle-completed")
                     Button("Day Map", systemImage: "map") { showingDayMap = true }
                         .accessibilityIdentifier("trip-day-map")
                 } label: {
@@ -842,10 +1051,10 @@ struct TripDetail: View {
                              reordering: reorderingDay ? .init(scope: "\(note.id)-\(note.revision)-\(key)", place: {
                     reorder(from: $0, to: $1, at: location)
                 }) : nil,
-                             bookingDocuments: bookingDocuments,
+                             ticketNote: reorderingDay ? nil : note, content: timeline,
                              toggleBookingDocument: note.isActive && !reorderingDay ? {
                     library.toggleTripBookingDocument($0, tripID: note.id)
-                } : nil)
+                } : nil, openDirections: { showDirections($0, in: location) })
                     .padding(.top, 12)
             } else if arrivals.isEmpty && checkouts.isEmpty {
                 Text("No plans yet").font(.subheadline).foregroundStyle(.secondary)
@@ -868,8 +1077,8 @@ struct TripDetail: View {
                 Text("Saved for Later").font(.title3.weight(.semibold))
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 8)
-                if note.isActive {
-                    Button("Add Place", systemImage: "plus") { itemEditor = .init(location: .bookmarks) }
+                if note.isActive && !usesPhoneDock {
+                    Button("Add Place", systemImage: "plus") { itemEditor = .init(note: note, location: .bookmarks) }
                         .buttonStyle(.borderedProminent)
                         .accessibilityIdentifier("trip-add-bookmark")
                 }
@@ -880,7 +1089,8 @@ struct TripDetail: View {
                 TripTimeline(source: trip.bookmarks.markdownSource, attachments: note.attachments, accent: accent,
                              toggle: nil, openAttachment: previewDayAttachment, showsConnector: false,
                              bookmarksMode: true, move: note.isActive ? { chooseMove($0, from: .bookmarks) } : nil,
-                             openTask: { chooseOpen($0, in: .bookmarks) })
+                             openTask: { chooseOpen($0, in: .bookmarks) },
+                             ticketNote: note, openDirections: { showDirections($0, in: .bookmarks) })
             }
         }
     }
@@ -905,7 +1115,8 @@ struct TripDetail: View {
                 TripTimeline(source: trip.preparation.markdownSource, attachments: note.attachments, accent: accent,
                              toggle: note.isActive ? { toggle($0, at: .preparation) } : nil,
                              openAttachment: previewDayAttachment, showsConnector: false,
-                             openTask: { chooseOpen($0, in: .preparation) })
+                             openTask: { chooseOpen($0, in: .preparation) },
+                             ticketNote: note, openDirections: { showDirections($0, in: .preparation) })
             }
         }
     }
@@ -917,12 +1128,22 @@ struct TripDetail: View {
 
     private var preparationActions: some View {
         HStack(spacing: 8) {
-            Button("Add Item", systemImage: "plus") { itemEditor = .init(location: .preparation) }
-                .buttonStyle(.borderedProminent)
-                .accessibilityIdentifier("trip-add-preparation-item")
-            Button("Edit Checklist", systemImage: "pencil") { editingLocation = .preparation }
-                .buttonStyle(.bordered)
+            if usesPhoneDock {
+                Button { editingLocation = .preparation } label: {
+                    Label("Edit Checklist", systemImage: "pencil")
+                        .labelStyle(.iconOnly)
+                        .frame(width: 44, height: 44)
+                        .contentShape(.rect)
+                }
                 .accessibilityIdentifier("trip-edit-preparation")
+            } else {
+                Button("Add Item", systemImage: "plus") { itemEditor = .init(note: note, location: .preparation) }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("trip-add-preparation-item")
+                Button("Edit Checklist", systemImage: "pencil") { editingLocation = .preparation }
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("trip-edit-preparation")
+            }
         }
     }
 
@@ -956,18 +1177,21 @@ struct TripDetail: View {
         itemToMove = itemRequest(task, in: location)
     }
 
+    private func showDirections(_ task: MarkdownBlock, in location: Trip.ItemLocation) {
+        directions = TripDirectionsSession(note: note, location: location, line: task.id)
+    }
+
     private func chooseOpen(_ task: MarkdownBlock, in location: Trip.ItemLocation) {
         guard let request = itemRequest(task, in: location) else { return }
         if note.isActive {
-            itemEditor = .init(location: location, itemID: request.id)
+            itemEditor = .init(note: note, location: location, itemID: request.id)
         } else {
             focusedItem = request
         }
     }
 
-    private func saveItem(_ change: TripItemEditor.Change, editor: ItemEditorRoute, tripID: UUID,
-                          day: Trip.Day) async throws {
-        let draft = TripDayDraft(id: .init(trip: tripID, location: editor.location), day: day)
+    private func saveItem(_ change: TripItemEditor.Change, editor: ItemEditorRoute) async throws {
+        let draft = TripDayDraft(id: .init(trip: editor.tripID, location: editor.location), day: editor.day)
         let updated = try draft.apply(change, to: editor.itemID,
                                       adding: editor.location == .bookmarks ? .place : .checklist)
         draft.install(updated)
@@ -1063,8 +1287,11 @@ struct TripDetail: View {
     private func show(_ location: Trip.ItemLocation) {
         switch location {
         case .day(let date):
+            preparing = false
             selectedDay = date
             if trip.dateKeys.contains(date), !visibleDays.contains(date) {
+                // An explicit destination takes precedence when returning from another tab.
+                dayPickerOffset = nil
                 withAnimation(sectionAnimation) {
                     dayPickerPosition.scrollTo(id: date, anchor: .center)
                 }
@@ -1073,7 +1300,12 @@ struct TripDetail: View {
         case .bookmarks:
             tab = .bookmarks
         case .preparation:
-            tab = .preparation
+            if usesPhoneDock {
+                tab = .itinerary
+                preparing = true
+                dayPickerOffset = nil
+                dayPickerPosition.scrollTo(x: 0)
+            } else { tab = .preparation }
         }
     }
 
@@ -1085,6 +1317,7 @@ struct TripDetail: View {
         focusedItem = nil
         switch link.destination {
         case .trip:
+            preparing = false
             tab = .itinerary
         case .day(let date):
             show(.day(date))
@@ -1136,7 +1369,11 @@ struct TripDetail: View {
         VStack(alignment: .leading, spacing: 16) {
             if note.isActive {
                 HStack {
-                    bookingAddButton
+                    if usesPhoneDock {
+                        Text("Bookings").font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                    } else {
+                        bookingAddButton
+                    }
                     Spacer()
                     Button {
                         showingAddBookingActions = false
@@ -1295,6 +1532,7 @@ struct TripDetail: View {
                 .buttonStyle(.plain)
                 .contextMenu {
                     if note.isActive {
+                        TicketActivityCommands(note: note, fileID: booking.attachmentID, bookingID: booking.id)
                         Button("Edit Booking", systemImage: "pencil") {
                             bookingEdit = TripBookingEdit(booking: booking, revision: note.revision)
                         }
@@ -1311,6 +1549,9 @@ struct TripDetail: View {
                              trailingIcon: documentInTimeline ? nil : "doc", alignedToTimeline: true)
                 }
                 .buttonStyle(.plain)
+                .contextMenu {
+                    TicketActivityCommands(note: note, fileID: booking.attachmentID, bookingID: booking.id)
+                }
                 .accessibilityHint("Open original document")
                 .accessibilityIdentifier("trip-day-summary-document-\(booking.id.uuidString)")
             } else {
@@ -1572,6 +1813,9 @@ private struct TripBookingDetails: View {
                             .contentShape(.rect)
                         }
                         .buttonStyle(.plain)
+                        .contextMenu {
+                            TicketActivityCommands(note: note, fileID: booking.attachmentID, bookingID: booking.id)
+                        }
                         .accessibilityIdentifier("trip-booking-open-pdf")
                     } else if booking.attachmentID != nil {
                         Label("Not Downloaded", systemImage: "icloud.and.arrow.down")

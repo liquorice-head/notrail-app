@@ -52,8 +52,12 @@ enum AISettings {
     }
 
     static var model: LocalModel {
-        get { UserDefaults.standard.string(forKey: modelKey).flatMap(LocalModel.init) ?? .qwen4 }
+        get {
+            let selected = UserDefaults.standard.string(forKey: modelKey)
+            return LocalModel.catalog.first(where: { $0.rawValue == selected }) ?? .defaultModel
+        }
         set {
+            guard !newValue.retired else { return }
             UserDefaults.standard.set(newValue.rawValue, forKey: modelKey)
             invalidate()
         }

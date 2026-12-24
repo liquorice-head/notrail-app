@@ -29,9 +29,13 @@ struct TripItemEditor: View {
         let replacements: [Int: String]
         let additions: [String]
         let files: [TripDayDraft.StagedFile]
+        let directions: Trip.Directions?
+        let directionsChanged: Bool
 
         func apply(to day: inout Trip.Day, item: UUID) -> Bool {
-            day.editChecklistItem(item, title: title, resourceChanges: replacements, appendedDetails: additions)
+            guard day.editChecklistItem(item, title: title, resourceChanges: replacements, appendedDetails: additions)
+            else { return false }
+            return !directionsChanged || day.setDirections(directions, for: item)
         }
 
         func append(to day: inout Trip.Day, as kind: NewItem) -> Bool {
@@ -126,13 +130,21 @@ struct TripItemEditor: View {
     @State private var isSaving = false
     @State private var problem: String?
     @State private var confirmingRemoval = false
+    @State private var directions: Trip.Directions?
+    @State private var editingDirections = false
+    private let originalDirections: Trip.Directions?
+    private let location: Trip.ItemLocation
+    private let suggestedOrigin: String?
     private let original: [Resource]
     private let kind: NewItem?
     private let removeItem: (() async throws -> Void)?
     private let save: (Change) async throws -> Void
 
-    init(adding kind: NewItem, save: @escaping (Change) async throws -> Void) {
+    init(adding kind: NewItem, day: Trip.Day, location: Trip.ItemLocation, save: @escaping (Change) async throws -> Void) {
         self.kind = kind
+        self.location = location
+        originalDirections = nil
+        suggestedOrigin = day.suggestedOrigin()
         self.removeItem = nil
         self.save = save
         original = []
@@ -140,9 +152,13 @@ struct TripItemEditor: View {
         _resources = State(initialValue: [])
     }
 
-    init(item: Trip.MarkdownChecklistItem, day: Trip.Day, attachments: [Attachment],
+    init(item: Trip.MarkdownChecklistItem, day: Trip.Day, location: Trip.ItemLocation, attachments: [Attachment],
          remove: (() async throws -> Void)? = nil, save: @escaping (Change) async throws -> Void) {
         self.kind = nil
+        self.location = location
+        suggestedOrigin = day.suggestedOrigin(for: item.id)
+        originalDirections = day.directions(for: item.id)
+        _directions = State(initialValue: originalDirections)
         self.removeItem = remove
         self.save = save
         let lines = day.editableChecklistResourceLines(for: item.id)
@@ -187,6 +203,28 @@ struct TripItemEditor: View {
                     TextField(titleFieldLabel, text: $title)
                         .focused($focusingName)
                         .accessibilityIdentifier("trip-item-title")
+                }
+
+                Section {
+                    Button {
+                        focusingName = false
+                        editingDirections = true
+                    } label: {
+                        HStack {
+                            Label("Getting There", systemImage: "tram.fill")
+                            Spacer()
+                            if let directions {
+                                if directions.journey.isEmpty {
+                                    Image(systemName: "checkmark")
+                                } else {
+                                    Text(verbatim: directions.journey).foregroundStyle(.secondary).lineLimit(1)
+                                }
+                            }
+                        }
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(name.isEmpty)
+                    .accessibilityIdentifier("trip-item-directions")
                 }
 
                 Section("Links") {
@@ -326,6 +364,11 @@ struct TripItemEditor: View {
                         .disabled(busy || name.isEmpty || resources.contains { !$0.value.valid })
                         .keyboardShortcut(.defaultAction)
                         .accessibilityIdentifier("trip-item-confirm")
+                }
+            }
+            .sheet(isPresented: $editingDirections) {
+                TripDirectionsEditor(title: name, location: location, initial: directions, origin: suggestedOrigin) {
+                    directions = $0
                 }
             }
             .confirmationDialog("Delete this item?", isPresented: $confirmingRemoval, titleVisibility: .visible) {
@@ -533,7 +576,8 @@ struct TripItemEditor: View {
             result[line] = replacement?.source ?? ""
         }
         let additions = resources.filter { $0.line == nil }.compactMap { $0.value.source }
-        let change = Change(title: name, replacements: edits, additions: additions, files: files)
+        let change = Change(title: name, replacements: edits, additions: additions, files: files,
+                            directions: directions, directionsChanged: directions != originalDirections)
         isSaving = true
         Task {
             defer { isSaving = false }

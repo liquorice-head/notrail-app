@@ -34,6 +34,7 @@ public enum TripSuggestions {
 
     public struct Match: Equatable, Sendable {
         public let noteID: UUID
+        public let bookingID: UUID?
         public let attachment: Attachment
         public let title: String
         public let kind: Trip.Booking.Kind?
@@ -72,7 +73,7 @@ public enum TripSuggestions {
         }
     }
 
-    private struct BookingWindow {
+    struct BookingWindow {
         let booking: Trip.Booking
         let attachmentID: UUID
         let start: Date
@@ -106,7 +107,7 @@ public enum TripSuggestions {
             let availableByID = Dictionary(available.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             let bookingCandidates = relevant.compactMap { window -> Candidate? in
                 guard let attachment = availableByID[window.attachmentID] else { return nil }
-                let match = Match(noteID: note.id, attachment: attachment, title: window.booking.title,
+                let match = Match(noteID: note.id, bookingID: window.booking.id, attachment: attachment, title: window.booking.title,
                                   kind: window.booking.kind, time: window.booking.startTime, isNearby: false)
                 let rank: Rank = window.booking.startTime == nil ? .today : .timedBooking
                 let metric = rank == .today ? 0 : window.distance(from: now)
@@ -125,7 +126,7 @@ public enum TripSuggestions {
                         }
                         return $0.distance(from: now) < $1.distance(from: now)
                     }?.booking
-                    let match = Match(noteID: note.id, attachment: attachment, title: item.title, kind: booking?.kind,
+                    let match = Match(noteID: note.id, bookingID: booking?.id, attachment: attachment, title: item.title, kind: booking?.kind,
                                       time: booking?.startTime, isNearby: distance != nil)
                     return Candidate(match: match, rank: distance == nil ? .today : .nearby,
                                      metric: distance ?? Double(item.line + 1), hasCoordinate: !item.coordinates.isEmpty)
@@ -135,7 +136,7 @@ public enum TripSuggestions {
         }
     }
 
-    private static func bookingWindow(for booking: Trip.Booking, in trip: Trip, fallbackZone: TimeZone) -> BookingWindow? {
+    static func bookingWindow(for booking: Trip.Booking, in trip: Trip, fallbackZone: TimeZone) -> BookingWindow? {
         guard booking.isValid, let id = booking.attachmentID, let day = booking.startDate,
               day <= trip.endDate, (booking.endDate ?? day) >= trip.startDate else { return nil }
         let startZone = booking.startTimeZoneIdentifier.flatMap(TimeZone.init(identifier:)) ?? fallbackZone
@@ -192,10 +193,17 @@ public enum TripSuggestions {
         var isCandidate: Bool { !completed && !attachmentIDs.isEmpty && !coordinates.isEmpty }
     }
 
+    /// Without a location fix, a shared document cannot be attributed to just one stop.
+    static func plannedDocumentTitle(for attachment: Attachment, in day: Trip.Day) -> String? {
+        let matches = plannedItems(in: day).filter { $0.attachmentIDs.contains(attachment.id) }
+        guard let item = matches.first else { return nil }
+        return matches.count == 1 && !item.title.isEmpty ? item.title : attachment.name
+    }
+
     private static func plannedItems(in day: Trip.Day) -> [PlannedItem] {
         var result: [PlannedItem] = []
         var owners: [PlannedItem] = []
-        for block in MarkdownBlock.parse(day.markdownSource) {
+        func process(_ block: MarkdownBlock) {
             let indentation = block.raw.prefix { $0 == " " || $0 == "\t" }.count
             while let owner = owners.last, owner.indentation >= indentation {
                 if owner.isCandidate { result.append(owner) }
@@ -205,16 +213,19 @@ public enum TripSuggestions {
                 let title = MarkdownPlainText.inline(block.text)
                 owners.append(PlannedItem(line: block.id, title: title, indentation: indentation,
                                           completed: completed || owners.last?.completed == true))
-                continue
+                return
             }
             guard block.kind != .code, block.kind != .table,
-                  let index = owners.indices.last, !owners[index].completed else { continue }
+                  let index = owners.indices.last, !owners[index].completed else { return }
             owners[index].attachmentIDs.formUnion(Trip.Day.attachmentReferences(in: block.raw))
             if let attributed = try? AttributedString(markdown: block.text,
                                                       options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) {
                 let points = attributed.runs.compactMap { run in run.link.flatMap(Trip.Coordinate.init(geoURL:)) }
                 owners[index].coordinates.append(contentsOf: points)
             }
+        }
+        for block in MarkdownBlock.parse(day.markdownSource) {
+            block.forEachTripDetail(process)
         }
         return result + owners.filter(\.isCandidate)
     }

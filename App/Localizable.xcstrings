@@ -1,6 +1,204 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Add Live Activity": {"extractionState": "manual", "localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Добавить в Live Activity"}}}},
+    "Remove from Live Activity": {"extractionState": "manual", "localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Убрать из Live Activity"}}}},
+    "This ticket is no longer available.": {"extractionState": "manual", "localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Этот билет больше недоступен."}}}},
+    "Enable Live Activities for Notrail in Settings.": {"extractionState": "manual", "localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Разрешите Live Activity для Notrail в настройках."}}}},
+    "Couldn’t start the ticket Live Activity. Check Settings and try again.": {"extractionState": "manual", "localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Не удалось запустить Live Activity для билета. Проверьте настройки и попробуйте ещё раз."}}}},
+    "Remove a ticket from the Live Activity before adding another.": {"extractionState": "manual", "localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Чтобы добавить ещё один билет, уберите один из билетов из Live Activity."}}}},
+    "Up next": {"extractionState": "manual", "localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Далее"}}}},
+    "Getting There": {"extractionState": "manual", "localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Как добраться"}}}},
+    "Directions": {"extractionState": "manual", "localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Инструкция"}}}},
+    "Starting point": {"extractionState": "manual", "localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Место отправления"}}}},
+    "Journey": {"extractionState": "manual", "localizations": {"ru": {"stringUnit": {"state": "translated", "value": "В пути"}}}},
+    "Train · 45 min": {"extractionState": "manual", "localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Поезд · 45 мин"}}}},
+    "Add directions": {"extractionState": "manual", "localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Опишите путь"}}}},
+    "Suggest a Route": {"extractionState": "manual", "localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Предложить маршрут"}}}},
+    "Shorten Directions": {"extractionState": "manual", "localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Сократить инструкцию"}}}},
+    "Send to OpenAI?": {"extractionState": "manual", "localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Отправить в OpenAI?"}}}},
+    "Send": {"extractionState": "manual", "localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Отправить"}}}},
+    "Suggested Directions": {"extractionState": "manual", "localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Предложенная инструкция"}}}},
+    "Use Suggestion": {"extractionState": "manual", "localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Применить"}}}},
+    "Discard Suggestion": {"extractionState": "manual", "localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Отклонить"}}}},
+    "OpenAI will receive the start, destination and arrival time only after you confirm.": {"extractionState": "manual", "localizations": {"ru": {"stringUnit": {"state": "translated", "value": "OpenAI получит точки маршрута и время прибытия только после подтверждения."}}}},
+    "OpenAI will search the web. API charges may apply.": {"extractionState": "manual", "localizations": {"ru": {"stringUnit": {"state": "translated", "value": "OpenAI выполнит поиск в интернете. За запрос может взиматься плата по тарифу API."}}}},
+    "On-device AI can shorten your directions. Select OpenAI for Getting There in Settings to search for a route.": {"extractionState": "manual", "localizations": {"ru": {"stringUnit": {"state": "translated", "value": "На устройстве можно сократить готовую инструкцию. Для поиска маршрута выберите OpenAI для «Как добраться» в настройках."}}}},
+    "No route with reliable sources was found. Check the places and try again.": {"extractionState": "manual", "localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Не удалось найти маршрут с надёжными источниками. Уточните точки маршрута и повторите попытку."}}}},
+    "Enter directions first to shorten them on this device.": {"extractionState": "manual", "localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Сначала введите инструкцию, чтобы сократить её на устройстве."}}}},
+    "Add your OpenAI API key in Model and features.": {"extractionState": "manual", "localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Добавьте ключ API OpenAI в разделе «Модель и функции»."}}}},
+    "Copy All": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Copy All"}}, "ru": {"stringUnit": {"state": "translated", "value": "Скопировать всё"}}}},
+    "Markdown Copied": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Markdown Copied"}}, "ru": {"stringUnit": {"state": "translated", "value": "Markdown скопирован"}}}},
+    "Day Actions": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Day Actions"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Действия с днём"
+          }
+        }
+      }
+    },
+    "Delete Item": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete Item"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Удалить пункт"
+          }
+        }
+      }
+    },
+    "Delete this item?": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete this item?"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Удалить этот пункт?"
+          }
+        }
+      }
+    },
+    "Find Coordinates": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Find Coordinates"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Найти координаты"
+          }
+        }
+      }
+    },
+    "Plans Outside These Dates": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Plans Outside These Dates"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Планы за пределами выбранных дат"
+          }
+        }
+      }
+    },
+    "Reorder Items": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reorder Items"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Изменить порядок"
+          }
+        }
+      }
+    },
+    "Save Day": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save Day"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сохранить день"
+          }
+        }
+      }
+    },
+    "Save Link": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save Link"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сохранить ссылку"
+          }
+        }
+      }
+    },
+    "These plans remain saved. Expand the trip dates to show them in the itinerary.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "These plans remain saved. Expand the trip dates to show them in the itinerary."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Эти планы сохранятся. Расширьте даты поездки, чтобы снова увидеть их в маршруте."
+          }
+        }
+      }
+    },
+    "Use the Map Link’s Coordinates": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use the Map Link’s Coordinates"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Использовать координаты из ссылки на карту"
+          }
+        }
+      }
+    },
     "Downloading model…": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Downloading model…"}}, "ru": {"stringUnit": {"state": "translated", "value": "Загрузка модели…"}}}},
     "Verifying model…": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Verifying model…"}}, "ru": {"stringUnit": {"state": "translated", "value": "Проверка модели…"}}}},
     "Not enough free storage to download the model.": {"extractionState": "manual", "localizations": {"en": {"stringUnit": {"state": "translated", "value": "Not enough free storage to download the model."}}, "ru": {"stringUnit": {"state": "translated", "value": "На устройстве недостаточно свободного места для загрузки модели."}}}},

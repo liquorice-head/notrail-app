@@ -161,7 +161,7 @@ struct BackgroundEditor: View {
                     }
                     .environment(\.colorScheme, (draft.style == .system ? fallback : draft)?.contentColorScheme ?? colorScheme)
                     .frame(height: 145)
-                    .clipShape(.rect(cornerRadius: 12))
+                    .clipShape(.rect(cornerRadius: AppLayout.cornerRadius))
                     Picker("Background", selection: $draft.style) {
                         ForEach(LibraryBackground.Style.allCases, id: \.self) { style in
                             Text(style.title).tag(style)

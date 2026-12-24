@@ -106,15 +106,7 @@ struct NoteAIReview: View {
             return
         }
         do {
-            var replacements: [String] = []
-            for part in passages {
-                try Task.checkCancellation()
-                guard AISettings.engine(request.feature) == request.engine else {
-                    issue = AppLocalization.text("Processing settings changed. Try again.")
-                    return
-                }
-                replacements.append(try await AIProcessing.edit(part, feature: request.feature, engine: request.engine))
-            }
+            let replacements = try await AIProcessing.edit(passages, feature: request.feature, engine: request.engine)
             try Task.checkCancellation()
             guard let updated = revision.applying(replacements, proofreading: request.feature == .proofreading) else {
                 issue = AppLocalization.text("The proposed changes could damage the note structure. No edits were applied.")

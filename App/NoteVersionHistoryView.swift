@@ -96,7 +96,8 @@ struct NoteVersionHistoryView: View {
                 .frame(width: 22)
             VStack(alignment: .leading, spacing: 4) {
                 Text(rowTitle(selection)).font(.headline)
-                Text(dateLabel(date)).font(.caption).foregroundStyle(.secondary)
+                Text(dateLabel(date, style: selection == .current ? .medium : .none))
+                    .font(.caption).foregroundStyle(.secondary)
                 Text(summary).font(.subheadline).foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
@@ -115,7 +116,7 @@ struct NoteVersionHistoryView: View {
             guard let version = versions.first(where: { $0.id == id }) else { return "" }
             if Calendar.current.isDateInToday(version.capturedAt) { return locale.localized("Today") }
             if Calendar.current.isDateInYesterday(version.capturedAt) { return locale.localized("Yesterday") }
-            return dateLabel(version.capturedAt)
+            return version.capturedAt.formatted(.dateTime.locale(locale).day().month().year())
         }
     }
 
@@ -130,7 +131,7 @@ struct NoteVersionHistoryView: View {
                     if horizontalSizeClass != .compact {
                         Text(rowTitle(selection)).font(.title2.weight(.semibold))
                     }
-                    Text(dateLabel(date, full: true))
+                    Text(dateLabel(date, style: .full))
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
                 Text("Differences from Current Version").font(.headline)
@@ -189,10 +190,10 @@ struct NoteVersionHistoryView: View {
         }.filter { !$0.text.isEmpty }
     }
 
-    private func dateLabel(_ date: Date, full: Bool = false) -> String {
+    private func dateLabel(_ date: Date, style: DateFormatter.Style) -> String {
         let formatter = DateFormatter()
         formatter.locale = locale
-        formatter.dateStyle = full ? .full : .medium
+        formatter.dateStyle = style
         formatter.timeStyle = .short
         return formatter.string(from: date)
     }

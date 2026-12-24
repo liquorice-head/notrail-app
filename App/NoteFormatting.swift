@@ -564,7 +564,7 @@ private struct NotePointSizePicker: View {
                 let cellWidth = Self.cellWidth
                 let middle = geometry.size.width / 2
                 ZStack {
-                    RoundedRectangle(cornerRadius: 12)
+                    RoundedRectangle(cornerRadius: AppLayout.cornerRadius)
                         .fill(.tint.opacity(0.10))
                         .frame(width: cellWidth, height: 64)
                         .accessibilityHidden(true)

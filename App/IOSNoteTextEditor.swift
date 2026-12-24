@@ -663,10 +663,22 @@ struct IOSNoteTextEditor: UIViewRepresentable {
                 }
             }
             updateCapitalization(in: view, at: selected.location)
-            view.attributedText = display
+            // Keep UIKit's insertion and sentence context when only the rich
+            // attributes need updating. Structural edits still replace the text.
+            if isFocused, display.string.utf8.elementsEqual(view.text.utf8) {
+                let storage = view.textStorage
+                storage.beginEditing()
+                display.enumerateAttributes(in: NSRange(location: 0, length: display.length)) { attributes, range, _ in
+                    storage.setAttributes(attributes, range: range)
+                }
+                storage.endEditing()
+            } else {
+                view.attributedText = display
+            }
             let displayed = presentation?.displayRange(selected) ?? selected
             let start = min(max(0, displayed.location), view.text.utf16.count)
-            view.selectedRange = NSRange(location: start, length: min(displayed.length, view.text.utf16.count - start))
+            let selection = NSRange(location: start, length: min(displayed.length, view.text.utf16.count - start))
+            if view.selectedRange != selection { view.selectedRange = selection }
             view.typingAttributes = [.font: UIFont.preferredFont(forTextStyle: .body), .foregroundColor: UIColor.label]
             view.onBodyTitleBottom = owner.onBodyTitleBottom
             view.bodyTitleRange = owner.bodyTitleGap > 0
@@ -732,6 +744,13 @@ struct IOSNoteTextEditor: UIViewRepresentable {
                NSMaxRange(sourceRange) <= NSMaxRange(part.range), sourceRange != part.range {
                 owner.onTable(part.block); return false
             }
+            // Vetoing every letter keeps the software keyboard shifted after
+            // Return. Let UIKit consume Shift and commit through the native path.
+            if isFocused, view.autocapitalizationType == .sentences, range == view.selectedRange, range.length == 0,
+               replacement.first?.isLetter == true, replacement.count == 1 {
+                compositionSelection = sourceRange
+                return true
+            }
             guard let edited = document.replacing(sourceRange, with: replacement, typingEdit: owner.typingEdit,
                                                  typingAttributes: owner.typingAttributes) else { return false }
             publish(edited.body, in: view, before: sourceSelection(view), after: NSRange(location: edited.caret, length: 0))
@@ -747,8 +766,7 @@ struct IOSNoteTextEditor: UIViewRepresentable {
         }
         func commitComposition(in view: TextView) {
             guard !updating, view.markedTextRange == nil, !view.updatingComposition else { return }
-            // Only native composition may change the displayed text; folded
-            // sections and link preview slots are never source edits.
+            // Folded sections and link preview slots are never source edits.
             guard isFocused else {
                 compositionSelection = nil
                 return
@@ -757,6 +775,23 @@ struct IOSNoteTextEditor: UIViewRepresentable {
             compositionSelection = nil
             let baseline = presentation?.attributed.string ?? document.attributed.string
             guard !(view.text ?? "").utf8.elementsEqual(baseline.utf8) else { return }
+            // A prefix diff puts repeated letters on the wrong side of a style
+            // boundary. UIKit can also insert without calling shouldChangeTextIn.
+            // Use its actual caret when the buffer confirms a pure insertion.
+            let insertedLength = view.textStorage.length - baseline.utf16.count
+            let caret = view.selectedRange
+            if insertedLength > 0, caret.length == 0, caret.location >= insertedLength,
+               caret.location <= view.textStorage.length {
+                let insertion = NSRange(location: caret.location - insertedLength, length: 0)
+                let added = (view.text as NSString).substring(with: NSRange(location: insertion.location, length: insertedLength))
+                let target = presentation?.sourceRange(insertion) ?? insertion
+                if (baseline as NSString).replacingCharacters(in: insertion, with: added).utf8.elementsEqual(view.text.utf8),
+                   let edited = document.replacing(target, with: added, typingEdit: owner.typingEdit,
+                                                   typingAttributes: owner.typingAttributes) {
+                    publish(edited.body, in: view, before: before, after: NSRange(location: edited.caret, length: 0))
+                    return
+                }
+            }
             let old = Array(baseline), new = Array(view.text ?? "")
             var prefix = 0, suffix = 0
             while prefix < min(old.count, new.count),

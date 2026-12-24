@@ -137,20 +137,11 @@ typealias NoteCodeTextView = UITextView
         }
     }
 
-    static func copy(_ text: String) {
-        #if os(macOS)
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
-        #else
-        UIPasteboard.general.string = text
-        #endif
-    }
-
     @objc private func copyCode(_ sender: NoteCodeButton) {
         let row = sender.tag
         prepareCopy?()
         guard let anchor = anchors.first(where: { $0.row == row }) else { return }
-        Self.copy(anchor.text)
+        NoteClipboard.copyPlainText(anchor.text)
         #if os(macOS)
         sender.image = NSImage(systemSymbolName: "checkmark", accessibilityDescription: nil)
         sender.setAccessibilityLabel(AppLocalization.locale.localized("Code Copied"))
@@ -177,7 +168,7 @@ struct NoteCodeCopyButton: View {
     @State private var copied = false
     var body: some View {
         Button {
-            NoteCodeBlockLayout.copy(text)
+            NoteClipboard.copyPlainText(text)
             copied = true
         } label: {
             Image(systemName: copied ? "checkmark" : "doc.on.doc")

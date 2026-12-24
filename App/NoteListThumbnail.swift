@@ -16,7 +16,7 @@ struct NoteListThumbnail: View {
 
     var body: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: 8).fill(.quaternary)
+            RoundedRectangle(cornerRadius: AppLayout.cornerRadius).fill(.quaternary)
             if let image {
                 Image(decorative: image, scale: 1)
                     .resizable()
@@ -27,7 +27,7 @@ struct NoteListThumbnail: View {
             }
         }
         .frame(width: 44, height: 44)
-        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .clipShape(RoundedRectangle(cornerRadius: AppLayout.cornerRadius))
         .accessibilityHidden(true)
         .task(id: taskKey + Data(String(revision).utf8)) {
             image = nil

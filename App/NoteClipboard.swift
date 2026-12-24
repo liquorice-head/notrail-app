@@ -1,10 +1,26 @@
 import Foundation
 import NotesCore
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
 
 /// Private companion data preserves the copied object's state, independently
 /// of another note that may reference the same original attachment identifier.
 @MainActor enum NoteClipboard {
     static let attachmentType = "com.liquorice.notrail.attachment-fragment"
+
+    @discardableResult
+    static func copyPlainText(_ text: String) -> Bool {
+        #if os(macOS)
+        NSPasteboard.general.clearContents()
+        return NSPasteboard.general.setString(text, forType: .string)
+        #else
+        UIPasteboard.general.string = text
+        return true
+        #endif
+    }
 
     struct Payload: Codable {
         let sourceNoteID: UUID

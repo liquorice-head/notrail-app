@@ -840,6 +840,9 @@ struct VoiceCapture: View {
 
     private var bubbleExpanded: Bool { completed || (working && session.hasAudio && !recorder.recording) }
 
+    private var bubbleDiameter: CGFloat { 48 }
+    private var bubbleRadius: CGFloat { bubbleExpanded ? AppLayout.cornerRadius : bubbleDiameter / 2 }
+
     // The same glass surface grows from the Done control into the note preview.
     private var resultBubble: some View {
         Button {
@@ -886,14 +889,14 @@ struct VoiceCapture: View {
             .foregroundStyle(.primary)
             .padding(bubbleExpanded ? 20 : 14)
             .frame(maxWidth: bubbleExpanded ? .infinity : nil, alignment: .leading)
-            .frame(minWidth: 48, minHeight: bubbleExpanded ? 108 : 48)
-            .contentShape(RoundedRectangle(cornerRadius: bubbleExpanded ? 28 : 24))
+            .frame(minWidth: bubbleDiameter, minHeight: bubbleExpanded ? 108 : bubbleDiameter)
+            .contentShape(RoundedRectangle(cornerRadius: bubbleRadius))
         }
         .buttonStyle(.plain)
         .glassEffect(.clear.interactive(!working && (!completed || resultID != nil)),
-                     in: .rect(cornerRadius: bubbleExpanded ? 28 : 24))
+                     in: .rect(cornerRadius: bubbleRadius))
         .overlay {
-            RoundedRectangle(cornerRadius: bubbleExpanded ? 28 : 24)
+            RoundedRectangle(cornerRadius: bubbleRadius)
                 .strokeBorder(.white.opacity(0.3), lineWidth: 0.5)
                 .allowsHitTesting(false)
         }

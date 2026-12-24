@@ -10,6 +10,7 @@ struct MacMarkdownTextEditor: NSViewRepresentable {
     @Environment(\.colorScheme) private var colorScheme
     @Binding var text: String
     @Binding var focused: Bool
+    private let source: NoteMarkdownSource?
     let history: NoteHistoryCommands?
     let onBoundary: () -> Void
     private var onPasteAttachments: (() -> Bool)?
@@ -23,9 +24,11 @@ struct MacMarkdownTextEditor: NSViewRepresentable {
     private var matchesDisplay: ((String) -> Bool)?
     private var onTransaction: NoteMarkdownInput.Transaction?
 
-    init(text: Binding<String>, focused: Binding<Bool>, history: NoteHistoryCommands?, onBoundary: @escaping () -> Void) {
+    init(text: Binding<String>, focused: Binding<Bool>, history: NoteHistoryCommands?,
+         onBoundary: @escaping () -> Void, source: NoteMarkdownSource? = nil) {
         _text = text
         _focused = focused
+        self.source = source
         self.history = history
         self.onBoundary = onBoundary
     }
@@ -251,6 +254,7 @@ struct MacMarkdownTextEditor: NSViewRepresentable {
 
     func makeNSView(context: Context) -> TextView {
         let view = TextView()
+        source?.read = { [weak view] in view?.string }
         view.darkSyntax = colorScheme == .dark
         view.delegate = context.coordinator
         view.beforeNativeEdit = { [weak coordinator = context.coordinator] range in

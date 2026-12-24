@@ -15,6 +15,7 @@ private enum CanvasAnchor: Hashable { case insertionEnd, drawing(UUID), image(UU
 
 struct EntryDetail: View {
     @Environment(\.appSurfacePalette) private var surfaces
+    @Environment(\.colorScheme) private var colorScheme
     private static let quickInlineStyles: [NoteInlineStyle] = [.bold, .italic, .underline]
     #if os(iOS)
     // An unattached view returns UIKit's default tint.
@@ -72,6 +73,7 @@ struct EntryDetail: View {
     @State private var editorPanel: EditorPanel?
     @State private var formattingPage: NoteFormattingPanel.Page = .main
     @State private var markdown = false
+    @State private var markdownSource = NoteMarkdownSource()
     @State private var frontMatterDraft: NoteFrontMatterDraft?
     @State private var completedChecklistItemsHidden = false
     @State private var checklistReminderSelection: ChecklistReminderSelection?
@@ -180,7 +182,7 @@ struct EntryDetail: View {
 
     private func appearanceAccent(for note: Note?) -> Color? {
         surfaces.editingAccent(Palette.color(library.appearance.accent),
-                               on: note?.background ?? library.appearance.noteBackground)
+                               on: note?.background ?? library.appearance.noteBackground, dark: colorScheme == .dark)
     }
 
     private func completionAccent(for note: Note?) -> Color? {
@@ -605,7 +607,8 @@ struct EntryDetail: View {
         return Group {
             #if os(iOS)
             IOSMarkdownTextEditor(text: text, focused: $markdownBodyFocused,
-                                  history: keyboardHistory, onBoundary: { editHistory.endTyping() })
+                                  history: keyboardHistory, onBoundary: { editHistory.endTyping() },
+                                  source: markdownSource)
                 .transactions(selection: markdownEditorRequest, onSelection: { markdownSelection = $0 },
                               normalize: { checklistEdit($0, selection: $1, in: note.id, native: false) },
                               matchesDisplay: projection.matchesDisplayedSource,
@@ -615,7 +618,8 @@ struct EntryDetail: View {
                                    titleLines: bodyTitle?.lines) { markdownTitleBottom = $0 }
             #else
             MacMarkdownTextEditor(text: text, focused: $markdownBodyFocused,
-                                  history: keyboardHistory, onBoundary: { editHistory.endTyping() })
+                                  history: keyboardHistory, onBoundary: { editHistory.endTyping() },
+                                  source: markdownSource)
                 .transactions(selection: markdownEditorRequest, onSelection: { markdownSelection = $0 },
                               normalize: { checklistEdit($0, selection: $1, in: note.id, native: false) },
                               matchesDisplay: projection.matchesDisplayedSource,
@@ -852,7 +856,7 @@ struct EntryDetail: View {
             TextField("", text: Binding(get: { tagInput }, set: { value in
                 tagInputNoteID = id
                 tagInput = value
-            }), prompt: note.tags.isEmpty ? Text("Tags").foregroundStyle(.tertiary) : nil)
+            }))
                 .textFieldStyle(.plain)
                 .font(.callout)
                 .tint(appearanceAccent(for: note))
@@ -862,7 +866,17 @@ struct EntryDetail: View {
                 .textInputAutocapitalization(.never)
                 #endif
                 .onSubmit { addInlineTags() }
-                .frame(width: tagsFocused ? tagInputWidth * 1.5 : 40, height: tagRowHeight)
+                .frame(width: tagsFocused ? tagInputWidth * 1.5 : (note.tags.isEmpty ? tagInputWidth : 40),
+                       height: tagRowHeight)
+                .overlay(alignment: .leading) {
+                    if note.tags.isEmpty && tagInput.isEmpty {
+                        Text("Tags")
+                            .font(.callout)
+                            .foregroundStyle(Color.primary.opacity(0.7))
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
                 .accessibilityLabel("Tags")
                 .accessibilityIdentifier("note-tags-input")
                 .id("tag-input")
@@ -1623,6 +1637,7 @@ struct EntryDetail: View {
     }
 
     private func toggleEditorPanel(_ panel: EditorPanel) {
+        tableSession.menu = nil
         formattingPage = .main
         editorPanel = editorPanel == panel ? nil : panel
         if editorPanel != nil { AppHaptics.play(.selection) }
@@ -2514,7 +2529,11 @@ struct EntryDetail: View {
         ToolbarSpacer(.fixed, placement: .primaryAction)
         if note.sealed == nil && note.board == nil {
             ToolbarItem(placement: .primaryAction) {
-                editorModeButton.buttonStyle(.plain)
+                HStack(spacing: 0) {
+                    if markdown { copyAllButton }
+                    editorModeButton
+                }
+                .buttonStyle(.plain)
             }
             ToolbarSpacer(.fixed, placement: .primaryAction)
         }
@@ -2540,6 +2559,7 @@ struct EntryDetail: View {
             ToolbarItem(placement: .primaryAction) {
                 HStack(spacing: 0) {
                     historyToolbar
+                    if markdown { copyAllButton }
                     editorModeButton
                 }
                 .buttonStyle(.plain)
@@ -2625,6 +2645,13 @@ struct EntryDetail: View {
         .allowsHitTesting(shown)
         .accessibilityHidden(!shown)
         .animation(reduceMotion ? nil : .smooth(duration: 0.24), value: expanded)
+    }
+
+    private var copyAllButton: some View {
+        MarkdownCopyButton {
+            guard let note = library.editableNote(id), note.sealed == nil, note.board == nil else { return nil }
+            return markdownSource.read() ?? note.frontMatterProjection.source
+        }
     }
 
     private var editorModeButton: some View {
@@ -2783,9 +2810,6 @@ struct EntryDetail: View {
                         Button("Text formatting", systemImage: "text.alignleft") { reviewText(.formatting) }
                             .accessibilityIdentifier("format-note-text")
                     }
-                }
-                if markdown && library.record(id)?.allowsVoiceRecording == true {
-                    recordVoiceAction
                 }
                 Button("Links and Outline", systemImage: "link") {
                     connectionEdit = canvasEdit
@@ -3420,7 +3444,7 @@ struct EntryDetail: View {
                 guard let location, case .cell(let id, _, _) = location, id == block.id else { return }
                 scroll.scrollTo(location, anchor: .center)
             }
-            .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
+            .background(.quaternary, in: RoundedRectangle(cornerRadius: AppLayout.cornerRadius))
         }
     }
 }
@@ -3440,3 +3464,33 @@ private nonisolated struct NoteHistoryToolbarWidth: ViewModifier, Animatable {
     }
 }
 #endif
+
+private struct MarkdownCopyButton: View {
+    let source: () -> String?
+    @State private var confirmation: UUID?
+
+    var body: some View {
+        Button {
+            guard let text = source(), NoteClipboard.copyPlainText(text) else { return }
+            confirmation = UUID()
+        } label: {
+            Image(systemName: confirmation == nil ? "doc.on.doc" : "checkmark.circle")
+                #if os(macOS)
+                .frame(width: 35, height: 28)
+                #else
+                .frame(width: 44, height: 44)
+                #endif
+                .contentShape(.rect)
+        }
+        .help("Copy All")
+        .accessibilityLabel(AppLocalization.locale.localized(confirmation == nil ? "Copy All" : "Markdown Copied"))
+        .accessibilityIdentifier("copy-all-markdown")
+        .task(id: confirmation) {
+            guard confirmation != nil else { return }
+            do {
+                try await Task.sleep(for: .seconds(1.5))
+                confirmation = nil
+            } catch {}
+        }
+    }
+}

@@ -359,7 +359,7 @@ struct NoteFindBar: View {
             }
         }
         .padding(.horizontal, 6)
-        .glassEffect(.regular, in: .rect(cornerRadius: 24))
+        .glassEffect(.regular, in: .rect(cornerRadius: AppLayout.cornerRadius))
         .task { focused.wrappedValue = .query }
     }
 

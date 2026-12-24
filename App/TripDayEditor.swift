@@ -3,6 +3,16 @@ import QuickLook
 import SwiftUI
 import UniformTypeIdentifiers
 
+#if os(iOS)
+struct TripDaySourceToolbar: PreferenceKey {
+    static let defaultValue = false
+
+    static func reduce(value: inout Bool, nextValue: () -> Bool) {
+        value = value || nextValue()
+    }
+}
+#endif
+
 @MainActor @Observable
 final class TripDayDraft {
     struct ID: Hashable {
@@ -101,7 +111,8 @@ private struct TripDayWorkspace: View {
     @State private var editorRequest: MacNoteEditorRequest?
     @State private var history = NoteEditHistory()
     @State private var sheet: EditorSheet?
-    @State private var fileTarget: UUID?
+    private typealias InsertionTarget = (source: String, range: NSRange)
+    @State private var fileTarget: InsertionTarget?
     @State private var choosingFile = false
     @State private var preview: URL?
     @State private var saveError: String?
@@ -110,16 +121,26 @@ private struct TripDayWorkspace: View {
         case checklist
         case place
         case item(UUID)
-        case link(UUID?)
+        case directions(UUID)
+        case link(InsertionTarget?)
 
         var id: String {
             switch self {
             case .checklist: "checklist"
             case .place: "place"
             case .item(let id): id.uuidString
+            case .directions(let id): "directions-\(id)"
             case .link: "link"
             }
         }
+    }
+
+    private var usesNavigationActions: Bool {
+        #if os(iOS)
+        markdown
+        #else
+        false
+        #endif
     }
 
     private var busy: Bool { draft.isSaving || draft.isImporting }
@@ -145,7 +166,10 @@ private struct TripDayWorkspace: View {
                     TripTimeline(source: draft.source, attachments: attachments + draft.files.map(\.attachment),
                                  accent: accent, toggle: toggle, openAttachment: openAttachment,
                                  editTask: editTask, showsConnector: false, bookingDocuments: documents,
-                                 toggleBookingDocument: { library.toggleTripBookingDocument($0, tripID: note.id) })
+                                 toggleBookingDocument: { library.toggleTripBookingDocument($0, tripID: note.id) },
+                                 openDirections: { task in
+                        if let id = taskID(for: task) { sheet = .directions(id) }
+                    })
                 }
             }
             .padding(20)
@@ -153,12 +177,24 @@ private struct TripDayWorkspace: View {
             .frame(maxWidth: .infinity, alignment: .center)
         }
         .scrollDismissesKeyboard(.interactively)
-        .safeAreaInset(edge: .bottom) { insertToolbar }
+        #if os(iOS)
+        .preference(key: TripDaySourceToolbar.self, value: usesNavigationActions)
+        #endif
+        .safeAreaInset(edge: .bottom) {
+            if !usesNavigationActions { insertToolbar }
+        }
         .toolbar {
             #if os(macOS)
             ToolbarItem(placement: .navigation) { back }
             #else
             ToolbarItem(placement: .topBarLeading) { back }
+            if usesNavigationActions {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    dayActions
+                        .labelStyle(.iconOnly)
+                        .disabled(busy)
+                }
+            }
             #endif
             ToolbarItem(placement: .primaryAction) {
                 Button(markdown ? "Preview" : "Markdown", systemImage: markdown ? "list.bullet" : "chevron.left.forwardslash.chevron.right") {
@@ -174,18 +210,31 @@ private struct TripDayWorkspace: View {
         .sheet(item: $sheet) { sheet in
             switch sheet {
             case .checklist:
-                TripItemEditor(adding: .checklist) { try applyItemEdit($0, adding: .checklist) }
+                TripItemEditor(adding: .checklist, day: draft.day, location: draft.id.location) { try applyItemEdit($0, adding: .checklist) }
             case .place:
-                TripItemEditor(adding: .place) { try applyItemEdit($0, adding: .place) }
+                TripItemEditor(adding: .place, day: draft.day, location: draft.id.location) { try applyItemEdit($0, adding: .place) }
             case .item(let id):
                 if let item = draft.day.markdownChecklistItems.first(where: { $0.id == id }) {
-                    TripItemEditor(item: item, day: draft.day, attachments: note.attachments + draft.files.map(\.attachment)) {
+                    TripItemEditor(item: item, day: draft.day, location: draft.id.location, attachments: note.attachments + draft.files.map(\.attachment)) {
                         try applyItemEdit($0, to: id)
                     }
                 }
-            case .link(let task):
+            case .directions(let id):
+                if let item = draft.day.markdownChecklistItems.first(where: { $0.id == id }) {
+                    TripDirectionsEditor(title: item.title, location: draft.id.location,
+                                         initial: draft.day.directions(for: id), origin: draft.day.suggestedOrigin(for: id)) { route in
+                        var updated = draft.day
+                        guard updated.setDirections(route, for: id) else { throw TripItemEditError.itemUnavailable }
+                        record(updated)
+                    }
+                }
+            case .link(let target):
                 TripLinkEditor { title, url in
-                    insert(Trip.markdownLink(title, url: url), at: task)
+                    do {
+                        try insertLink(title, url: url, at: target)
+                    } catch {
+                        library.error = AppLocalization.message(for: error)
+                    }
                 }
             }
         }
@@ -201,7 +250,12 @@ private struct TripDayWorkspace: View {
     }
 
     private var back: some View {
-        Button(draft.isEdited ? "Save Day" : "Done", action: saveAndClose)
+        #if os(iOS)
+        let saveTitle: LocalizedStringKey = usesNavigationActions && UIDevice.current.userInterfaceIdiom == .pad ? "Save" : "Save Day"
+        #else
+        let saveTitle: LocalizedStringKey = "Save Day"
+        #endif
+        return Button(draft.isEdited ? saveTitle : "Done", action: saveAndClose)
             .disabled(busy)
             .accessibilityIdentifier("trip-close-day-editor")
     }
@@ -219,36 +273,47 @@ private struct TripDayWorkspace: View {
         }
     }
 
-    private var insertToolbar: some View {
-        HStack(spacing: 0) {
-            Button { step(.undo) } label: {
-                Label("Undo", systemImage: "arrow.uturn.backward")
-                    .frame(width: 44, height: 44)
-                    .contentShape(.rect)
+    @ViewBuilder private var dayActions: some View {
+        Button { step(.undo) } label: {
+            Label("Undo", systemImage: "arrow.uturn.backward")
+                .frame(width: 44, height: 44)
+                .contentShape(.rect)
+        }
+        .disabled(!history.canUndo)
+        Button { step(.redo) } label: {
+            Label(AppLocalization.redo, systemImage: "arrow.uturn.forward")
+                .frame(width: 44, height: 44)
+                .contentShape(.rect)
+        }
+        .disabled(!history.canRedo)
+        Menu {
+            Button("Checklist Item", systemImage: "checklist") { sheet = .checklist }
+                .accessibilityIdentifier("trip-add-checklist-item")
+            Button("Add Place", systemImage: "mappin.and.ellipse") { sheet = .place }
+                .accessibilityIdentifier("trip-add-place")
+            Button("Add Link", systemImage: "link") {
+                endTyping()
+                sheet = .link(insertionTarget)
             }
-            .disabled(!history.canUndo)
-            Button { step(.redo) } label: {
-                Label(AppLocalization.redo, systemImage: "arrow.uturn.forward")
-                    .frame(width: 44, height: 44)
-                    .contentShape(.rect)
-            }
-            .disabled(!history.canRedo)
-            Menu {
-                Button("Checklist Item", systemImage: "checklist") { sheet = .checklist }
-                    .accessibilityIdentifier("trip-add-checklist-item")
-                Button("Add Place", systemImage: "mappin.and.ellipse") { sheet = .place }
-                    .accessibilityIdentifier("trip-add-place")
-                Button("Add Link", systemImage: "link") { sheet = .link(selectedTask) }
-                Button("Attach File", systemImage: "paperclip") { chooseFile(for: selectedTask) }
-            } label: {
+            Button("Attach File", systemImage: "paperclip") { chooseFile() }
+        } label: {
+            if usesNavigationActions {
+                Label("Insert", systemImage: "plus")
+            } else {
                 Label(markdown ? "Insert" : "Add Item", systemImage: "plus")
                     .labelStyle(.titleAndIcon)
                     .padding(.horizontal, 12)
                     .frame(minHeight: 44)
                     .contentShape(.rect)
             }
-            .menuIndicator(.hidden)
-            .accessibilityIdentifier("trip-day-insert")
+        }
+        .menuIndicator(.hidden)
+        .accessibilityIdentifier("trip-day-insert")
+    }
+
+    private var insertToolbar: some View {
+        HStack(spacing: 0) {
+            dayActions
         }
         .labelStyle(.iconOnly)
         .buttonStyle(.plain)
@@ -315,12 +380,6 @@ private struct TripDayWorkspace: View {
         }
     }
 
-    private func changeDay(_ edit: (inout Trip.Day) -> Void) {
-        var day = draft.day
-        edit(&day)
-        record(day)
-    }
-
     private func record(_ day: Trip.Day) {
         guard day != draft.day || !day.markdownSource.utf8.elementsEqual(draft.source.utf8) else { return }
         record(day.markdownSource, before: selection, after: selection, structuredDay: day)
@@ -343,29 +402,35 @@ private struct TripDayWorkspace: View {
         record(updated)
     }
 
-    private func sourceOffset(at line: Int) -> Int {
-        draft.source.components(separatedBy: "\n").prefix(line).reduce(0) { $0 + $1.utf16.count + 1 }
-    }
-
     private func taskID(for block: MarkdownBlock) -> UUID? {
         draft.day.markdownChecklistItems.first { $0.line == block.id }?.id
     }
 
-    private var selectedTask: UUID? {
-        let items = draft.day.markdownChecklistItems
-        guard markdown else { return nil }
-        return items.last { sourceOffset(at: $0.line) <= selection.location }?.id
+    private var insertionTarget: InsertionTarget? {
+        markdown ? (draft.source, selection) : nil
     }
 
-    private func insert(_ markdown: String, at task: UUID?) {
-        changeDay { day in
-            if let task, day.appendChecklistDetail(markdown, to: task) { return }
-            day.markdown = day.markdownSource.isEmpty ? markdown : day.markdownSource + "\n\n" + markdown
+    private func insertLink(_ title: String, url: URL, at target: InsertionTarget?) throws {
+        let range = target?.range ?? NSRange(location: draft.source.utf16.count, length: 0)
+        guard target.map({ $0.source.utf8.elementsEqual(draft.source.utf8) }) ?? true,
+              let edit = draft.day.insertingLink(title, url: url, at: range) else {
+            throw TripItemEditError.itemUnavailable
         }
+        guard let target else {
+            var day = draft.day
+            day.markdown = edit.source
+            record(day)
+            return
+        }
+        let caret = NSRange(location: edit.caret, length: 0)
+        record(edit.source, before: target.range, after: caret)
+        selection = caret
+        editorRequest = MacNoteEditorRequest(row: nil, range: caret, focus: focused)
     }
 
-    private func chooseFile(for task: UUID?) {
-        fileTarget = task
+    private func chooseFile() {
+        endTyping()
+        fileTarget = insertionTarget
         choosingFile = true
     }
 
@@ -379,9 +444,9 @@ private struct TripDayWorkspace: View {
                 let url = try result.get()
                 let file = try await Task.detached(priority: .userInitiated) { try TripStagedDocument(copying: url) }.value
                 let attachment = Attachment(name: file.url.lastPathComponent, type: file.type.identifier)
-                let link = Trip.markdownLink(attachment.name, url: URL(string: "attachment:\(attachment.id.uuidString)")!)
+                let reference = URL(string: "attachment:\(attachment.id.uuidString)")!
+                try insertLink(attachment.name, url: reference, at: target)
                 draft.files.append(.init(attachment: attachment, document: file))
-                insert(link, at: target)
             } catch {
                 if (error as NSError).code != NSUserCancelledError {
                     library.error = AppLocalization.message(for: error)

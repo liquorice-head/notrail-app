@@ -32,12 +32,14 @@ extension Trip {
         return true
     }
 
-    /// Move the item and its indented Markdown to the end of another list.
+    /// Move the item and its indented Markdown, matching the time when moving into a day.
     @discardableResult
     public mutating func moveItem(_ id: UUID, from source: ItemLocation, to destination: ItemLocation) -> Bool {
         guard var origin = day(at: source) else { return false }
         if source == destination { return origin.markdownChecklistItems.contains { $0.id == id } }
-        guard var target = day(at: destination), origin.transferChecklistItem(id, to: &target) else { return false }
+        let matchTime = if case .day = destination { true } else { false }
+        guard var target = day(at: destination),
+              origin.transferChecklistItem(id, to: &target, matchTime: matchTime) else { return false }
         setDay(origin, at: source)
         setDay(target, at: destination)
         return true

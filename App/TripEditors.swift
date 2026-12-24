@@ -59,7 +59,12 @@ struct TripDatesEditor: View {
                 }
             }
             .formStyle(.grouped)
+            #if os(iOS)
+            .navigationTitle(editing ? "Trip" : "New Trip")
+            .navigationBarTitleDisplayMode(.inline)
+            #else
             .navigationTitle(editing ? "Edit Trip" : "New Trip")
+            #endif
             .onChange(of: start) { _, value in
                 if Trip.dateKey(for: end) < Trip.dateKey(for: value) { end = value }
             }

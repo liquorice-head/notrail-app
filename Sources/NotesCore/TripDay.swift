@@ -8,6 +8,8 @@ extension Trip {
         public let title: String
         public let isCompleted: Bool
         public let detailLines: [String]
+        /// Source line numbers excluding nested checklist items and their subtrees.
+        let directDetailLines: IndexSet
         let titleSource: String
 
         public var attachmentIDs: Set<UUID> {
@@ -37,17 +39,26 @@ extension Trip.Day {
         let source = markdownSource
         let lines = source.components(separatedBy: "\n")
         let identities = markdown == nil ? legacyItemIDs : markdownItemIDs ?? []
-        return Self.checklistBlocks(in: source).map { block, occurrence in
+        let tasks = Self.checklistBlocks(in: source)
+        return tasks.enumerated().map { index, task in
+            let (block, occurrence) = task
             let identity = identities.first {
                 $0.title == block.text && $0.occurrence == occurrence
             }
             let end = Self.detailEnd(after: block, lines: lines)
             let details = lines[(block.id + 1)..<end].map { $0.trimmingCharacters(in: .whitespaces) }
+            var direct = IndexSet(integersIn: block.lines.upperBound..<end)
+            for (child, _) in tasks.dropFirst(index + 1) {
+                if child.id >= end { break }
+                if direct.contains(child.id) {
+                    direct.remove(integersIn: child.id..<Self.detailEnd(after: child, lines: lines))
+                }
+            }
             let completed = block.kind == .checklist(true)
             return Trip.MarkdownChecklistItem(
                 id: identity?.id ?? Self.stableID(title: block.text, occurrence: occurrence),
                 line: block.id, title: MarkdownPlainText.inline(block.text), isCompleted: completed,
-                detailLines: details, titleSource: block.text
+                detailLines: details, directDetailLines: direct, titleSource: block.text
             )
         }
     }
@@ -132,6 +143,88 @@ extension Trip.Day {
 
     public var referencedAttachmentIDs: Set<UUID> { Self.attachmentReferences(in: markdownSource) }
 
+    public func insertingAttachment(_ file: Attachment, at selection: NSRange) -> (source: String, caret: Int)? {
+        guard let url = URL(string: "attachment:\(file.id.uuidString)") else { return nil }
+        return insertingLink(file.name, url: url, at: selection)
+    }
+
+    /// Use the start of a native UTF-16 selection without replacing the selected text.
+    /// The timeline needs a standalone paragraph, so never split an item from its resources.
+    public func insertingLink(_ title: String, url: URL, at selection: NSRange) -> (source: String, caret: Int)? {
+        let source = markdownSource
+        guard selection.location >= 0, selection.location <= source.utf16.count,
+              selection.length >= 0, selection.length <= source.utf16.count - selection.location,
+              let range = Range(selection, in: source), NSRange(range, in: source) == selection,
+              range.lowerBound.samePosition(in: source) != nil, range.upperBound.samePosition(in: source) != nil else { return nil }
+        let link = Trip.markdownLink(title, url: url)
+        let lines = source.components(separatedBy: "\n")
+        var offsets = [0]
+        for line in lines { offsets.append(offsets[offsets.count - 1] + line.utf16.count + 1) }
+        let blocks = MarkdownBlock.parse(source)
+        var candidates = [selection.location]
+        if let header = MarkdownFrontMatter.parse(source), header.lineCount <= lines.count {
+            candidates = [max(selection.location, offsets[header.lineCount] - 1)]
+        }
+        // Examine parent checklists before their nested entries. Plain prose can split at the caret.
+        for block in blocks where offsets[block.id] < selection.location {
+            let end: Int
+            switch block.kind {
+            case .checklist:
+                end = Self.detailEnd(after: block, lines: lines)
+            default:
+                end = block.lines.upperBound
+            }
+            let start = offsets[block.id]
+            let finish = offsets[end] - 1
+            guard selection.location < finish || (block.kind == .code && selection.location == finish) else { continue }
+            if block.kind == .paragraph {
+                let split = String.Index(utf16Offset: selection.location - start, in: block.raw)
+                // A rendered link or emphasis must survive the split unchanged.
+                let prefix = block.raw[..<split]
+                let suffix = block.raw[split...]
+                let leftWord = prefix.reversed().prefix(while: { !$0.isWhitespace }).reversed()
+                let rightWord = suffix.prefix(while: { !$0.isWhitespace })
+                let word = String(leftWord) + rightWord
+                let insideURL = !leftWord.isEmpty && !rightWord.isEmpty
+                    && (word.contains("://") || word.contains("geo:"))
+                if !insideURL {
+                    let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+                    if let original = try? AttributedString(markdown: block.raw, options: options),
+                       let left = try? AttributedString(markdown: String(prefix), options: options),
+                       let right = try? AttributedString(markdown: String(suffix), options: options),
+                       left + right == original {
+                        continue
+                    }
+                }
+            }
+            candidates = selection.location - start < finish - selection.location ? [start, finish] : [finish, start]
+            break
+        }
+
+        let originals = markdownChecklistItems
+        let expectedFiles = referencedAttachmentIDs.union(Self.attachmentReferences(in: link))
+        for offset in candidates {
+            let split = String.Index(utf16Offset: offset, in: source)
+            let prefix = source[..<split]
+            let suffix = source[split...]
+            let left = prefix.isEmpty || prefix.hasSuffix("\n\n") ? "" : prefix.hasSuffix("\n") ? "\n" : "\n\n"
+            let right = suffix.isEmpty || suffix.hasPrefix("\n\n") ? "" : suffix.hasPrefix("\n") ? "\n" : "\n\n"
+            let before = String(prefix) + left + link
+            var updated = self
+            updated.markdown = before + right + String(suffix)
+            let linkLine = (prefix + left).filter { $0 == "\n" }.count
+            guard MarkdownBlock.parse(updated.markdownSource).contains(where: {
+                $0.id == linkLine && $0.kind == .paragraph && $0.raw == link
+            }), updated.referencedAttachmentIDs == expectedFiles,
+                  updated.projectedPlaces == projectedPlaces,
+                  updated.markdownChecklistItems.elementsEqual(originals, by: {
+                      $0.id == $1.id && $0.titleSource == $1.titleSource && $0.detailLines == $1.detailLines
+                  }) else { continue }
+            return (updated.markdownSource, before.utf16.count)
+        }
+        return nil
+    }
+
     var hasValidLegacyEntries: Bool {
         Set(checklist.map(\.id)).count == checklist.count
             && Set(places.map(\.id)).count == places.count
@@ -145,7 +238,23 @@ extension Trip.Day {
         return transferChecklistItem(id, to: &discarded)
     }
 
-    mutating func transferChecklistItem(_ id: UUID, to destination: inout Self) -> Bool {
+    /// The timeline and day-to-day moves compare local clock times as HH:mm.
+    public static func leadingTime(in titleMarkdown: String) -> String? {
+        let title = MarkdownPlainText.inline(titleMarkdown).trimmingCharacters(in: .whitespaces)
+        guard let clock = title.prefixMatch(of: #/(?:[01]?[0-9]|2[0-3]):[0-5][0-9](?![0-9])/#) else { return nil }
+        let time = String(title[clock.range])
+        return time.count == 4 ? "0" + time : time
+    }
+
+    private func insertionLine(for time: String) -> Int? {
+        // Preserve manual ordering and never split an existing item's subtree.
+        for (block, _) in Self.checklistBlocks(in: markdownSource) where Self.indentation(of: block.raw).isEmpty {
+            if let start = Self.leadingTime(in: block.text), start > time { return block.id }
+        }
+        return nil
+    }
+
+    mutating func transferChecklistItem(_ id: UUID, to destination: inout Self, matchTime: Bool = false) -> Bool {
         var sourceLines = editableLines
         guard let block = markdownBlock(for: id, in: sourceLines) else { return false }
         let end = Self.detailEnd(after: block, lines: sourceLines.map(\.text))
@@ -167,10 +276,14 @@ extension Trip.Day {
                 destinationLines[index].id = UUID()
             }
         }
-        if let last = destinationLines.last, !last.text.isEmpty {
-            destinationLines.append(.init(text: "", id: nil))
+        if matchTime, let time = Self.leadingTime(in: block.text), let line = destination.insertionLine(for: time) {
+            destinationLines.insert(contentsOf: subtree, at: line)
+        } else {
+            if let last = destinationLines.last, !last.text.isEmpty {
+                destinationLines.append(.init(text: "", id: nil))
+            }
+            destinationLines.append(contentsOf: subtree)
         }
-        destinationLines.append(contentsOf: subtree)
         sourceLines.removeSubrange(range)
 
         var revisedSource = self
@@ -414,13 +527,12 @@ extension Trip.Day {
         let end = Self.detailEnd(after: owner, lines: lines)
         var paragraphs: [Int: String] = [:]
         var insertion = end
-        var nestedEnd = owner.lines.upperBound
-        for block in blocks where block.id > owner.id && block.id < end && block.id >= nestedEnd {
+        for block in blocks where block.id > owner.id && block.id < end {
             if case .checklist = block.kind {
                 insertion = min(insertion, block.id)
-                nestedEnd = Self.detailEnd(after: block, lines: lines)
             } else if block.kind == .paragraph {
-                for index in block.lines where index < end {
+                // One paragraph can contain both a child's detail and a dedented parent resource.
+                for index in block.lines where item.directDetailLines.contains(index) {
                     let line = MarkdownParagraphLayout.split(lines[index]).text.trimmingCharacters(in: .whitespaces)
                     paragraphs[index] = line
                 }

@@ -5,7 +5,7 @@ public enum AIEngine: String, Sendable, Codable, CaseIterable {
 }
 
 public enum AIFeature: String, Sendable, Codable, CaseIterable {
-    case meetings, voice, formatting, proofreading
+    case meetings, voice, formatting, proofreading, tripDirections
 }
 
 /// Device-specific choices. A single persisted value prevents partial mode changes.
@@ -31,6 +31,7 @@ public struct ProcessingPlan: Codable, Equatable, Sendable {
         plan.set(cloudMeetings ? .openAI : .system, for: .meetings)
         // A pre-existing key doesn't opt an editor document into a new cloud feature.
         plan.set(.system, for: .proofreading)
+        plan.set(.system, for: .tripDirections)
         return plan
     }
 }

@@ -9,6 +9,7 @@ struct NotrailTripWidgets: WidgetBundle {
         TripPlanWidget()
         TripBookingWidget()
         NoteChecklistWidget()
+        if #available(macOS 27.3, *) { TicketLiveActivity() }
         #if os(iOS)
         MeetingRecordingLiveActivity()
         #endif

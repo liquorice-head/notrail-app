@@ -18,8 +18,11 @@ struct TripTimeline: View {
         let place: (Int, Int) -> Bool
     }
     var reordering: Reordering?
+    var ticketNote: Note?
+    var content: Trip.TimelineContent?
     var bookingDocuments: [Trip.BookingDocumentItem] = []
     var toggleBookingDocument: ((Trip.BookingDocumentItem) -> Void)? = nil
+    var openDirections: ((MarkdownBlock) -> Void)?
     @State private var dropTarget: Int?
     @State private var coordinates: Trip.Coordinate?
     @Environment(LibraryModel.self) private var library
@@ -62,36 +65,32 @@ struct TripTimeline: View {
 
     private var sections: [Section] {
         var result: [Section] = []
-        for block in MarkdownBlock.parse(source) {
-            if case .checklist(let done) = block.kind {
-                let item = Item(task: block, done: done)
+        let timeline = content ?? Trip.TimelineContent(blocks: MarkdownBlock.parse(source), bookingDocuments: bookingDocuments)
+        for entry in timeline.entries {
+            if let task = entry.task, case .checklist(let done) = task.kind {
+                let item = Item(task: task, done: done, details: entry.details)
                 if case .checklist(let rows) = result.last {
                     result[result.count - 1] = .checklist(rows + [.task(item)])
                 } else {
                     result.append(.checklist([.task(item)]))
                 }
-            } else if block.raw.first?.isWhitespace == true, case .checklist(var rows) = result.last,
-                      case .task(var item) = rows.last {
-                item.details.append(block)
-                rows[rows.count - 1] = .task(item)
-                result[result.count - 1] = .checklist(rows)
             } else if case .prose(let blocks) = result.last {
-                result[result.count - 1] = .prose(blocks + [block])
+                result[result.count - 1] = .prose(blocks + entry.details)
             } else {
-                result.append(.prose([block]))
+                result.append(.prose(entry.details))
             }
         }
-        return mergingBookingDocuments(into: result)
+        return mergingBookingDocuments(timeline.bookingDocuments, into: result)
     }
 
-    private func mergingBookingDocuments(into sections: [Section]) -> [Section] {
+    private func mergingBookingDocuments(_ bookingDocuments: [Trip.BookingDocumentItem], into sections: [Section]) -> [Section] {
         guard !bookingDocuments.isEmpty else { return sections }
         var pending = bookingDocuments[...]
         var result = sections.map { section -> Section in
             guard case .checklist(let rows) = section else { return section }
             var merged: [Row] = []
             for row in rows {
-                if let item = row.topLevelTask, let time = leadingTime(in: item) {
+                if let item = row.topLevelTask, let time = Trip.Day.leadingTime(in: item.task.text) {
                     while let document = pending.first, let documentTime = document.time, documentTime < time {
                         merged.append(.bookingDocument(document))
                         pending.removeFirst()
@@ -110,12 +109,6 @@ struct TripTimeline: View {
             }
         }
         return result
-    }
-
-    private func leadingTime(in item: Item) -> String? {
-        let title = String(inlineMarkdown(item.task.text).characters).trimmingCharacters(in: .whitespaces)
-        guard let clock = title.prefixMatch(of: #/(?:[01][0-9]|2[0-3]):[0-5][0-9](?![0-9])/#) else { return nil }
-        return String(title[clock.range])
     }
 
     var body: some View {
@@ -244,7 +237,7 @@ struct TripTimeline: View {
             }
 
             if !item.details.isEmpty {
-                details(item.details)
+                details(item.details, task: item.task)
                     .padding(.leading, reordering == nil && (openTask != nil || editTask != nil) ? 44 : 36)
             }
         }
@@ -295,6 +288,9 @@ struct TripTimeline: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityHint("Open attachment")
+                .contextMenu {
+                    TicketActivityCommands(note: ticketNote, fileID: document.attachmentID, bookingID: document.bookingID)
+                }
                 .accessibilityIdentifier("trip-booking-document-open-\(document.id.uuidString)")
             } else {
                 title
@@ -381,8 +377,8 @@ struct TripTimeline: View {
             }
     }
 
-    private func details(_ blocks: [MarkdownBlock]) -> some View {
-        let rows = detailRows(blocks)
+    private func details(_ blocks: [MarkdownBlock], task: MarkdownBlock? = nil) -> some View {
+        let rows = detailRows(blocks, task: task)
         return VStack(alignment: .leading, spacing: 7) {
             ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                 switch row {
@@ -394,24 +390,32 @@ struct TripTimeline: View {
         }
     }
 
-    private func detailRows(_ blocks: [MarkdownBlock]) -> [Detail] {
+    private func detailRows(_ blocks: [MarkdownBlock], task: MarkdownBlock?) -> [Detail] {
         var rows: [Detail] = []
+        func appendResource(_ resource: Resource) {
+            if case .resources(let previous) = rows.last {
+                rows[rows.count - 1] = .resources(previous + [resource])
+            } else {
+                rows.append(.resources([resource]))
+            }
+        }
+        let display = task != nil && openDirections != nil ? Trip.Directions.displayRoute(in: blocks) : nil
         for block in blocks {
+            if block.kind == .code, block.id == display?.line { continue }
             guard block.kind == .paragraph else {
                 rows.append(.block(block))
                 continue
             }
             for line in block.text.components(separatedBy: "\n") {
                 if let resource = resource(line) {
-                    if case .resources(let previous) = rows.last {
-                        rows[rows.count - 1] = .resources(previous + [resource])
-                    } else {
-                        rows.append(.resources([resource]))
-                    }
+                    appendResource(resource)
                 } else {
                     rows.append(.line(line))
                 }
             }
+        }
+        if let task, let display {
+            appendResource(.directions(display.route.journey, task))
         }
         return rows
     }
@@ -456,6 +460,14 @@ struct TripTimeline: View {
             }
             .buttonStyle(.plain)
             .accessibilityHint("Open attachment")
+            .contextMenu { TicketActivityCommands(note: ticketNote, fileID: attachment.id) }
+        case .directions(let title, let task):
+            Button { openDirections?(task) } label: {
+                chip(title.isEmpty ? locale.localized("Getting There") : title, icon: "tram.fill")
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Getting There")
+            .accessibilityIdentifier("directions-chip")
         case .link(let title, let url):
             if let id = NoteInternalLink.noteID(in: url) {
                 let name = library.record(id)?.displayTitle(in: locale) ?? title
@@ -517,6 +529,7 @@ struct TripTimeline: View {
     }
 
     private enum Resource {
+        case directions(String, MarkdownBlock)
         case file(String, Attachment)
         case link(String, URL)
         case coordinates(String, Trip.Coordinate)

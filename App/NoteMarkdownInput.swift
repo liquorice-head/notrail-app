@@ -1,5 +1,11 @@
 import Foundation
 
+/// Read the full displayed source on demand, including pending composition
+/// and the exact generated dates visible before an autosave refresh.
+@MainActor final class NoteMarkdownSource {
+    var read: () -> String? = { nil }
+}
+
 /// The native editor can still show the previous generated date when a save
 /// finishes. Keep the source that was actually on screen before the edit.
 struct NoteMarkdownInput {

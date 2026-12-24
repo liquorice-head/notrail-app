@@ -157,9 +157,20 @@ enum AppSurfacePalette: Equatable {
         return .named(palette, contrastBackdrop: rgb)
     }
 
-    func editingAccent(_ override: Color?, on background: LibraryBackground?) -> Color? {
-        let accent = override ?? tint
-        guard let rgb = background?.backdropRGB, let scheme = background?.contentColorScheme else { return accent }
+    func editingAccent(_ override: Color?, on background: LibraryBackground?, dark: Bool) -> Color? {
+        guard let rgb = background?.backdropRGB, let scheme = background?.contentColorScheme else {
+            return windowAccent(override, dark: dark)
+        }
+        return resolvedAccent(override ?? tint, on: rgb, scheme: scheme)
+    }
+
+    func windowAccent(_ override: Color?, dark: Bool) -> Color? {
+        guard let override else { return tint }
+        let base = colors?.workspace ?? (dark ? 0 : 0xFFFFFF)
+        return resolvedAccent(override, on: base, scheme: dark ? .dark : .light)
+    }
+
+    private func resolvedAccent(_ accent: Color?, on rgb: UInt32, scheme: ColorScheme) -> Color? {
         var environment = EnvironmentValues()
         environment.colorScheme = scheme
         let resolved = (accent ?? .accentColor).resolve(in: environment)
@@ -223,10 +234,11 @@ private struct AppSurfaceTheme: ViewModifier {
         // Resolve the window theme before personalized backgrounds adjust contrast locally.
         let dark = theme == .dark || (theme == .system && colorScheme == .dark)
         let surfaces = dark ? darkAppearance.palette : lightAppearance.palette
+        let visibleAccent = surfaces.windowAccent(accent, dark: dark)
         return content
             .environment(\.appSurfacePalette, surfaces)
-            .tint(accent ?? surfaces.tint)
-            .accentColor(accent ?? surfaces.tint)
+            .tint(visibleAccent)
+            .accentColor(visibleAccent)
     }
 }
 

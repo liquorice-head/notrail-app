@@ -76,6 +76,7 @@ struct KanbanView<TagRow: View>: View {
                             .padding(.horizontal, 22)
                             .padding(.bottom, 20)
                         }
+                        .defaultScrollAnchor(.topLeading, for: .alignment)
                     }
                 }
             }

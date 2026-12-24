@@ -8,6 +8,7 @@ struct TripFocusedItem: View {
     @Environment(\.locale) private var locale
     @State private var preview: URL?
     @State private var editing: EditingItem?
+    @State private var directions: TripDirectionsSession?
 
     private struct EditingItem: Identifiable {
         let day: Trip.Day
@@ -27,16 +28,19 @@ struct TripFocusedItem: View {
         NavigationStack {
             ScrollView {
                 let blocks = day.map { MarkdownBlock.parse($0.markdownSource) } ?? []
-                if let item, let task = blocks.first(where: { $0.id == item.line }) {
-                    let title = task.raw.trimmingCharacters(in: .whitespaces)
-                    let source = ([title] + item.detailLines.map { $0.isEmpty ? "" : "  " + $0 }).joined(separator: "\n")
+                if let day, let item, let task = blocks.first(where: { $0.id == item.line }) {
+                    let lines = day.markdownSource.components(separatedBy: "\n")
+                    let source = lines[item.line...(item.line + item.detailLines.count)].joined(separator: "\n")
                     TripTimeline(source: source, attachments: current.attachments, accent: accent,
                                  toggle: current.isActive ? { tapped in
                         if let original = blocks.first(where: { $0.id == task.id + tapped.id }), case .checklist = original.kind {
                             toggle(original)
                         }
                     } : nil,
-                                 openAttachment: openAttachment, dismissBeforeOpeningNote: { dismiss() }, showsConnector: false)
+                                 openAttachment: openAttachment, dismissBeforeOpeningNote: { dismiss() }, showsConnector: false,
+                                 ticketNote: current, openDirections: {
+                        directions = TripDirectionsSession(note: current, location: request.source, line: item.line + $0.id)
+                    })
                         .padding(20)
                 } else {
                     ContentUnavailableView("Item Unavailable", systemImage: "checklist")
@@ -58,8 +62,11 @@ struct TripFocusedItem: View {
                     }
                 }
             }
+            .sheet(item: $directions) { session in
+                session.editor(library: library).tint(accent)
+            }
             .sheet(item: $editing) { editing in
-                TripItemEditor(item: editing.item, day: editing.day, attachments: editing.attachments) { change in
+                TripItemEditor(item: editing.item, day: editing.day, location: request.source, attachments: editing.attachments) { change in
                     let draft = TripDayDraft(id: .init(trip: note.id, location: request.source), day: editing.day)
                     let updated = try draft.apply(change, to: editing.item.id)
                     draft.install(updated)

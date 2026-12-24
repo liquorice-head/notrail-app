@@ -44,6 +44,22 @@ public struct AppThemePalette: Identifiable, Equatable, Sendable {
         contrast(accent, background) >= 3 ? accent : contrastingMonochrome(on: background)
     }
 
+    /// Blend toward the more legible endpoint only when the original text color needs it.
+    public static func readableAccent(_ accent: UInt32, on background: UInt32) -> UInt32 {
+        if contrast(accent, background) >= 4.5 { return accent }
+        let endpoint = contrastingMonochrome(on: background)
+        for step in 1...100 {
+            func channel(_ shift: UInt32) -> UInt32 {
+                let from = Double(accent >> shift & 255)
+                let to = Double(endpoint >> shift & 255)
+                return UInt32((from + (to - from) * Double(step) / 100).rounded())
+            }
+            let adjusted = channel(16) << 16 | channel(8) << 8 | channel(0)
+            if contrast(adjusted, background) >= 4.5 { return adjusted }
+        }
+        return endpoint
+    }
+
     private static func contrast(_ foreground: UInt32, _ background: UInt32) -> Double {
         func luminance(_ color: UInt32) -> Double {
             func component(_ shift: UInt32) -> Double {

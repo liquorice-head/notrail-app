@@ -284,14 +284,27 @@ struct SettingsActionRow: View {
     var body: some View {
         Button(action: action) {
             HStack {
-                Text(title)
-                    .layoutPriority(1)
-                Spacer()
                 if let value {
-                    Text(verbatim: value)
-                        .foregroundStyle(.secondary)
+                    ViewThatFits(in: .horizontal) {
+                        HStack {
+                            Text(title)
+                            Spacer()
+                            Text(verbatim: value).foregroundStyle(.secondary)
+                        }
                         .lineLimit(1)
-                        .truncationMode(.head)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(title)
+                            Text(verbatim: value)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                                .truncationMode(.head)
+                        }
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                } else {
+                    Text(title)
+                    Spacer()
                 }
                 Image(systemName: "chevron.right")
                     .font(.caption)
