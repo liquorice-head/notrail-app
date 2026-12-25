@@ -31,6 +31,49 @@ public enum NoteAttachmentReference {
             [ \t]*\)
             /#
         var matches: [Match] = []
+        scanLinks(in: source) { start, label, next in
+            guard let match = source[next...].prefixMatch(of: destination),
+                  let uuid = match.bracketed ?? match.plain, let id = UUID(uuidString: String(uuid)) else { return nil }
+            matches.append(Match(id: id, range: start..<match.range.upperBound, label: label))
+            return match.range.upperBound
+        }
+        return matches.sorted { $0.range.lowerBound < $1.range.lowerBound }
+    }
+
+    /// Relative file destinations in Markdown text only. The importer checks
+    /// the resolved path against its selected directory before reading bytes.
+    public static func relativeFilePaths(in markdown: String) -> [String] {
+        // Prefer the standard destination and optional title. Accept legacy
+        // unbracketed filenames with spaces only when that grammar fails.
+        let destination = #/
+            \(\h*
+            (?: <(?<bracketed>[^<>\r\n]+)>
+              | (?<plain>(?:[^()<>\s]|\([^()\r\n]*\))+)
+              | (?<legacy>[^()<>"\r\n]+?)
+            )
+            (?: \h+ (?: "(?:\\.|[^"\\\n])*" | '(?:\\.|[^'\\\n])*' | \((?:\\.|[^()\\\n])*\) ) )?
+            \h*\)
+            /#
+        var paths: [String] = []
+        for block in MarkdownBlock.parse(markdown) where block.kind != .code {
+            let source = block.text
+            guard source.contains("](") else { continue }
+            scanLinks(in: source) { _, _, next in
+                guard let match = source[next...].prefixMatch(of: destination),
+                      let target = match.bracketed ?? match.plain ?? match.legacy else { return nil }
+                let path = String(target)
+                let decoded = path.removingPercentEncoding ?? path
+                if !decoded.hasPrefix("/"), !decoded.contains("\0"), URL(string: decoded)?.scheme == nil {
+                    paths.append(decoded)
+                }
+                return match.range.upperBound
+            }
+        }
+        return paths
+    }
+
+    private static func scanLinks(in source: String,
+                                  visit: (String.Index, Range<String.Index>, String.Index) -> String.Index?) {
         var brackets: [(opening: String.Index, labelStart: String.Index)] = []
         var index = source.startIndex
         while index < source.endIndex {
@@ -50,11 +93,8 @@ public enum NoteAttachmentReference {
                 index = next
             case "]":
                 let opening = brackets.popLast()
-                if let opening, let match = source[next...].prefixMatch(of: destination),
-                   let uuid = match.bracketed ?? match.plain, let id = UUID(uuidString: String(uuid)) {
-                    matches.append(Match(id: id, range: opening.opening..<match.range.upperBound,
-                                         label: opening.labelStart..<index))
-                    index = match.range.upperBound
+                if let opening, let end = visit(opening.opening, opening.labelStart..<index, next) {
+                    index = end
                 } else {
                     index = next
                 }
@@ -62,7 +102,6 @@ public enum NoteAttachmentReference {
                 index = next
             }
         }
-        return matches.sorted { $0.range.lowerBound < $1.range.lowerBound }
     }
 
     private static func endOfCodeSpan(in source: String, after opening: String.Index, width: Int) -> String.Index? {

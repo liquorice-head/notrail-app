@@ -9,7 +9,7 @@ extension MeetingRecovery {
     /// Use a finished render on retries. Re-encoding after a crash between
     /// attachment and note writes could otherwise produce different bytes.
     func finalize() throws -> URL {
-        if FileManager.default.fileExists(atPath: audioURL.path) { return audioURL }
+        if Self.hasUsableAudio(audioURL) { return audioURL }
         #if os(macOS)
         if isCall, try hasRemoteSignal() {
             let start = timing
@@ -38,7 +38,7 @@ extension MeetingRecovery {
                                                           language: recording.language, body: body)
                 guard let note = library.record(id),
                       let attachment = note.attachments.first(where: { $0.id == id }),
-                      FileManager.default.fileExists(atPath: library.disk.attachmentURL(attachment).path) else { continue }
+                      Self.hasUsableAudio(library.disk.attachmentURL(attachment)) else { continue }
                 if let draft = note.voiceRecordings?.first(where: { $0.attachmentID == id && $0.stage == .recorded }) {
                     library.beginMeetingTranscription(note: note, draft: draft, forceLocal: true)
                 }

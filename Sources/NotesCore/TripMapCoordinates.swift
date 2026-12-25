@@ -97,7 +97,7 @@ private extension URLComponents {
         if let data = segments.last(where: { $0.hasPrefix("data=") }) ?? mapValue("data"),
            let point = googlePlacePoint(data) { return point }
         // The map camera can be far from the result of a search or a named place.
-        guard search == nil, action != "search", action != "place" else { return nil }
+        guard search == nil, mapValue("ftid") == nil, action != "search", action != "place" else { return nil }
         if let center = mapPoint(mapValue("center")) { return center }
         guard let camera = segments.first(where: { $0.hasPrefix("@") }) else { return nil }
         return mapPoint(String(camera.dropFirst()), allowsSuffix: true)

@@ -2,7 +2,7 @@ import NotesCore
 import SwiftUI
 
 extension ActivityPalette {
-    @MainActor static func make(_ appearance: LibraryAppearance) -> Self {
+    @MainActor static func make(_ appearance: LibraryAppearance, systemDark: Bool) -> Self {
         let override = Palette.color(appearance.accent)
         func variant(dark: Bool) -> Variant {
             let choice = dark ? appearance.darkAppearance : appearance.lightAppearance
@@ -21,7 +21,9 @@ extension ActivityPalette {
                            accent: rgb(override ?? surfaces.tint ?? .accentColor))
         }
         let theme = AppTheme(rawValue: appearance.theme) ?? .system
-        return Self(primary: variant(dark: theme == .dark),
-                    dark: theme == .system ? variant(dark: true) : nil)
+        // The Lock Screen can use a dark material even while the app is light.
+        // Resolve System at the window, before item-specific theme overrides.
+        let dark = theme == .dark || (theme == .system && systemDark)
+        return Self(primary: variant(dark: dark), dark: nil)
     }
 }

@@ -1,6 +1,15 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Restore Missing Items": {"extractionState": "manual", "localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Восстановить недостающие объекты"}}}},
+    "Missing Attachments": {"extractionState": "manual", "localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Отсутствующие вложения"}}}},
+    "Save this day and move the item?": {"extractionState": "manual", "localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Сохранить день и перенести пункт?"}}}},
+    "Outside trip dates": {"extractionState": "manual", "localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Вне дат поездки"}}}},
+    "Drag to reorder": {"extractionState": "manual", "localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Перетащите для изменения порядка"}}}},
+    "From PDF": {"extractionState": "manual", "localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Из PDF"}}}},
+    "No details found in PDF": {"extractionState": "manual", "localizations": {"ru": {"stringUnit": {"state": "translated", "value": "В PDF не найдены данные"}}}},
+    "Read PDF": {"extractionState": "manual", "localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Распознать PDF"}}}},
+    "Hide for 24 Hours": {"extractionState": "manual", "localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Скрыть на 24 часа"}}}},
     "Day and Trip Actions": {"extractionState": "manual", "localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Действия с днём и поездкой"}}}},
     "Add\nItem": {"extractionState": "manual", "localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Добавить\nпункт"}}}},
     "Scheduled starts: %lld": {"extractionState": "manual", "localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Запланировано по времени: %lld"}}}},

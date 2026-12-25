@@ -342,8 +342,8 @@ private struct ShareCaptureView: View {
         error = nil
         do {
             let coordinate: Trip.Coordinate?
-            if !isBooking, let shortMap = links.first(where: TripMapShareLink.isShortURL) {
-                coordinate = await TripMapShareLink.coordinate(from: shortMap)
+            if !isBooking, let sharedMap = links.first(where: TripMapShareLink.needsLookup) {
+                coordinate = await TripMapShareLink.coordinate(from: sharedMap)
             } else {
                 coordinate = nil
             }

@@ -278,7 +278,7 @@ final class MeetingRecordingSession {
             guard let note = library.record(savedID),
                   let attachment = note.attachments.first(where: { $0.id == id }) else { throw VoiceFailure.saving }
             let stored = library.disk.attachmentURL(attachment)
-            guard stored != audioURL, FileManager.default.fileExists(atPath: stored.path) else { throw VoiceFailure.saving }
+            guard stored != audioURL, MeetingRecovery.hasUsableAudio(stored) else { throw VoiceFailure.saving }
             if let draft = note.voiceRecordings?.first(where: { $0.attachmentID == id }) {
                 library.beginMeetingTranscription(note: note, draft: draft, forceLocal: !cloudAllowedAtStart)
             }
@@ -346,26 +346,34 @@ final class MeetingRecordingSession {
         do {
             guard ActivityAuthorizationInfo().areActivitiesEnabled else { throw VoiceFailure.recording }
             let live = try Activity.request(attributes: attributes,
-                content: .init(state: .init(timerOrigin: timestamp), staleDate: nil), pushType: nil)
+                content: .init(state: .init(timerOrigin: timestamp, palette: recordingPalette), staleDate: nil), pushType: nil)
             activity = live
             let identifier = live.id
             activityWave = Task.detached(priority: .utility) { [weak self] in
                 var lastStep = 0
+                var lastPalette = await self?.recordingPalette
                 while !Task.isCancelled {
                     do { try await Task.sleep(for: .milliseconds(1550)) }
                     catch { return }
                     guard let step = await self?.waveLevel(),
                           let live = Activity<MeetingRecordingActivityAttributes>.activities.first(where: { $0.id == identifier }),
                           live.activityState == .active else { return }
-                    guard step != lastStep else { continue }
+                    let palette = await self?.recordingPalette
+                    guard step != lastStep || palette != lastPalette else { continue }
+                    lastPalette = palette
                     lastStep = step
-                    await live.update(.init(state: .init(timerOrigin: timestamp, waveStep: step), staleDate: nil))
+                    await live.update(.init(state: .init(timerOrigin: timestamp, waveStep: step, palette: palette), staleDate: nil))
                 }
             }
         } catch {
             activityWarning = AppLocalization.text("Live Activity unavailable. Recording continues.")
             warning = activityWarning
         }
+    }
+
+    private var recordingPalette: ActivityPalette? {
+        guard let library else { return nil }
+        return ActivityPalette.make(library.appearance, systemDark: library.activitySystemDark)
     }
 
     private func waveLevel() -> Int? {

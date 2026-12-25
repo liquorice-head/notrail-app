@@ -17,7 +17,7 @@ public struct MarkdownTable: Equatable, Sendable {
 
     public init?(block: MarkdownBlock) {
         guard block.kind == .table else { return nil }
-        let lines = block.raw.components(separatedBy: "\n").map(Self.splitRow)
+        let lines = block.text.components(separatedBy: "\n").map(Self.splitRow)
         guard lines.count >= 2 else { return nil }
         let width = lines.map(\.count).max() ?? 0
         sourceCells = ([lines[0]] + lines.dropFirst(2)).map { row in

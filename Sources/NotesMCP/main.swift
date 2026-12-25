@@ -62,6 +62,7 @@ func allowsWrites() -> Bool {
 
 enum ToolFailure: LocalizedError {
     case invalidArguments, invalidAttachment, invalidPDF, unavailable, conflict
+    case outsideTripDates([String])
     var errorDescription: String? {
         switch self {
         case .invalidArguments: "The tool arguments are invalid."
@@ -69,6 +70,8 @@ enum ToolFailure: LocalizedError {
         case .invalidPDF: "The attachment must be a readable local PDF file."
         case .unavailable: "The note or operation is unavailable."
         case .conflict: "The note changed. Read it again before updating."
+        case .outsideTripDates(let days):
+            "Plans or bookings would be hidden on \(days.joined(separator: ", ")). Confirm with the user before retrying with confirm_outside_dates set to true."
         }
     }
 }

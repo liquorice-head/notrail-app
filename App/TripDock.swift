@@ -125,6 +125,13 @@ struct PhoneTripDock<Voice: View, Compose: View>: View {
                            removal: change.animation(.easeOut(duration: 0.11)))
     }
 
+    private var tabsTransition: AnyTransition {
+        if reduce { return .identity }
+        let change = AnyTransition.opacity.combined(with: .scale(scale: 0.965, anchor: .bottom))
+        return .asymmetric(insertion: change.animation(.easeOut(duration: 0.2).delay(0.17)),
+                           removal: change.animation(.easeIn(duration: 0.15)))
+    }
+
     @ViewBuilder private func addAction(_ state: TripDockState) -> some View {
         if state.tab == .bookings {
             Menu {
@@ -180,35 +187,38 @@ struct PhoneTripDock<Voice: View, Compose: View>: View {
     }
 
     private var libraryControls: some View {
-        let fade = reduce ? nil : Animation.easeOut(duration: 0.10).delay(trip ? 0 : 0.15)
+        // After a sustained visit the empty glass container has been removed.
+        // Mount it in its merged geometry before animating back to the library.
+        let merged = trip || (!librarySurfaceVisible && !reduce)
+        let fade = reduce ? nil : Animation.easeOut(duration: 0.10).delay(merged ? 0 : 0.15)
         return GlassEffectContainer(spacing: 10) {
-            HStack(spacing: trip ? -14 : 15) {
+            HStack(spacing: merged ? -14 : 15) {
                 // Keep the glass surfaces alive for the morph, but remove the underlying
                 // UIKit microphone and search field from hit testing and accessibility.
                 ZStack {
-                    if !trip { search.transition(.opacity) }
+                    if !merged { search.transition(.opacity) }
                 }
-                .animation(fade, value: trip)
-                .frame(maxWidth: .infinity, minHeight: trip ? 62 : 50)
+                .animation(fade, value: merged)
+                .frame(maxWidth: .infinity, minHeight: merged ? 62 : 50)
                 .glassEffect(.regular, in: .capsule)
                 if showsVoice {
                     ZStack {
-                        if !trip { voice().transition(.opacity) }
+                        if !merged { voice().transition(.opacity) }
                     }
-                    .animation(fade, value: trip)
-                    .frame(width: trip ? 60 : 50, height: trip ? 62 : 50)
+                    .animation(fade, value: merged)
+                    .frame(width: merged ? 60 : 50, height: merged ? 62 : 50)
                     .glassEffect(.regular.interactive(), in: .capsule)
                 }
             }
-            .padding(.leading, trip ? 21 : 20)
-            .padding(.trailing, trip ? 21 : 0)
-            .padding(.bottom, trip ? 21 : 22)
+            .padding(.leading, merged ? 21 : 20)
+            .padding(.trailing, merged ? 21 : 0)
+            .padding(.bottom, merged ? 21 : 22)
         }
-        .animation(reduce ? nil : .smooth(duration: 0.36), value: trip)
-        .opacity(trip ? 0 : 1)
-        .animation(reduce ? nil : .easeInOut(duration: 0.12).delay(trip ? 0.24 : 0), value: trip)
-        .allowsHitTesting(!trip)
-        .accessibilityHidden(trip)
+        .animation(reduce ? nil : .smooth(duration: 0.36), value: merged)
+        .opacity(merged ? 0 : 1)
+        .animation(reduce ? nil : .easeInOut(duration: 0.12).delay(merged ? 0.24 : 0), value: merged)
+        .allowsHitTesting(!merged)
+        .accessibilityHidden(merged)
     }
 
     var body: some View {
@@ -216,7 +226,7 @@ struct PhoneTripDock<Voice: View, Compose: View>: View {
         HStack(alignment: .bottom, spacing: trip ? -10 : 15) {
             ZStack(alignment: .bottom) {
                 if !trip || librarySurfaceVisible {
-                    libraryControls
+                    libraryControls.transition(.identity)
                 }
                 if let state {
                     PhoneTripTabs(state: state)
@@ -224,8 +234,7 @@ struct PhoneTripDock<Voice: View, Compose: View>: View {
                         .frame(height: 85)
                         .contentShape(.rect)
                         .zIndex(1)
-                        .transition(reduce ? .identity : .opacity.combined(with: .scale(scale: 0.965, anchor: .bottom))
-                            .animation(.easeOut(duration: 0.2).delay(0.17)))
+                        .transition(tabsTransition)
                 }
             }
             if state?.canAdd != false {
@@ -257,7 +266,10 @@ struct PhoneTripDock<Voice: View, Compose: View>: View {
             if trip && !reduce {
                 do { try await Task.sleep(for: .milliseconds(380)) }
                 catch { return }
+            } else if !trip && !librarySurfaceVisible && !reduce {
+                await Task.yield()
             }
+            guard !Task.isCancelled else { return }
             librarySurfaceVisible = !trip
         }
         .allowsHitTesting(!hidden)

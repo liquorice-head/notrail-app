@@ -3,7 +3,7 @@ import Foundation
 /// Rich inline markup is retained in the document, but never shown in summaries.
 public enum MarkdownPlainText {
     private static let breaksPattern = try! NSRegularExpression(pattern: #"(?is)<\s*br\b[^>]*>"#)
-    private static let tagsPattern = try! NSRegularExpression(pattern: #"(?is)</?\s*(?:span|font|strong|em|u|s|strike|b|i|mark|a|code|sup|sub)\b[^>]*>"#)
+    private static let tagsPattern = try! NSRegularExpression(pattern: #"(?is)</?\s*(?:span|font|strong|em|u|s|del|strike|b|i|mark|a|code|sup|sub)\b[^>]*>"#)
     private static let anchorsPattern = try! NSRegularExpression(pattern: #"(?is)<a\s+href\s*=\s*(["'])(.*?)\1\s*>"#)
 
     public static func inline(_ source: String) -> String {

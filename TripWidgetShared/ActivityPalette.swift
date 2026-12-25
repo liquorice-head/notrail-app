@@ -2,8 +2,8 @@ import NotesCore
 import SwiftUI
 import WidgetKit
 
-/// Store both variants only in System mode. The extension can then redraw
-/// without waiting for another update from the foreground app.
+/// New activities receive the resolved window palette. Keep the optional dark
+/// variant for decoding activities already running during an upgrade.
 struct ActivityPalette: Codable, Hashable, Sendable {
     struct Variant: Codable, Hashable, Sendable {
         let background: UInt32

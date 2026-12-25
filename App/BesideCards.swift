@@ -67,23 +67,44 @@ struct BesideCards: View {
                 let row = Array(items.dropFirst(start).prefix(columns))
                 HStack(spacing: compact ? 6 : 8) {
                     ForEach(row) { note in
-                        Button {
-                            open(note)
-                        } label: {
-                            card(note, wide: row.count == 1)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(Text(verbatim: note.displayTitle(in: locale)))
-                        .accessibilityIdentifier(note.trip == nil ? "library-now-note" : "library-beside-trip")
-                        .contextMenu {
-                            if note.trip == nil { LinkedNoteActivityCommands(noteID: note.id) }
-                        }
+                        suggestionButton(note, wide: row.count == 1)
+                            .accessibilityLabel(Text(verbatim: note.displayTitle(in: locale)))
+                            .accessibilityIdentifier(note.trip == nil ? "library-now-note" : "library-now-trip")
                     }
                 }
                 .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(.vertical, compact ? 6 : 9)
+    }
+
+    @ViewBuilder private func suggestionButton(_ note: Note, wide: Bool) -> some View {
+        #if os(iOS)
+        // A List owns context menus at row level. Each card needs its own menu
+        // so long-pressing any card targets the same note as a regular tap.
+        Menu {
+            Section {
+                commands(for: note)
+            } header: {
+                Text(verbatim: note.displayTitle(in: locale))
+            }
+        } label: {
+            card(note, wide: wide)
+        } primaryAction: {
+            open(note)
+        }
+        .menuIndicator(.hidden)
+        .buttonStyle(.plain)
+        #else
+        Button { open(note) } label: { card(note, wide: wide) }
+            .buttonStyle(.plain)
+            .contextMenu { commands(for: note) }
+        #endif
+    }
+
+    @ViewBuilder private func commands(for note: Note) -> some View {
+        if note.trip == nil { LinkedNoteActivityCommands(noteID: note.id) }
+        HideNowSuggestion(suggestion: .note(note.id))
     }
 
     private enum Kind {
@@ -223,5 +244,17 @@ private struct BesideWaveform: View {
                 guard !Task.isCancelled else { return }
                 peaks = levels
             }
+    }
+}
+
+struct HideNowSuggestion: View {
+    @Environment(LibraryModel.self) private var library
+    let suggestion: NoteSuggestionHistory.Suggestion
+
+    var body: some View {
+        Button("Hide for 24 Hours", systemImage: "eye.slash") {
+            library.suggestions.hide(suggestion)
+        }
+        .accessibilityIdentifier("library-now-hide")
     }
 }

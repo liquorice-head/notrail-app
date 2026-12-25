@@ -8,8 +8,12 @@ public enum TripMapShareLink {
         Provider(shortURL: url) != nil
     }
 
+    public static func needsLookup(_ url: URL) -> Bool {
+        isShortURL(url) || (GooglePlace(url) != nil && Trip.Coordinate(mapURL: url) == nil)
+    }
+
     public static func coordinate(from url: URL) async -> Trip.Coordinate? {
-        guard isShortURL(url), !Task.isCancelled else { return nil }
+        guard needsLookup(url), !Task.isCancelled else { return nil }
         let configuration = URLSessionConfiguration.ephemeral
         configuration.urlCache = nil
         configuration.urlCredentialStorage = nil
@@ -23,14 +27,27 @@ public enum TripMapShareLink {
 
         return await withTaskGroup(of: Trip.Coordinate?.self) { group in
             group.addTask {
-                await coordinate(from: url) { source in
+                await resolve(url) { source, readPage in
                     let request = URLRequest(url: source, cachePolicy: .reloadIgnoringLocalCacheData,
                                              timeoutInterval: requestTimeout)
                     guard let (bytes, response) = try? await session.bytes(for: request, delegate: StopRedirects()) else {
                         return nil
                     }
-                    bytes.task.cancel()
-                    return response as? HTTPURLResponse
+                    defer { bytes.task.cancel() }
+                    guard let http = response as? HTTPURLResponse else { return nil }
+                    guard readPage, http.statusCode == 200, http.mimeType == "text/html" else {
+                        return (http, nil)
+                    }
+                    let limit = 128 * 1024
+                    guard http.expectedContentLength <= limit else { return nil }
+                    var data = Data()
+                    do {
+                        for try await byte in bytes {
+                            guard data.count < limit, !Task.isCancelled else { return nil }
+                            data.append(byte)
+                        }
+                    } catch { return nil }
+                    return (http, String(data: data, encoding: .utf8))
                 }
             }
             group.addTask {
@@ -44,17 +61,64 @@ public enum TripMapShareLink {
     }
 
     static func coordinate(from url: URL, responseFor: (URL) async -> HTTPURLResponse?) async -> Trip.Coordinate? {
-        guard let provider = Provider(shortURL: url) else { return nil }
-        var source = url
+        await resolve(url) { source, _ in
+            guard let response = await responseFor(source) else { return nil }
+            return (response, nil)
+        }
+    }
+
+    // A shared place often contains only a feature ID. The map viewport can be in a
+    // completely different city. Accept only the marker carrying that exact ID.
+    private struct GooglePlace {
+        let feature: String
+        let cid: UInt64
+
+        init?(_ url: URL) {
+            guard let endpoint = Endpoint(url), Provider.google.allows(endpoint),
+                  TripMapHost.isGoogleMaps(endpoint.host),
+                  ["/", "/maps", "/maps/"].contains(endpoint.path),
+                  let items = URLComponents(url: url, resolvingAgainstBaseURL: true)?.queryItems,
+                  let value = items.first(where: { $0.name == "ftid" })?.value,
+                  let match = value.wholeMatch(of: #/0x[0-9a-fA-F]{1,16}:0x([0-9a-fA-F]{1,16})/#),
+                  let cid = UInt64(match.1, radix: 16), cid > 0 else { return nil }
+            self.feature = value.lowercased()
+            self.cid = cid
+        }
+
+        var mapURL: URL? { URL(string: "https://www.google.com/maps?cid=\(cid)&output=embed") }
+
+        func marker(in html: String) -> Trip.Coordinate? {
+            let pattern = #/\["(0x[0-9a-fA-F]+:0x[0-9a-fA-F]+)","(?:[^"\\]|\\.)*",\[(-?[0-9]+(?:\.[0-9]+)?),(-?[0-9]+(?:\.[0-9]+)?)\],"([0-9]+)"\]/#
+            guard let match = html.matches(of: pattern).first(where: {
+                $0.1.lowercased() == feature && UInt64($0.4) == cid
+            }), let lat = Double(match.2), let lon = Double(match.3) else { return nil }
+            return Trip.Coordinate(latitude: lat, longitude: lon)
+        }
+    }
+
+    static func resolve(_ url: URL, fetch: (URL, Bool) async -> (HTTPURLResponse, String?)?) async -> Trip.Coordinate? {
+        var place = GooglePlace(url)
+        guard let provider = Provider(shortURL: url) ?? (place == nil ? nil : .google) else { return nil }
+        var source = place?.mapURL ?? url
         var visited: Set<URL> = []
         for _ in 0..<maximumRedirects {
             guard !Task.isCancelled, visited.insert(source).inserted,
-                  let response = await responseFor(source), !Task.isCancelled,
-                  [301, 302, 303, 307, 308].contains(response.statusCode),
+                  let (response, html) = await fetch(source, place != nil), !Task.isCancelled else { return nil }
+            if response.statusCode == 200, let html, let place { return place.marker(in: html) }
+            guard [301, 302, 303, 307, 308].contains(response.statusCode),
                   let location = response.value(forHTTPHeaderField: "Location"), !location.isEmpty,
                   let destination = URL(string: location, relativeTo: source)?.absoluteURL,
                   let endpoint = Endpoint(destination), provider.allows(endpoint) else { return nil }
-            if let point = Trip.Coordinate(mapURL: destination) { return point }
+            if place != nil {
+                guard endpoint.host == "www.google.com", endpoint.path == "/maps/embed" else { return nil }
+            } else {
+                if let point = Trip.Coordinate(mapURL: destination) { return point }
+                if let identified = GooglePlace(destination), let target = identified.mapURL {
+                    place = identified
+                    source = target
+                    continue
+                }
+            }
             source = destination
         }
         return nil

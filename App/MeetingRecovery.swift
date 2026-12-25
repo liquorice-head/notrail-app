@@ -100,9 +100,30 @@ final class MeetingRecovery: Sendable {
         try? FileManager.default.removeItem(at: directory)
     }
 
+    static func hasUsableAudio(_ url: URL) -> Bool {
+        guard FileManager.default.fileExists(atPath: url.path),
+              let file = try? AVAudioFile(forReading: url), file.length > 0,
+              let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 4096) else { return false }
+        do {
+            try file.read(into: buffer, frameCount: buffer.frameCapacity)
+            guard buffer.frameLength > 0 else { return false }
+            let tail = min(file.length, AVAudioFramePosition(buffer.frameCapacity))
+            file.framePosition = file.length - tail
+            try file.read(into: buffer, frameCount: AVAudioFrameCount(tail))
+            return AVAudioFramePosition(buffer.frameLength) == tail
+        } catch {
+            return false
+        }
+    }
+
     func commitAudio() throws -> URL {
-        guard try AVAudioFile(forReading: partialURL).length > 0 else { throw CocoaError(.fileReadCorruptFile) }
-        try FileManager.default.moveItem(at: partialURL, to: audioURL)
+        guard Self.hasUsableAudio(partialURL) else { throw CocoaError(.fileReadCorruptFile) }
+        let manager = FileManager.default
+        if manager.fileExists(atPath: audioURL.path) {
+            _ = try manager.replaceItemAt(audioURL, withItemAt: partialURL)
+        } else {
+            try manager.moveItem(at: partialURL, to: audioURL)
+        }
         return audioURL
     }
 
@@ -124,7 +145,7 @@ final class MeetingRecovery: Sendable {
     }
 
     func finalizeMicrophone() throws -> URL {
-        if FileManager.default.fileExists(atPath: audioURL.path) { return audioURL }
+        if Self.hasUsableAudio(audioURL) { return audioURL }
         let source = try AVAudioFile(forReading: microphoneURL)
         let format = source.processingFormat
         guard source.length > 0,

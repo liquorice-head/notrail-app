@@ -981,31 +981,87 @@ public struct LibraryDisk: Sendable {
         }
     }
 
+    private struct BackupPlan {
+        var inspection: LibraryBackupInspection
+        var availableFolders: [UUID: Folder]
+        var freshFolders: [Folder]
+        var freshNotes: [Note]
+        var references: [Attachment]
+        var skippedAppearance: Bool
+    }
+
+    func inspectBackup(_ backup: LibraryBackupManifest) throws -> LibraryBackupInspection {
+        try withLock { try backupPlan(for: backup).inspection }
+    }
+
+    // Called under the disk lock for both preview and install. In particular,
+    // a folder tombstone is an existing record even though snapshot hides it.
+    private func backupPlan(for backup: LibraryBackupManifest) throws -> BackupPlan {
+        let folders = Dictionary(uniqueKeysWithValues: try readAll(Folder.self, in: foldersDirectory).map { ($0.id, $0) })
+        let notes = Dictionary(uniqueKeysWithValues: try readAll(Note.self, in: notesDirectory).map { ($0.id, $0) })
+        let appearance = try readIfPresent(LibraryAppearance.self, from: appearanceURL)
+        let freshFolders = backup.folders.filter { folders[$0.id] == nil }
+        let freshNotes = backup.notes.filter { notes[$0.id] == nil }
+        var availableFolders = folders
+        for folder in freshFolders { availableFolders[folder.id] = folder }
+        var references = freshNotes.flatMap { $0.attachments + ($0.background?.assets ?? []) }
+            + freshFolders.flatMap { $0.background?.assets ?? [] }
+            + (appearance == nil ? backup.appearance?.assets ?? [] : [])
+
+        // Restore missing bytes only when this local record still references
+        // the same file. Never resurrect removed attachments or modify a note.
+        var repairs: [URL: Attachment] = [:]
+        func consider(_ archived: [Attachment], local: [Attachment]) {
+            let current = Dictionary(local.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            for asset in archived {
+                guard let match = current[asset.id], match.type == asset.type else { continue }
+                let url = attachmentURL(asset)
+                if url == attachmentURL(match), !FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) {
+                    repairs[url] = match
+                }
+            }
+        }
+        for note in backup.notes {
+            guard let local = notes[note.id] else { continue }
+            consider(note.attachments + (note.background?.assets ?? []),
+                     local: local.attachments + (local.background?.assets ?? []))
+        }
+        for folder in backup.folders {
+            guard let local = folders[folder.id], !local.isDeleted else { continue }
+            consider(folder.background?.assets ?? [], local: local.background?.assets ?? [])
+        }
+        if let appearance { consider(backup.appearance?.assets ?? [], local: appearance.assets) }
+        references += repairs.values
+
+        let inspection = LibraryBackupInspection(manifest: backup,
+            newFolders: freshFolders.count { !$0.isSystemFolder },
+            changedFolders: backup.folders.count { folder in
+                !folder.isSystemFolder && (folders[folder.id].map { $0 != folder } ?? false)
+            },
+            newNotes: freshNotes.count,
+            changedNotes: backup.notes.count { note in notes[note.id].map { $0 != note } ?? false },
+            sameNotes: backup.notes.count { notes[$0.id] == $0 },
+            appearanceWillRestore: appearance == nil && backup.appearance != nil,
+            missingAssets: repairs.count)
+        return BackupPlan(inspection: inspection, availableFolders: availableFolders, freshFolders: freshFolders,
+                          freshNotes: freshNotes, references: references,
+                          skippedAppearance: appearance != nil && appearance != backup.appearance)
+    }
+
     /// Merge a validated backup without replacing records changed on this device.
     /// New records retain their original IDs and metadata, so protected notes can
     /// still be opened with their passwords after restoration.
     public func installBackup(_ backup: LibraryBackupManifest, from source: URL) throws -> LibraryBackupResult {
         try withLock {
             let manager = FileManager.default
-            let existingFolders = Dictionary(uniqueKeysWithValues: try readAll(Folder.self, in: foldersDirectory).map { ($0.id, $0) })
-            let existingNotes = Dictionary(uniqueKeysWithValues: try readAll(Note.self, in: notesDirectory).map { ($0.id, $0) })
-            let existingAppearance = try readIfPresent(LibraryAppearance.self, from: appearanceURL)
-            let freshFolders = backup.folders.filter { existingFolders[$0.id] == nil }
-            let availableFolders = existingFolders.merging(Dictionary(uniqueKeysWithValues: freshFolders.map { ($0.id, $0) })) {
-                current, _ in current
-            }
-            let freshNotes = backup.notes.filter { existingNotes[$0.id] == nil }
-            let skipped = backup.folders.filter { folder in
-                !folder.isSystemFolder && (existingFolders[folder.id].map { $0 != folder } ?? false)
-            }.count
-                + backup.notes.filter { note in existingNotes[note.id].map { $0 != note } ?? false }.count
-                + (existingAppearance != nil && existingAppearance != backup.appearance ? 1 : 0)
-            let references = freshNotes.flatMap { $0.attachments + ($0.background?.assets ?? []) }
-                + freshFolders.flatMap { $0.background?.assets ?? [] }
-                + (existingAppearance == nil ? backup.appearance?.assets ?? [] : [])
+            let plan = try backupPlan(for: backup)
+            let freshFolders = plan.freshFolders
+            let freshNotes = plan.freshNotes
+            let availableFolders = plan.availableFolders
+            let skipped = plan.inspection.changedFolders + plan.inspection.changedNotes + (plan.skippedAppearance ? 1 : 0)
             let assetsByID = Dictionary(uniqueKeysWithValues: backup.assets.map { ($0.id, $0) })
             var targets: [(URL, URL)] = []
-            for attachment in references {
+            for attachment in plan.references {
                 guard assetsByID[attachment.id] != nil else { throw LibraryBackup.Failure.missingAsset(attachment.id) }
                 let asset = source.appending(component: "Attachments", directoryHint: .isDirectory)
                     .appending(component: attachment.id.uuidString)
@@ -1057,7 +1113,7 @@ public struct LibraryDisk: Sendable {
                     try write(note, to: url)
                     created.append(url)
                 }
-                if existingAppearance == nil, let appearance = backup.appearance {
+                if plan.inspection.appearanceWillRestore, let appearance = backup.appearance {
                     try write(appearance, to: appearanceURL)
                     created.append(appearanceURL)
                 }
@@ -1320,6 +1376,7 @@ public struct LibraryDisk: Sendable {
             if case .folder(let previous) = local, previous.isDeleted,
                case .folder(let next) = incoming, !next.isDeleted { return }
             var resolvedNoteConflict = false
+            var archivedConflict: Note?
             if diverged, case .note(let next) = incoming, case .note(let previous) = local {
                 let base = previousNoteState.flatMap { $0.id == next.id ? $0 : nil }
                 let mixedProtection = (next.sealed == nil) != (previous.sealed == nil)
@@ -1352,26 +1409,43 @@ public struct LibraryDisk: Sendable {
                     incomingInbox = resolved.folderID == Folder.inbox(in: nil).id ? Folder.inbox(in: nil) : nil
                 }
             }
-            if !resolvedNoteConflict, case .note(var next) = incoming, case .note(let previous) = local,
+            if !resolvedNoteConflict, case .note(let next) = incoming, case .note(let previous) = local,
                next.sealed == nil, previous.sealed == nil {
                 let differentText = !next.title.utf8.elementsEqual(previous.title.utf8)
                     || !next.body.utf8.elementsEqual(previous.body.utf8)
                     || next.hiddenFrontMatterDates != previous.hiddenFrontMatterDates
                     || next.hasIncompleteFrontMatter != previous.hasIncompleteFrontMatter
                 let localWins = diverged && (previous.modified, localVersion ?? "") > (next.modified, sourceVersion)
-                if localWins {
-                    var retained = previous
-                    retained.preserveMeetingResults(from: next)
-                    retained.mergeVersions(from: next, includeCurrentBodies: differentText)
-                    if retained != previous {
-                        retained.revision += 1
-                        try write(retained, to: record(retained.id, in: notesDirectory))
+                var merged = localWins ? previous : next
+                let other = localWins ? next : previous
+                merged.mergeVersions(from: other, includeCurrentBodies: diverged && differentText)
+                if diverged, previousVersion != nil, next.trip == nil, previous.trip == nil,
+                   next.board == nil, previous.board == nil,
+                   Set(next.attachments.map(\.id)) != Set(previous.attachments.map(\.id)) {
+                    if let base = previousNoteState, base.id == next.id, !base.isProtected,
+                       let ids = base.attachmentIDs {
+                        merged.reconcileAttachments(from: other, ancestor: Set(ids))
+                    } else if previousNoteState?.isProtected != true, other.trashedAt == nil, merged.trashedAt == nil,
+                              !Set(other.attachments.map(\.id)).isSubset(of: merged.attachments.map(\.id)) {
+                        let copy = try other.archivedAttachmentConflict()
+                        // Never overwrite a recovered copy or recreate a purged one.
+                        if try cloudNote(copy.id) == nil { archivedConflict = copy }
+                    }
+                    // Even when the local text wins, install remote additions
+                    // through the normal validated file transfer below.
+                    resolvedNoteConflict = true
+                    incomingInbox = merged.folderID == Folder.inbox(in: nil).id ? Folder.inbox(in: nil) : nil
+                }
+                let recordingBase = diverged && previousNoteState?.id == merged.id ? previousNoteState : nil
+                merged.preserveMeetingResults(from: other, includingVoice: true, base: recordingBase)
+                if localWins && !resolvedNoteConflict {
+                    if merged != previous {
+                        merged.revision += 1
+                        try write(merged, to: record(merged.id, in: notesDirectory))
                     }
                     return
                 }
-                next.preserveMeetingResults(from: previous)
-                next.mergeVersions(from: previous, includeCurrentBodies: diverged && differentText)
-                incoming = .note(next)
+                incoming = .note(merged)
             }
             if !resolvedNoteConflict, case .note(var next) = incoming, case .note(let previous) = local,
                let nextEnvelope = next.sealed, let previousEnvelope = previous.sealed {
@@ -1406,12 +1480,23 @@ public struct LibraryDisk: Sendable {
             for file in files {
                 guard try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else { throw Failure.missing }
             }
-            let retainedAssetURLs = Set(incoming.attachments.map(attachmentURL))
+            let recoveryAssets = archivedConflict.map { CloudLibraryItem.note($0).attachments } ?? []
+            let retainedAssetURLs = Set((incoming.attachments + recoveryAssets).map(attachmentURL))
             for (file, attachment) in zip(files, source.attachments) {
                 let destination = attachmentURL(attachment)
                 if retainedAssetURLs.contains(destination) {
                     try installCloudAttachment(file, at: destination)
                 }
+            }
+            if var copy = archivedConflict {
+                if copy.folderID == Folder.inbox(in: nil).id { _ = try ensureRootInbox() }
+                if copy.folderID == Folder.meetingsID { _ = try ensureStoredMeetingsFolder() }
+                if let id = copy.folderID,
+                   let folder = try readIfPresent(Folder.self, from: record(id, in: foldersDirectory)),
+                   folder.isDeleted || folder.isRetiredInbox {
+                    try redirectNote(&copy, from: folder)
+                }
+                try write(copy, to: record(copy.id, in: notesDirectory))
             }
             switch incoming {
             case .folder(var folder):

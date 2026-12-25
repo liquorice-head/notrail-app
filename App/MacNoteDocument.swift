@@ -105,7 +105,10 @@ struct MacNoteDocument {
             let attachmentID = block.kind == .paragraph ? NoteAttachmentReference.id(in: block.text) : nil
             let text: AttributedString
             if attachmentID != nil { text = AttributedString("\u{FFFC}") }
-            else if placeholder { text = AttributedString(sourceLines[block.id]) }
+            else if placeholder {
+                let line = sourceLines[block.id]
+                text = AttributedString(line.hasSuffix("\r") ? String(line.dropLast()) : line)
+            }
             else {
                 text = switch block.kind {
                 case .code: AttributedString(block.text)
@@ -204,6 +207,31 @@ struct MacNoteDocument {
             let body = frontMatter?.replacingBody(with: prose) ?? prose
             return (body, MacNoteDocument(body, reusing: self).attributed.length)
         }
+        // Never serialize an unselected table as its rendered tab-delimited
+        // text. Keep its boundary and apply the edit on the prose side.
+        let afterTable = first.block.kind == .table && range.location == NSMaxRange(first.range)
+        let beforeTable = last.block.kind == .table && NSMaxRange(range) == last.range.location
+        if range.length > 0, afterTable || beforeTable {
+            let lower = range.location + (afterTable ? 1 : 0)
+            let upper = NSMaxRange(range) - (beforeTable ? 1 : 0)
+            let deleting = replacement.isEmpty && richReplacement == nil
+            if deleting, (afterTable || range.location == first.range.location),
+               (beforeTable || NSMaxRange(range) == NSMaxRange(last.range)) {
+                let start = afterTable ? first.block.lines.upperBound : first.block.lines.lowerBound
+                let end = beforeTable ? last.block.lines.lowerBound : last.block.lines.upperBound
+                var lines = source.components(separatedBy: "\n")
+                // Adjacent Markdown tables require an empty line between them.
+                lines.replaceSubrange(start..<end, with: afterTable && beforeTable ? [""] : [])
+                if start == lines.count, lines.last?.hasSuffix("\r") == true {
+                    lines[lines.count - 1].removeLast()
+                }
+                return (lines.joined(separator: "\n"), range.location)
+            }
+            if deleting && lower == upper { return (source, range.location) }
+            guard lower <= upper else { return nil }
+            return replacing(NSRange(location: lower, length: upper - lower), with: replacement,
+                             typingEdit: typingEdit, typingAttributes: typingAttributes, richReplacement: richReplacement)
+        }
         // A selection ending at the next paragraph's start excludes that
         // paragraph. Deleting whole rows must retain its kind and check state.
         if replacement.isEmpty, range.length > 0, range.location == first.range.location,
@@ -250,9 +278,15 @@ struct MacNoteDocument {
             && lastOffset == 0 && !suffix.characters.isEmpty
             ? inserted.characters.prefix(while: \.isNewline).count : 0
         var lines = source.components(separatedBy: "\n")
-        lines.replaceSubrange(first.block.lines.lowerBound..<last.block.lines.upperBound,
-                              with: (retainedImageBefore + Self.serialized(edit, text: value, reminderLine: reminderLine)
-                                     + retainedImageAfter).components(separatedBy: "\n"))
+        let span = first.block.lines.lowerBound..<last.block.lines.upperBound
+        let fragment = retainedImageBefore + Self.serialized(edit, text: value, reminderLine: reminderLine) + retainedImageAfter
+        var replacementLines = fragment.components(separatedBy: "\n")
+        if lines[span].contains(where: { $0.hasSuffix("\r") }) {
+            for row in replacementLines.indices where row + 1 < replacementLines.count || lines[span].last?.hasSuffix("\r") == true {
+                if !replacementLines[row].hasSuffix("\r") { replacementLines[row].append("\r") }
+            }
+        }
+        lines.replaceSubrange(span, with: replacementLines)
         var body = lines.joined(separator: "\n")
         if case .ordered = edit.kind, replacement.contains("\n") || first.block.id != last.block.id {
             body = Self.renumbered(body, from: first.block.id)
@@ -327,9 +361,9 @@ struct MacNoteDocument {
 
     private static func isUnclosedFence(_ block: MarkdownBlock) -> Bool {
         let lines = block.raw.components(separatedBy: "\n")
-        let opening = lines[0].trimmingCharacters(in: .whitespaces)
+        let opening = lines[0].trimmingCharacters(in: .whitespacesAndNewlines)
         let fence = opening.prefix { $0 == opening.first }
-        let closing = lines.last?.trimmingCharacters(in: .whitespaces) ?? ""
+        let closing = lines.last?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return lines.count == 1 || closing.count < fence.count || !closing.allSatisfy { $0 == opening.first }
     }
 

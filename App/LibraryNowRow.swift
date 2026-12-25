@@ -51,6 +51,7 @@ extension NoteSuggestionHistory.Reason {
 }
 
 struct LibraryNowRow: View {
+    @Environment(\.appSurfacePalette) private var surfaces
     let title: String
     let detail: String
     var reason: String?
@@ -59,28 +60,31 @@ struct LibraryNowRow: View {
     var featured = false
 
     var body: some View {
+        let secondary = surfaces.color(for: .secondaryText) ?? Color.secondary
+        let symbolColor = featured ? surfaces.color(for: .navigation) ?? Color.accentColor : secondary
         HStack(spacing: 10) {
             Image(systemName: symbol)
                 .font(.body.weight(.medium))
-                .foregroundStyle(featured ? Color.accentColor : Color.secondary)
+                .foregroundStyle(symbolColor)
                 .frame(width: 36, height: 36)
-                .background(featured ? Color.accentColor.opacity(0.13) : Color.secondary.opacity(0.10),
+                .background(symbolColor.opacity(featured ? 0.13 : 0.10),
                             in: .rect(cornerRadius: AppLayout.cornerRadius))
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text(title).font(.callout.weight(.semibold))
-                Text(detail).font(.caption).foregroundStyle(.secondary)
+                    .foregroundStyle(surfaces.color(for: .text) ?? .primary)
+                Text(detail).font(.caption).foregroundStyle(secondary)
                 if let reason {
                     Label(reason, systemImage: "location")
                         .labelStyle(.titleAndIcon)
                         .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(secondary)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             Image(systemName: destinationSymbol)
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(secondary)
                 .accessibilityHidden(true)
         }
         .padding(.vertical, 5)

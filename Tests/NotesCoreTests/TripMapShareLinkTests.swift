@@ -3,6 +3,64 @@ import Foundation
 import Testing
 
 struct TripMapShareLinkTests {
+    @Test func googlePlaceShareResolvesOnlyTheMatchingMarker() async throws {
+        let short = try url("https://maps.app.goo.gl/Place123?g_st=ic")
+        let place = try url("https://maps.google.com?q=Harbour,+Port&ftid=0x123:0x2a")
+        let embed = try url("https://www.google.com/maps/embed?origin=mfe&pb=demo")
+        #expect(TripMapShareLink.needsLookup(place))
+        #expect(!TripMapShareLink.needsLookup(try url("https://maps.google.com.fake.example/?ftid=0x123:0x2a")))
+        #expect(!TripMapShareLink.needsLookup(try url("https://maps.google.com/?ftid=0x123:0x2a%26x=1")))
+        let page = #"[12,13],["0x456:0x2a","Other",[10,11],"42"],["0x123:0x2a","A \"pier\" in the harbour",[48.86,-2.33],"42"]"#
+        for start in [short, place] {
+            let point = await TripMapShareLink.resolve(start) { source, readsPage in
+                if source == short {
+                    #expect(!readsPage)
+                    return (HTTPURLResponse(url: source, statusCode: 302, httpVersion: nil,
+                                            headerFields: ["Location": place.absoluteString])!, nil)
+                }
+                #expect(readsPage)
+                if source == embed {
+                    return (HTTPURLResponse(url: source, statusCode: 200, httpVersion: nil, headerFields: nil)!, page)
+                }
+                #expect(source.absoluteString == "https://www.google.com/maps?cid=42&output=embed")
+                return (HTTPURLResponse(url: source, statusCode: 301, httpVersion: nil,
+                                        headerFields: ["Location": embed.absoluteString])!, nil)
+            }
+            #expect(point == Trip.Coordinate(latitude: 48.86, longitude: -2.33))
+        }
+    }
+
+    @Test func featureIdentityBeatsCameraButNotExplicitPin() async throws {
+        let target = try url("https://maps.google.com/?ftid=0x123:0x2a&center=10,11")
+        let short = try url("https://maps.app.goo.gl/Example")
+        #expect(TripMapShareLink.needsLookup(target))
+        #expect(Trip.Coordinate(mapURL: target) == nil)
+        for start in [short, target] {
+            let result = await TripMapShareLink.resolve(start) { source, _ in
+                if source == short {
+                    return (HTTPURLResponse(url: source, statusCode: 302, httpVersion: nil,
+                                            headerFields: ["Location": target.absoluteString])!, nil)
+                }
+                return (HTTPURLResponse(url: source, statusCode: 200, httpVersion: nil, headerFields: nil)!,
+                        #"["0x123:0x2a","Ferry",[48.86,-2.33],"42"]"#)
+            }
+            #expect(result == Trip.Coordinate(latitude: 48.86, longitude: -2.33))
+        }
+        let exact = try url(target.absoluteString + "&q=48.86,-2.33")
+        #expect(!TripMapShareLink.needsLookup(exact))
+    }
+
+    @Test func missingOrUnrelatedPlaceMetadataDoesNotBecomeACameraPin() async throws {
+        let place = try url("https://maps.google.com/?ftid=0x123:0x2a")
+        for page in [#"[12,13]"#, #"["0x456:0x2a","Other",[10,11],"42"]"#,
+                     #"["0x123:0x2a","Wrong",[10,11],"41"]"#, #"["0x123:0x2a","Bad",[91,0],"42"]"#] {
+            let point = await TripMapShareLink.resolve(place) { source, _ in
+                (HTTPURLResponse(url: source, statusCode: 200, httpVersion: nil, headerFields: nil)!, page)
+            }
+            #expect(point == nil)
+        }
+    }
+
     @Test func recognizesOnlySupportedHTTPSShortURLs() throws {
         let supported = [
             "https://maps.apple/p/Apple~_123",

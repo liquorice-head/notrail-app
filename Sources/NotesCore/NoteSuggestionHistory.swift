@@ -75,7 +75,26 @@ public struct NoteSuggestionHistory: Codable, Sendable {
 
     private var activityByNote: [UUID: Activity] = [:]
 
+    public enum Suggestion: Hashable, Codable, Sendable {
+        case note(UUID)
+        case document(UUID)
+    }
+
+    // Older device-local histories have no dismissals. Keep learned counts intact.
+    private var hiddenUntil: [Suggestion: Date]?
+
     public init() {}
+
+    public mutating func hide(_ suggestion: Suggestion, at date: Date) {
+        var active = hiddenUntil?.filter { $0.value > date } ?? [:]
+        active[suggestion] = date.addingTimeInterval(24 * 60 * 60)
+        hiddenUntil = active
+    }
+
+    public func isHidden(_ suggestion: Suggestion, at date: Date) -> Bool {
+        guard let until = hiddenUntil?[suggestion] else { return false }
+        return until > date
+    }
 
     @discardableResult
     public mutating func recordOpen(
@@ -120,13 +139,15 @@ public struct NoteSuggestionHistory: Codable, Sendable {
     ) -> Bool {
         guard let day = Self.civilDay(for: date, calendar: calendar) else { return false }
         let previous = activityByNote
+        let previousHidden = hiddenUntil
+        hiddenUntil = hiddenUntil?.filter { $0.value > date }
         let window = Self.window(endingOn: day)
         activityByNote = activityByNote.filter { eligibleNoteIDs.contains($0.key) }.compactMapValues { activity in
             var retained = activity
             retained.prune(to: window)
             return retained.times.isEmpty ? nil : retained
         }
-        return activityByNote != previous
+        return activityByNote != previous || previousHidden != hiddenUntil
     }
 
     public func recommendations(
@@ -137,7 +158,7 @@ public struct NoteSuggestionHistory: Codable, Sendable {
         let slot = TimeSlot(at: date, calendar: calendar)
         let window = Self.window(endingOn: day)
         let ranked = activityByNote.compactMap { noteID, activity -> Ranked? in
-            guard eligibleNoteIDs.contains(noteID) else { return nil }
+            guard eligibleNoteIDs.contains(noteID), !isHidden(.note(noteID), at: date) else { return nil }
             return Self.rank(noteID: noteID, activity: activity, slot: slot, zone: zone, window: window)
         }.sorted {
             if $0.score != $1.score { return $0.score > $1.score }
@@ -191,18 +212,12 @@ public struct NoteSuggestionHistory: Codable, Sendable {
 }
 
 extension NoteSuggestionHistory {
-    /// Keep one itinerary alongside the highest ranked note, even without a local ticket.
-    public static func currentTrip(in notes: [Note], at date: Date, calendar: Calendar = .current,
-                                   preferred: UUID? = nil) -> UUID? {
-        let key = Trip.dateKey(for: date, calendar: calendar)
-        let candidates = notes.filter { note in
-            note.isActive && note.sealed == nil && note.trip?.preferredDay(on: date, calendar: calendar) == key
-        }
-        if let preferred, candidates.contains(where: { $0.id == preferred }) { return preferred }
-        return candidates.sorted {
-            if $0.modified != $1.modified { return $0.modified > $1.modified }
-            return $0.id.uuidString < $1.id.uuidString
-        }.first?.id
+    /// A date alone is not a Now trigger. Only offer the itinerary of the suggested document.
+    public func suggestedTrip(_ note: Note?, at date: Date, calendar: Calendar = .current) -> UUID? {
+        guard let note, note.isActive, note.sealed == nil, !isHidden(.note(note.id), at: date),
+              note.trip?.preferredDay(on: date, calendar: calendar) == Trip.dateKey(for: date, calendar: calendar)
+        else { return nil }
+        return note.id
     }
 
     public static func nearbyIDs(for recommendations: [Recommendation], tripID: UUID?) -> [UUID] {

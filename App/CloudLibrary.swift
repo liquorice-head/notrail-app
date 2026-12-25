@@ -300,7 +300,7 @@ actor CloudLibrary: CKSyncEngineDelegate {
                 let name = item.recordName
                 let version = try item.version()
                 if let receipt = state.receipts[name], receipt.version == version {
-                    if receipt.noteState == nil, let noteState = CloudNoteMergeBase(item) {
+                    if receipt.noteState?.hasAttachmentMembership != true, let noteState = CloudNoteMergeBase(item) {
                         state.receipts[name]?.noteState = noteState
                         seededLegacyReceipt = true
                     }
@@ -463,7 +463,7 @@ actor CloudLibrary: CKSyncEngineDelegate {
                 Self.log.debug("CloudKit save of \(id.recordName, privacy: .private(mask: .hash)) failed with code \(failure.error.code.rawValue)")
                 switch failure.error.code {
                 case .serverRecordChanged:
-                    if let receipt = state.receipts[id.recordName], receipt.noteState == nil,
+                    if let receipt = state.receipts[id.recordName], receipt.noteState?.hasAttachmentMembership != true,
                        let ancestor = failure.error.ancestorRecord, ancestor.recordID == id,
                        let (item, version) = try? validatedPayload(for: ancestor), version == receipt.version {
                         state.receipts[id.recordName]?.noteState = CloudNoteMergeBase(item)

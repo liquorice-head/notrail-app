@@ -85,7 +85,7 @@ struct LibraryBackupPreview: View {
             }
         }
         .sheet(isPresented: Binding(get: { inspection != nil }, set: { if !$0 { cleanupRestore() } })) {
-            if let inspection { restoreSheet(inspection) }
+            if let inspection { restoreSheet(inspection).interactiveDismissDisabled(busy) }
         }
         #if os(macOS)
         .sheet(isPresented: $applePickerShown) { AppleNotesImportPicker() }
@@ -219,6 +219,9 @@ struct LibraryBackupPreview: View {
                         Text("Changes").font(.headline)
                         restoreRow("New Notes", value: preview.newNotes)
                         restoreRow("New Folders", value: preview.newFolders)
+                        if preview.missingAssets > 0 {
+                            restoreRow("Missing Attachments", value: preview.missingAssets)
+                        }
                         restoreRow("Already Present", value: preview.sameNotes)
                         if preview.changedNotes + preview.changedFolders > 0 {
                             Text("Changed entries: \(preview.changedNotes + preview.changedFolders). They will remain unchanged.")
@@ -228,9 +231,12 @@ struct LibraryBackupPreview: View {
                     .padding(15)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: AppLayout.cornerRadius))
-                    Button("Restore New Items") { restore() }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(busy || (preview.newNotes + preview.newFolders == 0 && !preview.appearanceWillRestore))
+                    Button(action: restore) {
+                        if preview.missingAssets > 0 { Text("Restore Missing Items") }
+                        else { Text("Restore New Items") }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(busy || !preview.canRestore)
                     Text("Existing notes and folders are not overwritten.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }

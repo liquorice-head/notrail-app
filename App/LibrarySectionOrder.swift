@@ -2,7 +2,7 @@ import Observation
 import SwiftUI
 
 enum LibrarySection: String, CaseIterable, Identifiable, Sendable {
-    case beside, now
+    case now
     case pinned, recent, folders, tags, archive, trash
     var id: Self { self }
 
@@ -12,7 +12,6 @@ enum LibrarySection: String, CaseIterable, Identifiable, Sendable {
             if let section = Self(rawValue: String(key)), !result.contains(section) { result.append(section) }
         }
         if !result.contains(.now) { result.insert(.now, at: 0) }
-        if !result.contains(.beside) { result.insert(.beside, at: 0) }
         return result + allCases.filter { !result.contains($0) }
     }
 }

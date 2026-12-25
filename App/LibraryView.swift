@@ -354,8 +354,6 @@ struct LibraryView: View {
     @AppStorage("showVoiceCapture") private var showVoiceCapture = true
     @AppStorage(LibrarySuggestions.visibilityPreference) private var showNow = true
     @Environment(\.usesNewDesign) private var usesNewDesign
-    @AppStorage("showLibraryBeside") private var showBeside = true
-    @AppStorage("libraryBesideExpanded") private var besideExpanded = true
     @AppStorage("libraryNowExpanded") private var nowExpanded = true
     @State private var suggestedDocument: TripDocumentReference?
     @State private var pendingActivityFile: NoteActivityFileLink?
@@ -781,19 +779,25 @@ struct LibraryView: View {
         return libraryPath.isEmpty && query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    private var besideNotes: [Note] {
-        guard usesNewDesign, showBeside, showNow else { return [] }
-        return NoteSuggestionHistory.nearbyIDs(for: library.suggestions.notes,
-                                                tripID: library.suggestions.currentTripID).compactMap { id in
+    private var nowInSidebar: Bool {
+        guard desktop, usesNewDesign else { return false }
+        #if os(iOS)
+        return usesFolderDrawer ? folderDrawerOpen : splitVisibility == .all
+        #else
+        return splitVisibility != .doubleColumn && splitVisibility != .detailOnly
+        #endif
+    }
+
+    private var suggestedCards: [Note] {
+        NoteSuggestionHistory.nearbyIDs(for: library.suggestions.notes,
+                                        tripID: library.suggestions.currentTripID).compactMap { id in
             guard let note = library.record(id), note.isActive, note.sealed == nil else { return nil }
             return note
         }
     }
 
-    private func openBeside(_ note: Note) { open(note.id) }
-
     private var hasSuggestions: Bool {
-        library.suggestions.ticket != nil || !remainingNowNotes.isEmpty
+        library.suggestions.ticket != nil || !library.suggestions.notes.isEmpty
     }
 
     private var targetFolder: UUID? {
@@ -969,18 +973,16 @@ struct LibraryView: View {
 
     @ViewBuilder private func desktopSection(_ section: LibrarySection, selectedFolder: UUID?) -> some View {
         switch section {
-        case .beside:
-            if !besideNotes.isEmpty {
-                sidebarSection("Beside", section: .beside, expanded: $besideExpanded) {
-                    BesideCards(compact: true, notes: besideNotes, open: openBeside)
-                        .selectionDisabled()
+        case .now:
+            if nowInSidebar, showNow, hasSuggestions {
+                sidebarSection("Now", section: .now, expanded: $nowExpanded) {
+                    nowRows
                         #if os(iOS)
+                        .listRowBackground(Color.clear)
                         .modifier(IPadSidebarRowSelection(isSelected: false))
                         #endif
                 }
             }
-        case .now:
-            EmptyView()
         case .pinned:
             sidebarSection("Pinned", section: .pinned, expanded: $pinsExpanded) {
                 let pins = NoteCollection.all.pinnedNotes(in: library.snapshot.notes)
@@ -1520,16 +1522,28 @@ struct LibraryView: View {
     }
 
     @ViewBuilder private func desktopRows(_ notes: [Note], collection: NoteCollection, storage: StorageSection?) -> some View {
-        if showNow && hasSuggestions && collection == .all && !isSelecting {
+        if showNow && hasSuggestions && !nowInSidebar && collection == .all && !isSelecting && !isEditingLibrary {
             Section {
-                nowRows
+                if !usesNewDesign || nowExpanded {
+                    nowRows
+                        #if os(iOS)
+                        .listRowBackground(Color.clear)
+                        #endif
+                }
             } header: {
-                Text("Now")
-                    .font(.headline)
-                    .foregroundStyle(.primary)
-                    .textCase(nil)
-                    .accessibilityAddTraits(.isHeader)
-                    .accessibilityIdentifier("library-now-section")
+                if usesNewDesign {
+                    LibrarySectionHeader(title: "Now", section: .now, expanded: $nowExpanded,
+                                         order: $sectionOrder, reorder: sectionReorder)
+                        .font(.headline)
+                        .accessibilityIdentifier("library-now-section")
+                } else {
+                    Text("Now")
+                        .font(.headline)
+                        .foregroundStyle(.primary)
+                        .textCase(nil)
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityIdentifier("library-now-section")
+                }
             }
         }
         let children = childFolders(in: collection)
@@ -1555,8 +1569,21 @@ struct LibraryView: View {
                 }
         }
         #if os(iOS)
+        .overlayPreferenceValue(PinnedTripDates.self) { header in
+            if let header, libraryPath.last == .note(header.ownerID) {
+                GeometryReader { geometry in
+                    let bounds = geometry[header.bounds]
+                    header.content
+                        .frame(width: bounds.width, height: bounds.height)
+                        .position(x: bounds.midX, y: bounds.midY)
+                }
+            }
+        }
         .overlay(alignment: .bottom) {
-            if (phoneDock && showsLibraryDock) || (showsTripDock && tripDock.active != nil) {
+            // Keep the same dock mounted while the route and trip lifecycle
+            // settle in either order. No library action belongs to that gap.
+            if (phoneDock && showsLibraryDock) || showsTripDock {
+                let ready = showsLibraryDock || tripDock.active != nil
                 PhoneTripDock(state: showsLibraryDock ? nil : tripDock.active, query: $query,
                               focused: $librarySearchFocused, showsVoice: showsDockMicrophone) {
                     captureMicrophone
@@ -1564,6 +1591,8 @@ struct LibraryView: View {
                     captureButtons
                 }
                 .ignoresSafeArea(.container, edges: .bottom)
+                .allowsHitTesting(ready)
+                .accessibilityHidden(!ready)
             }
         }
         .onChange(of: libraryPath) { _, path in
@@ -1643,7 +1672,6 @@ struct LibraryView: View {
 
     private func showsHomeCard(_ section: LibrarySection) -> Bool {
         switch section {
-        case .beside: besideExpanded
         case .now: nowExpanded
         case .pinned: pinsExpanded
         case .recent: recentExpanded
@@ -1656,7 +1684,6 @@ struct LibraryView: View {
     @ViewBuilder private var homeSections: some View {
         let sections = LibrarySection.ordered(sectionOrder).filter { section in
             switch section {
-            case .beside: !besideNotes.isEmpty
             case .now: showNow && hasSuggestions
             case .pinned: !pinnedFolders.isEmpty || library.snapshot.notes.contains(where: NoteCollection.all.isPinned)
             case .recent: showRecent
@@ -1675,11 +1702,6 @@ struct LibraryView: View {
 
     @ViewBuilder private func homeSection(_ section: LibrarySection, topSpacing: CGFloat) -> some View {
         switch section {
-        case .beside:
-            homeDisclosureSection("Beside", section: .beside, topSpacing: topSpacing,
-                                  expanded: $besideExpanded, identifier: "library-beside-section") {
-                BesideCards(compact: false, notes: besideNotes, open: openBeside)
-            }
         case .now:
             homeDisclosureSection("Now", section: .now, topSpacing: topSpacing, expanded: $nowExpanded, identifier: "library-now-section") {
                 nowRows
@@ -1869,15 +1891,12 @@ struct LibraryView: View {
     private var libraryVisibilitySections: some View {
         ForEach(LibrarySection.ordered(sectionOrder).filter { section in
             switch section {
-            case .beside: usesNewDesign && showNow
             case .now, .recent, .folders, .tags: true
             default: false
             }
         }) { section in
             Section {
                 switch section {
-                case .beside:
-                    libraryVisibilityToggle("Beside", symbol: "square.grid.2x2", isOn: $showBeside, id: "beside")
                 case .now:
                     libraryVisibilityToggle("Now", symbol: "sparkle", isOn: $showNow, id: "now")
                 case .recent:
@@ -1908,20 +1927,11 @@ struct LibraryView: View {
         }
     }
 
-    private var remainingNowNotes: [NoteSuggestionHistory.Recommendation] {
-        // Keep the original two suggestions when Nearby is hidden or collapsed.
-        if besideExpanded, !besideNotes.isEmpty {
-            if !desktop { return [] }
-            #if os(iOS)
-            if usesFolderDrawer ? folderDrawerOpen : splitVisibility == .all { return [] }
-            #else
-            if splitVisibility != .doubleColumn && splitVisibility != .detailOnly { return [] }
-            #endif
-        }
-        return Array(library.suggestions.notes.prefix(2))
-    }
-
     @ViewBuilder private var nowRows: some View {
+        if usesNewDesign, !suggestedCards.isEmpty {
+            BesideCards(compact: desktop, notes: suggestedCards) { open($0.id) }
+                .selectionDisabled()
+        }
         if let ticket = library.suggestions.ticket {
             Button {
                 openSuggestedDocument(ticket)
@@ -1934,9 +1944,14 @@ struct LibraryView: View {
             .contextMenu {
                 TicketActivityCommands(note: library.record(ticket.noteID), fileID: ticket.attachment.id,
                                        bookingID: ticket.bookingID, planDay: Trip.dateKey(for: .now))
+                HideNowSuggestion(suggestion: .document(ticket.attachment.id))
             }
         }
-        ForEach(remainingNowNotes, id: \.noteID) { suggestion in
+        if !usesNewDesign { classicNowNotes }
+    }
+
+    @ViewBuilder private var classicNowNotes: some View {
+        ForEach(library.suggestions.notes.prefix(2), id: \.noteID) { suggestion in
             if let note = library.record(suggestion.noteID), note.isActive, note.sealed == nil {
                 Button {
                     if desktop { selected = note.id }
@@ -1950,6 +1965,7 @@ struct LibraryView: View {
                 .accessibilityIdentifier("library-now-note")
                 .contextMenu {
                     LinkedNoteActivityCommands(noteID: note.id)
+                    HideNowSuggestion(suggestion: .note(note.id))
                 }
             }
         }
@@ -3362,6 +3378,9 @@ private struct NoteRow: View {
         if note.sealed != nil { return "lock" }
         if note.trip != nil { return "suitcase.rolling" }
         if note.board != nil { return "rectangle.split.3x1" }
+        if note.voiceRecordings?.contains(where: { $0.isMeeting == true || $0.attachmentID == note.id }) == true {
+            return "person.2"
+        }
         if note.voice != nil { return "waveform" }
         return nil
     }

@@ -246,6 +246,60 @@ extension Trip.Day {
         return time.count == 4 ? "0" + time : time
     }
 
+    /// The editor treats a separate leading clock as a field. Ranges, linked
+    /// clocks and other free-form text are left in the authored title.
+    public static func itemFields(_ title: String) -> (name: String, time: String?) {
+        guard let prefix = title.prefixMatch(of: #/^(?:[01]?[0-9]|2[0-3]):[0-5][0-9][ \t]+/#),
+              prefix.range.upperBound < title.endIndex else { return (title, nil) }
+        let time = title[prefix.range].trimmingCharacters(in: .whitespaces)
+        return (String(title[prefix.range.upperBound...]), time.count == 4 ? "0" + time : time)
+    }
+
+    public static func scheduledTitle(name: String, time: String?, original: String? = nil) -> String {
+        if let original {
+            let fields = itemFields(original)
+            if fields.name == name, fields.time == time { return original }
+        }
+        guard let time, !time.isEmpty else { return name }
+        return time + " " + name
+    }
+
+    /// Parse the same visible text used by the editor, but change only the
+    /// clock token in the authored source, even inside emphasis or a link.
+    private static func rescheduledSource(_ source: String, oldTitle: String, newTitle: String) -> String? {
+        let old = itemFields(oldTitle)
+        let new = itemFields(newTitle)
+        guard old.name == new.name, old.time != new.time else { return nil }
+        if old.time == nil, let time = new.time { return time + " " + source }
+        guard let token = source.firstMatch(of: #/(?:[01]?[0-9]|2[0-3]):[0-5][0-9]/#),
+              source[..<token.range.lowerBound].allSatisfy({ "*_~[!`".contains($0) }) else { return nil }
+        var updated = source
+        if let time = new.time {
+            updated.replaceSubrange(token.range, with: time)
+        } else {
+            let end = source[token.range.upperBound...].drop(while: { $0.isWhitespace }).startIndex
+            // An isolated linked clock would become an empty link. Fall back
+            // to a separate resource row so the destination stays reachable.
+            guard end != token.range.upperBound else { return nil }
+            updated.removeSubrange(token.range.lowerBound..<end)
+        }
+        let result = itemFields(MarkdownPlainText.inline(updated))
+        return result.name == new.name && result.time == new.time ? updated : nil
+    }
+
+    /// If a new title displaces a link, keep its destination with this item.
+    /// Attachment markup is retained separately, including image references.
+    private static func displacedLinks(in source: String) -> [String] {
+        guard let text = try? AttributedString(markdown: source,
+            options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) else { return [] }
+        var links: [String] = []
+        for (link, range) in text.runs[\.link] {
+            guard let link, link.scheme?.lowercased() != "attachment" else { continue }
+            links.append(Trip.markdownLink(String(text[range].characters), url: link))
+        }
+        return links
+    }
+
     private func insertionLine(for time: String) -> Int? {
         // Preserve manual ordering and never split an existing item's subtree.
         for (block, _) in Self.checklistBlocks(in: markdownSource) where Self.indentation(of: block.raw).isEmpty {
@@ -305,7 +359,7 @@ extension Trip.Day {
         return true
     }
 
-    mutating func reorderChecklistItem(_ id: UUID, relativeTo targetID: UUID?, after: Bool) -> Bool {
+    public mutating func reorderChecklistItem(_ id: UUID, relativeTo targetID: UUID?, after: Bool) -> Bool {
         let current = editableLines
         guard let source = markdownBlock(for: id, in: current) else { return false }
         if id == targetID { return true }
@@ -460,7 +514,9 @@ extension Trip.Day {
             let titleSource = item.titleSource.trimmingCharacters(in: .whitespaces)
             let attachments = NoteAttachmentReference.matches(in: titleSource)
             let title: String
-            if attachments.count == 1, let attachment = attachments.first,
+            if let scheduled = Self.rescheduledSource(titleSource, oldTitle: item.title, newTitle: label) {
+                title = scheduled
+            } else if attachments.count == 1, let attachment = attachments.first,
                attachment.range == titleSource.startIndex..<titleSource.endIndex {
                 title = titleSource[..<attachment.label.lowerBound] + WebClipNote.markdownLiteral(label)
                     + titleSource[attachment.label.upperBound...]
@@ -470,7 +526,7 @@ extension Trip.Day {
                 guard Self.attachmentReferences(in: "- [ ] " + titleSource).isSubset(of: recognized) else {
                     return false
                 }
-                retainedDetails = attachments.map { String(titleSource[$0.range]) }
+                retainedDetails = attachments.map { String(titleSource[$0.range]) } + Self.displacedLinks(in: titleSource)
                 title = WebClipNote.markdownLiteral(label)
             }
             lines[item.line].text = String(plain[...markerEnd]) + " " + title

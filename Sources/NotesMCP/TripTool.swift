@@ -57,7 +57,8 @@ enum TripTool: String, CaseIterable {
                         properties: tripFields, required: ["id", "title", "destination", "start_date", "end_date"], writes: true)
         case .update:
             tripFields["revision"] = revision
-            return tool(rawValue, "Update a trip's name, destination, or dates. Supply at least one changed field and the current revision.",
+            tripFields["confirm_outside_dates"] = ["type": "boolean", "description": "Only after user confirmation of affected dates."]
+            return tool(rawValue, "Update a trip's name, destination, or dates. If dates would hide plans or bookings, ask for confirmation before retrying.",
                         properties: tripFields, required: ["id", "revision"], writes: true)
         case .readDay:
             return tool(rawValue, "Read Markdown, checklist, and owned files for a trip day, bookmarks, or preparation. A date by itself selects that day.",
@@ -170,10 +171,22 @@ enum TripTool: String, CaseIterable {
             guard title != nil || destination != nil || startDate != nil || endDate != nil else {
                 throw ToolFailure.invalidArguments
             }
+            let confirmed = args["confirm_outside_dates"] as? NSNumber
+            if args["confirm_outside_dates"] != nil {
+                guard let confirmed, CFGetTypeID(confirmed) == CFBooleanGetTypeID() else { throw ToolFailure.invalidArguments }
+            }
             return try Self.update(args, disk: disk, title: title) { trip in
+                let original = Set(trip.dateKeys)
                 if let destination { trip.destination = destination }
                 if let startDate { trip.startDate = startDate }
                 if let endDate { trip.endDate = endDate }
+                if confirmed?.boolValue != true, startDate != nil || endDate != nil {
+                    let outside = original.subtracting(trip.dateKeys)
+                    let busy = Set(trip.days.filter { !$0.value.markdownSource.isEmpty }.keys)
+                        .union(trip.bookings.flatMap { [$0.startDate, $0.endDate].compactMap { $0 } })
+                    let hidden = outside.intersection(busy)
+                    guard hidden.isEmpty else { throw ToolFailure.outsideTripDates(hidden.sorted()) }
+                }
             }
         case .readDay:
             let location = try Self.itemLocation(in: args)

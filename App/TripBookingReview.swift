@@ -245,10 +245,17 @@ struct TripBookingReview: View {
 
     private func ticketFields(_ draft: Binding<TripBookingDraft>) -> some View {
         Section("Ticket Details") {
-            field("Event or Attraction", value: draft.title)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Event or Attraction").font(.subheadline).foregroundStyle(.secondary)
+                TextField("Event or Attraction", text: draft.title, axis: .vertical)
+                    .lineLimit(1...4)
+                    .textFieldStyle(.plain)
+            }
             field("Venue or Address", value: draft.address)
             scheduleField("Date", value: draft.startDate, component: .date)
+                .accessibilityIdentifier("trip-booking-date")
             scheduleField("Time", value: draft.startTime, component: .time)
+                .accessibilityIdentifier("trip-booking-time")
             field("Booking Reference", value: draft.reference)
         }
     }
@@ -258,7 +265,9 @@ struct TripBookingReview: View {
             field("Title", value: draft.title)
             field("Address", value: draft.address)
             scheduleField("Date", value: draft.startDate, component: .date)
+                .accessibilityIdentifier("trip-booking-date")
             scheduleField("Time", value: draft.startTime, component: .time)
+                .accessibilityIdentifier("trip-booking-time")
             field("Booking Reference", value: draft.reference)
         }
     }
@@ -338,7 +347,7 @@ struct TripBookingReview: View {
     }
 }
 
-private struct BookingScheduleField: View {
+struct BookingScheduleField: View {
     enum Component {
         case date
         case time
@@ -349,7 +358,6 @@ private struct BookingScheduleField: View {
     let component: Component
     let suggestedDate: String?
     @State private var picking = false
-    @State private var selection = Date.now
 
     private var calendar: Calendar {
         var calendar = Calendar(identifier: .gregorian)
@@ -374,12 +382,30 @@ private struct BookingScheduleField: View {
         if component == .date, let suggestedDate, let date = Trip.calendarDate(suggestedDate, calendar: calendar) {
             return date
         }
-        return .now
+        // The draft stores civil components, with GMT only as a neutral
+        // carrier. An empty field should open at the user's local clock.
+        let now = Date.now
+        let components = Calendar(identifier: .gregorian).dateComponents(in: .current, from: now)
+        return calendar.date(from: DateComponents(year: components.year, month: components.month, day: components.day,
+                                                  hour: components.hour, minute: components.minute)) ?? now
+    }
+
+    // Commit actual picker changes to the draft even if the popover is
+    // dismissed by tapping outside. Opening the picker alone is not an edit.
+    private var pickerSelection: Binding<Date> {
+        Binding(get: { initialSelection }, set: { date in
+            switch component {
+            case .date:
+                value = Trip.dateKey(for: date, calendar: calendar)
+            case .time:
+                let parts = calendar.dateComponents([.hour, .minute], from: date)
+                value = String(format: "%02d:%02d", parts.hour ?? 0, parts.minute ?? 0)
+            }
+        })
     }
 
     var body: some View {
         Button {
-            selection = initialSelection
             picking = true
         } label: {
             HStack {
@@ -389,7 +415,7 @@ private struct BookingScheduleField: View {
                     if component == .date {
                         Text(current, format: Date.FormatStyle(date: .abbreviated, time: .omitted, timeZone: calendar.timeZone))
                     } else {
-                        Text(current, format: Date.FormatStyle(date: .omitted, time: .shortened, timeZone: calendar.timeZone))
+                        Text(verbatim: value).monospacedDigit()
                     }
                 } else if !value.isEmpty {
                     Text(verbatim: value)
@@ -406,11 +432,11 @@ private struct BookingScheduleField: View {
             VStack(alignment: .leading, spacing: 14) {
                 Text(title).font(.headline)
                 if component == .date {
-                    DatePicker(title, selection: $selection, displayedComponents: .date)
+                    DatePicker(title, selection: pickerSelection, displayedComponents: .date)
                         .datePickerStyle(.graphical)
                         .labelsHidden()
                 } else {
-                    DatePicker(title, selection: $selection, displayedComponents: .hourAndMinute)
+                    DatePicker(title, selection: pickerSelection, displayedComponents: .hourAndMinute)
                         .labelsHidden()
                 }
                 HStack {
@@ -422,16 +448,11 @@ private struct BookingScheduleField: View {
                     }
                     Spacer()
                     Button("Done") {
-                        switch component {
-                        case .date:
-                            value = Trip.dateKey(for: selection, calendar: calendar)
-                        case .time:
-                            let parts = calendar.dateComponents([.hour, .minute], from: selection)
-                            value = String(format: "%02d:%02d", parts.hour ?? 0, parts.minute ?? 0)
-                        }
+                        pickerSelection.wrappedValue = initialSelection
                         picking = false
                     }
                     .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("trip-booking-picker-done")
                 }
             }
             .padding(16)

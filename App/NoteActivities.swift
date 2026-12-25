@@ -121,7 +121,7 @@ final class NoteActivities {
     static func presentation(_ key: NoteLive, note: Note, library: LibraryModel) -> NoteLive.ContentState? {
         guard key.noteID == note.id, note.isActive, note.sealed == nil else { return nil }
         let locale = AppLocalization.locale
-        let palette = ActivityPalette.make(library.appearance)
+        let palette = ActivityPalette.make(library.appearance, systemDark: library.activitySystemDark)
         let files = NoteActivitySource.files(in: note)
         if let fileID = key.fileID {
             guard let attachment = files.first(where: { $0.id == fileID }),

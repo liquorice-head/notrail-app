@@ -61,9 +61,28 @@ struct TripBookingDraft: Identifiable, Sendable {
         }
     }
 
+    struct ItemSuggestion: Identifiable, Sendable {
+        let id: UUID
+        let name: String?
+        let date: String?
+        let time: String?
+    }
+
+    /// A receipt may have an ambiguous date but still offer a useful name or time.
+    func itemSuggestion(locale: Locale, scheduled: Bool) -> ItemSuggestion? {
+        let date = scheduled ? (try? Self.date(startDate, locales: dateLocales(locale))) : nil
+        let time = scheduled ? (try? Self.time(startTime)) : nil
+        guard bookingTitle != nil || date != nil || time != nil else { return nil }
+        return ItemSuggestion(id: id, name: bookingTitle, date: date, time: time)
+    }
+
+    private func dateLocales(_ locale: Locale) -> [Locale] {
+        [documentLanguage.map(Locale.init(identifier:)) ?? locale, locale, Locale(identifier: "en_US")]
+    }
+
     func booking(attachmentID: UUID?, locale: Locale = AppLocalization.locale) throws -> Trip.Booking {
         guard let title = bookingTitle else { throw InputError.missingDetails }
-        let locales = [documentLanguage.map(Locale.init(identifier:)) ?? locale, locale, Locale(identifier: "en_US")]
+        let locales = dateLocales(locale)
         let transportsPassengers = kind == .flight || kind == .train
         let hasRoute = transportsPassengers || kind == .carRental
         let currentOrigin = origin.tripBookingValue
@@ -80,14 +99,22 @@ struct TripBookingDraft: Identifiable, Sendable {
         let endLocations = transportsPassengers ? [currentDestination] : [currentDestination, currentAddress]
         let startZone = TripWidgetTimeZone.resolve(retainedStart, locations: startLocations)
         let endZone = TripWidgetTimeZone.resolve(retainedEnd, locations: endLocations)
+        // Single-date forms can contain an uneditable end value from extraction
+        // or a previous booking type. Keep valid values, but never require the user
+        // to correct an invisible field. All visible fields stay strict.
+        let showsEnd = kind != .ticket && kind != .other
+        let parsedEnd = showsEnd ? try Self.date(endDate, locales: locales) : (try? Self.date(endDate, locales: locales))
+        // A rejected hidden date also invalidates its time. Otherwise an
+        // earlier clock could manufacture an overnight event.
+        let orphan = !showsEnd && endDate.tripBookingValue != nil && parsedEnd == nil
         return try Trip.Booking(
             id: id,
             kind: kind,
             title: title,
             startDate: Self.date(startDate, locales: locales),
-            endDate: Self.date(endDate, locales: locales),
+            endDate: parsedEnd,
             startTime: Self.time(startTime),
-            endTime: Self.time(endTime),
+            endTime: showsEnd ? Self.time(endTime) : (orphan ? nil : try? Self.time(endTime)),
             origin: hasRoute ? currentOrigin : nil,
             destination: hasRoute ? currentDestination : nil,
             address: transportsPassengers ? nil : currentAddress,

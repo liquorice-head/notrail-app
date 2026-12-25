@@ -255,7 +255,7 @@ struct EntryDetail: View {
                 library.voiceRecordingInsertion = nil
                 if insertion.after == current.text {
                     editHistory.record(.init(before: .init(text: insertion.before), after: .init(text: insertion.after),
-                                             attachmentEdit: .init(isInsertion: true, snapshot: insertion.attachment)), field: nil)
+                                             attachmentEdits: [.init(isInsertion: true, snapshot: insertion.attachment)]), field: nil)
                 }
             }
             if previous.text != current.text {
@@ -1466,7 +1466,7 @@ struct EntryDetail: View {
         guard let removal = NoteAttachmentRemoval(from: &next, id: attachmentID) else { return }
         next.refreshFrontMatterDates(after: note)
         editHistory.record(.init(before: .init(text: .init(note)), after: .init(text: .init(next)),
-                                 attachmentEdit: .init(isInsertion: false, snapshot: removal)), field: nil)
+                                 attachmentEdits: [.init(isInsertion: false, snapshot: removal)]), field: nil)
         library.edit(id, refreshFrontMatterDates: false) {
             $0.body = next.body
             $0.automaticFrontMatterUpdated = next.automaticFrontMatterUpdated
@@ -3048,9 +3048,14 @@ struct EntryDetail: View {
             canvasEdit = after
         }
         let state = NoteEditHistory.State(text: next, canvas: after, nativeSelection: nativeAfter, markdownSelection: markdownAfter)
-        editHistory.record(.init(before: .init(text: previous, canvas: before, nativeSelection: nativeBefore,
-                                              markdownSelection: markdownBefore), after: state), field: field)
-        writeText(next, addingAttachments: addingAttachments)
+        let available = pendingClipboardAttachments.sorted { $0.id.uuidString < $1.id.uuidString } + addingAttachments
+        pendingClipboardAttachments = []
+        library.edit(id, refreshFrontMatterDates: false) { note in
+            let edits = NoteEditHistory.write(next, to: &note, addingAttachments: available)
+            editHistory.record(.init(before: .init(text: previous, canvas: before, nativeSelection: nativeBefore,
+                                                  markdownSelection: markdownBefore), after: state,
+                                     attachmentEdits: edits), field: field)
+        }
         return next
     }
 
@@ -3068,30 +3073,6 @@ struct EntryDetail: View {
                                              sources: library.snapshot.notes, disk: library.disk)
         pendingClipboardAttachments = transfer.attachments
         return transfer.markdown
-    }
-
-    private func writeText(_ text: NoteEditHistory.Text, addingAttachments: [Attachment] = []) {
-        let referenced = NoteAttachmentReference.ids(in: text.body)
-        // Pasted objects carry their copied snapshot and independent full file.
-        // Retain metadata after anchor deletion so Undo/Redo can restore it.
-        let available = pendingClipboardAttachments.sorted { $0.id.uuidString < $1.id.uuidString } + addingAttachments
-        pendingClipboardAttachments = []
-        library.edit(id, refreshFrontMatterDates: false) {
-            $0.title = text.title
-            $0.body = text.body
-            $0.automaticFrontMatterUpdated = text.automaticFrontMatterUpdated
-            $0.hiddenFrontMatterDates = text.hiddenFrontMatterDates
-            $0.hasIncompleteFrontMatter = text.hasIncompleteFrontMatter
-            var existing = Set($0.attachments.map(\.id))
-            for var attachment in available where referenced.contains(attachment.id) {
-                guard existing.insert(attachment.id).inserted else { continue }
-                attachment.isInline = true
-                $0.attachments.append(attachment)
-            }
-            for index in $0.attachments.indices where referenced.contains($0.attachments[index].id) {
-                $0.attachments[index].isInline = true
-            }
-        }
     }
 
     private func stepHistory(_ direction: NoteEditHistory.Direction) {
@@ -3114,17 +3095,10 @@ struct EntryDetail: View {
                 finishCanvasEdit()
             }
         }
-        writeText(step.target.text)
-        if let change = step.attachmentEdit {
-            var detached: NoteAttachmentRemoval?
-            library.edit(id, refreshFrontMatterDates: false) { note in
-                if change.removesAttachment(direction) {
-                    detached = NoteAttachmentRemoval(from: &note, id: change.snapshot.attachment.id)
-                } else {
-                    change.snapshot.restore(to: &note)
-                }
-            }
-            if let detached { editHistory.storeDetachedAttachment(detached, after: direction) }
+        pendingClipboardAttachments = []
+        library.edit(id, refreshFrontMatterDates: false) { note in
+            NoteEditHistory.write(step.target.text, to: &note)
+            editHistory.applyAttachmentEdits(step.attachmentEdits, for: direction, to: &note)
         }
         library.flush(id)
         if markdown, let range = step.target.markdownSelection {

@@ -8,6 +8,7 @@ struct MeetingRecordingLiveActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: MeetingRecordingActivityAttributes.self) { context in
             let presentation = MeetingRecordingPresentation(context: context)
+            let colors = context.state.palette?.colors(for: .light)
             HStack(spacing: 12) {
                 presentation.lockBadge
                 VStack(alignment: .leading, spacing: 3) {
@@ -15,7 +16,7 @@ struct MeetingRecordingLiveActivity: Widget {
                         .font(.headline.weight(.semibold))
                     presentation.statusLabel
                         .font(.subheadline)
-                        .foregroundStyle(.white.opacity(0.75))
+                        .foregroundStyle(colors?.secondary ?? .white.opacity(0.75))
                 }
                 .lineLimit(1)
                 .minimumScaleFactor(0.72)
@@ -28,12 +29,12 @@ struct MeetingRecordingLiveActivity: Widget {
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 13)
-            .foregroundStyle(.white)
-            .activityBackgroundTint(Color(red: 0.13, green: 0.11, blue: 0.18))
-            .activitySystemActionForegroundColor(.white)
+            .foregroundStyle(colors?.text ?? .white)
+            .activityBackgroundTint(colors?.background ?? Color(red: 0.13, green: 0.11, blue: 0.18))
+            .activitySystemActionForegroundColor(colors?.text ?? .white)
             .widgetURL(MeetingRecordingActivityAttributes.openURL)
         } dynamicIsland: { context in
-            let presentation = MeetingRecordingPresentation(context: context)
+            let presentation = MeetingRecordingPresentation(context: context, island: true)
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.bottom) {
                     HStack(spacing: 9) {
@@ -70,8 +71,12 @@ struct MeetingRecordingLiveActivity: Widget {
 private struct MeetingRecordingPresentation {
     let context: ActivityViewContext<MeetingRecordingActivityAttributes>
 
+    var island = false
     private var isPaused: Bool { context.state.pausedDuration != nil }
-    private var tint: Color { isPaused ? .orange : Color(red: 0.92, green: 0.83, blue: 1) }
+    private var tint: Color {
+        context.state.palette?.colors(for: .light, island: island).accent
+            ?? (isPaused ? .orange : Color(red: 0.92, green: 0.83, blue: 1))
+    }
     private var locale: Locale { Locale(identifier: context.attributes.language.rawValue) }
 
     private var status: String {
@@ -84,7 +89,7 @@ private struct MeetingRecordingPresentation {
     var lockBadge: some View {
         wave(width: 24, height: 19)
             .frame(width: 37, height: 37)
-            .background(Color(red: 0.37, green: 0.25, blue: 0.52).opacity(0.33), in: Circle())
+            .background(tint.opacity(0.14), in: Circle())
             .accessibilityHidden(true)
     }
 

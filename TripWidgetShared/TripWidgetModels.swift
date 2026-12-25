@@ -202,7 +202,7 @@ struct TripWidgetBookingEvent: Identifiable, Equatable, Sendable {
     let booking: TripWidgetBooking
     let action: Action
     let startsAt: Date
-    let endsAt: Date
+    var endsAt: Date
     let scheduledArrival: Date?
     let civilDate: String
     let localTime: String?
@@ -216,7 +216,21 @@ struct TripWidgetBookingEvent: Identifiable, Equatable, Sendable {
 
 enum TripWidgetBookingSchedule {
     static func events(for trip: TripWidgetTrip, calendar: Calendar = .current) -> [TripWidgetBookingEvent] {
-        trip.bookings.flatMap { events(for: $0, tripDestination: trip.destination, fallback: calendar.timeZone) }
+        var events = trip.bookings.flatMap { events(for: $0, tripDestination: trip.destination, fallback: calendar.timeZone) }
+        // Bound an unknown arrival by the next timed departure. Compute this
+        // before filtering so an earlier leg cannot return after a short flight.
+        let departures = events.filter { $0.action == .depart && $0.localTime != nil }
+            .map(\.startsAt)
+        let times = Set(departures).sorted()
+        let following = Dictionary(uniqueKeysWithValues: zip(times, times.dropFirst()))
+        for index in events.indices where events[index].action == .depart
+            && events[index].scheduledArrival == nil && events[index].localTime != nil {
+            let start = events[index].startsAt
+            if let next = following[start] {
+                events[index].endsAt = min(events[index].endsAt, next)
+            }
+        }
+        return events
     }
 
     static func upcoming(in trip: TripWidgetTrip, at now: Date, calendar: Calendar = .current) -> [TripWidgetBookingEvent] {

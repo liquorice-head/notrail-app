@@ -102,17 +102,17 @@ public struct MeetingAnalysis: Codable, Equatable, Sendable {
 extension Note {
     /// A text edit on another client does not invalidate a recording. Only
     /// recover data while both notes still refer to the same audio attachment.
-    mutating func preserveMeetingResults(from other: Note) {
+    mutating func preserveMeetingResults(from other: Note, includingVoice: Bool = false, base: CloudNoteMergeBase? = nil) {
         guard id == other.id, sealed == nil, other.sealed == nil,
               let drafts = other.voiceRecordings else { return }
-        for draft in drafts where draft.isMeeting == true || draft.attachmentID == id {
+        for draft in drafts where includingVoice || draft.isMeeting == true || draft.attachmentID == id {
             guard let file = attachments.first(where: { $0.id == draft.attachmentID }),
                   other.attachments.contains(where: { $0.id == file.id && $0.type == file.type }) else { continue }
-            retainMeeting(draft)
+            retainMeeting(draft, base: base)
         }
     }
 
-    mutating func retainMeeting(_ candidate: VoiceDraft) {
+    mutating func retainMeeting(_ candidate: VoiceDraft, base: CloudNoteMergeBase? = nil) {
         guard let index = voiceRecordings?.firstIndex(where: { $0.attachmentID == candidate.attachmentID }),
               let current = voiceRecordings?[index] else {
             voiceRecordings = (voiceRecordings ?? []) + [candidate]
@@ -129,6 +129,21 @@ extension Note {
             let labelled = analysis.turns.contains { !$0.speaker.isEmpty }
             let currentLabelled = existing.turns.contains { !$0.speaker.isEmpty }
             if labelled == currentLabelled {
+                if existing.turns == analysis.turns {
+                    // A summary and a speaker rename can arrive in either
+                    // order. An explicit clearing is also a name edit.
+                    var names = existing.speakerNames
+                    if let base {
+                        for speaker in Set(names.keys).union(analysis.speakerNames.keys)
+                        where base.unchangedAlias(names[speaker], for: speaker, recording: current.attachmentID) {
+                            names[speaker] = analysis.speakerNames[speaker]
+                        }
+                    }
+                    var combined = existing.hasSummary || !analysis.hasSummary ? current : candidate
+                    combined.meetingAnalysis?.speakerNames = names
+                    voiceRecordings?[index] = combined
+                    return
+                }
                 if existing.hasSummary || !analysis.hasSummary { return }
             } else {
                 var combined = labelled ? candidate : current

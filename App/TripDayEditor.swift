@@ -165,7 +165,8 @@ private struct TripDayWorkspace: View {
                 } else {
                     TripTimeline(source: draft.source, attachments: attachments + draft.files.map(\.attachment),
                                  accent: accent, toggle: toggle, openAttachment: openAttachment,
-                                 editTask: editTask, showsConnector: false, bookingDocuments: documents,
+                                 editTask: editTask, showsConnector: false, directReorder: directReorder,
+                                 bookingDocuments: documents,
                                  toggleBookingDocument: { library.toggleTripBookingDocument($0, tripID: note.id) },
                                  openDirections: { task in
                         if let id = taskID(for: task) { sheet = .directions(id) }
@@ -210,13 +211,16 @@ private struct TripDayWorkspace: View {
         .sheet(item: $sheet) { sheet in
             switch sheet {
             case .checklist:
-                TripItemEditor(adding: .checklist, day: draft.day, location: draft.id.location) { try applyItemEdit($0, adding: .checklist) }
+                TripItemEditor(adding: .checklist, day: draft.day, location: draft.id.location,
+                               dates: note.trip?.dateKeys ?? [], insideDayEditor: true) { try await applyItemEdit($0, adding: .checklist) }
             case .place:
-                TripItemEditor(adding: .place, day: draft.day, location: draft.id.location) { try applyItemEdit($0, adding: .place) }
+                TripItemEditor(adding: .place, day: draft.day, location: draft.id.location,
+                               dates: note.trip?.dateKeys ?? [], insideDayEditor: true) { try await applyItemEdit($0, adding: .place) }
             case .item(let id):
                 if let item = draft.day.markdownChecklistItems.first(where: { $0.id == id }) {
-                    TripItemEditor(item: item, day: draft.day, location: draft.id.location, attachments: note.attachments + draft.files.map(\.attachment)) {
-                        try applyItemEdit($0, to: id)
+                    TripItemEditor(item: item, day: draft.day, location: draft.id.location, attachments: note.attachments + draft.files.map(\.attachment),
+                                   dates: note.trip?.dateKeys ?? [], staged: draft.files, insideDayEditor: true) {
+                        try await applyItemEdit($0, to: id)
                     }
                 }
             case .directions(let id):
@@ -391,13 +395,40 @@ private struct TripDayWorkspace: View {
         AppHaptics.play(.selection)
     }
 
+    private var directReorder: TripTimeline.Reordering? {
+        let source = draft.source
+        guard draft.day.markdownChecklistItems.count > 1 else { return nil }
+        return .init(scope: "\(draft.id)-\(source.hashValue)") { from, to in
+            guard draft.source == source else { return false }
+            var revised = draft.day
+            let items = revised.markdownChecklistItems
+            guard let origin = items.first(where: { $0.line == from }),
+                  let target = items.first(where: { $0.line == to }),
+                  revised.reorderChecklistItem(origin.id, relativeTo: target.id, after: from < to) else { return false }
+            record(revised)
+            return true
+        }
+    }
+
     private func editTask(_ task: MarkdownBlock) {
         guard let id = taskID(for: task) else { return }
         sheet = .item(id)
     }
 
     private func applyItemEdit(_ edit: TripItemEditor.Change, to item: UUID? = nil,
-                               adding kind: TripItemEditor.NewItem = .checklist) throws {
+                               adding kind: TripItemEditor.NewItem = .checklist) async throws {
+        if let date = edit.destination {
+            // The item sheet confirms saving the whole day before moving. Use a
+            // separate candidate so a stale save leaves the parent draft intact.
+            let candidate = TripDayDraft(id: draft.id, day: draft.base)
+            candidate.install(draft.day)
+            candidate.files = draft.files
+            let updated = try candidate.apply(edit, to: item, adding: kind)
+            candidate.install(updated)
+            try await library.saveTripDay(candidate, moving: edit.id, to: date)
+            finish()
+            return
+        }
         let updated = try draft.apply(edit, to: item, adding: kind)
         record(updated)
     }

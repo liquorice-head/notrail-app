@@ -16,7 +16,6 @@ final class TicketActivities {
     private var activePasses: [TicketPass] = []
     @ObservationIgnored private var work: Task<Void, Never>?
     @ObservationIgnored private var timer: Task<Void, Never>?
-    @ObservationIgnored private var dark = false
     private static let capacity = 8
 
     static var activitiesEnabled: Bool {
@@ -41,8 +40,7 @@ final class TicketActivities {
 
     // Serialize all scenes, menu actions and background refreshes across ActivityKit awaits.
     @discardableResult
-    func enqueue(_ change: Change, library: LibraryModel, dark: Bool? = nil) -> Task<Void, Never> {
-        if let dark { self.dark = dark }
+    func enqueue(_ change: Change, library: LibraryModel) -> Task<Void, Never> {
         let previous = work
         let task = Task { [weak self] in
             await previous?.value
@@ -101,7 +99,7 @@ final class TicketActivities {
             return
         }
 
-        let presentation = Self.presentation(entries, appearance: library.appearance, dark: dark, existing: existing, now: now)
+        let presentation = Self.presentation(entries, appearance: library.appearance, dark: library.activitySystemDark, existing: existing, now: now)
         guard presentation.passes.count <= Self.capacity, let state = Self.fitting(presentation) else {
             if case .add = change {
                 library.error = AppLocalization.text("Remove a ticket from the Live Activity before adding another.")
@@ -143,7 +141,7 @@ final class TicketActivities {
                               seat: entry.booking?.seat.map { Self.label($0, bytes: 72) },
                               time: entry.booking?.startTime)
         }
-        let palette = ActivityPalette.make(appearance)
+        let palette = ActivityPalette.make(appearance, systemDark: dark)
         let variant = palette.variant(for: dark ? .dark : .light)
         return State(passes: passes, accentRGB: AppThemePalette.readableAccent(variant.accent, on: variant.background),
                      open: locale.localized("Open"), then: locale.localized("Up next"), palette: palette)
@@ -157,8 +155,7 @@ final class TicketActivities {
         await Live.activities.first { $0.id == id }?.end(nil, dismissalPolicy: .immediate)
     }
 
-    // System mode adds a second palette. Keep the full queue when switching
-    // themes by shortening only displayed titles near ActivityKit's 4 KB limit.
+    // Keep the queue by shortening only displayed titles near the payload limit.
     private static func fitting(_ presentation: State) -> State? {
         var state = presentation
         for limit in [112, 80, 48, 24] {
@@ -264,7 +261,14 @@ struct TicketActivityLifecycle: ViewModifier {
 
     private func refresh() {
         if #available(macOS 27.3, *), library.ready {
-            TicketActivities.shared.enqueue(.refresh, library: library, dark: scheme == .dark)
+            if phase == .active, library.appearance.theme == AppTheme.system.rawValue {
+                let dark = scheme == .dark
+                if library.activitySystemDark != dark {
+                    library.activitySystemDark = dark
+                    library.refreshNoteActivities()
+                }
+            }
+            TicketActivities.shared.enqueue(.refresh, library: library)
         }
     }
 }

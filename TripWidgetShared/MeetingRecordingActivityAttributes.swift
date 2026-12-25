@@ -12,11 +12,13 @@ struct MeetingRecordingActivityAttributes: ActivityAttributes {
         let timerOrigin: Date
         let pausedDuration: TimeInterval?
         let waveStep: Int
+        let palette: ActivityPalette?
 
-        init(timerOrigin: Date, pausedDuration: TimeInterval? = nil, waveStep: Int = 0) {
+        init(timerOrigin: Date, pausedDuration: TimeInterval? = nil, waveStep: Int = 0, palette: ActivityPalette? = nil) {
             self.timerOrigin = timerOrigin
             self.pausedDuration = pausedDuration
             self.waveStep = waveStep
+            self.palette = palette
         }
 
         init(from decoder: Decoder) throws {
@@ -24,6 +26,7 @@ struct MeetingRecordingActivityAttributes: ActivityAttributes {
             timerOrigin = try values.decode(Date.self, forKey: .timerOrigin)
             pausedDuration = try values.decodeIfPresent(TimeInterval.self, forKey: .pausedDuration)
             waveStep = try values.decodeIfPresent(Int.self, forKey: .waveStep) ?? 0
+            palette = try values.decodeIfPresent(ActivityPalette.self, forKey: .palette)
         }
     }
 

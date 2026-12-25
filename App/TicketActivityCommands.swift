@@ -4,7 +4,6 @@ import SwiftUI
 /// Keep the ordinary tap on the original document. A shared PDF may contain several legs.
 struct TicketActivityCommands: View {
     @Environment(LibraryModel.self) private var library
-    @Environment(\.colorScheme) private var scheme
     let note: Note?
     let fileIDs: [UUID]
     let bookingID: UUID?
@@ -112,7 +111,7 @@ struct TicketActivityCommands: View {
     @ViewBuilder private func command(_ key: TicketActivitySchedule.Key) -> some View {
         if TicketActivities.activePass(for: key) != nil {
             Button("Remove from Live Activity", systemImage: "rectangle.badge.minus") {
-                TicketActivities.shared.enqueue(.remove(key), library: library, dark: scheme == .dark)
+                TicketActivities.shared.enqueue(.remove(key), library: library)
             }
             .accessibilityIdentifier("ticket-remove-live")
         } else {
@@ -122,7 +121,7 @@ struct TicketActivityCommands: View {
                     library.error = AppLocalization.text("This attachment is not downloaded yet.")
                     return
                 }
-                TicketActivities.shared.enqueue(.add(key), library: library, dark: scheme == .dark)
+                TicketActivities.shared.enqueue(.add(key), library: library)
             }
             .accessibilityIdentifier("ticket-add-live")
         }

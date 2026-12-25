@@ -4,6 +4,24 @@ import QuickLook
 import SwiftUI
 import UniformTypeIdentifiers
 
+#if os(iOS)
+// Resolve the pinned header in the navigation stack's coordinate space. A toolbar
+// clips hit testing to its own height, even when a taller view draws outside it.
+struct PinnedTripDates: PreferenceKey {
+    struct Header {
+        let ownerID: UUID
+        let bounds: Anchor<CGRect>
+        let content: AnyView
+    }
+
+    static var defaultValue: Header? { nil }
+
+    static func reduce(value: inout Header?, nextValue: () -> Header?) {
+        if let next = nextValue() { value = next }
+    }
+}
+#endif
+
 enum TripTab: String, CaseIterable {
     case itinerary, bookings, bookmarks, preparation
 
@@ -148,7 +166,12 @@ struct TripDetail: View {
         static let inlineNavigationCenterInset: CGFloat = 32
     }
 
+    private var phoneDates: Bool { usesPhoneDock && usesNewDesign }
+
     private var dateChipHeight: CGFloat { usesNewDesign ? 77 : DayScrollLayout.dateChipHeight }
+
+    // Place the top edge of the original 77 pt controls at the native Back button's top.
+    private var phoneDateOverlap: CGFloat { DayScrollLayout.inlineNavigationCenterInset + 22 }
 
     private var accent: Color {
         let configured = Palette.color(library.appearance.accent) ?? surfaces.tint ?? .accentColor
@@ -211,6 +234,7 @@ struct TripDetail: View {
         #if os(iOS)
         guard compact || UIDevice.current.userInterfaceIdiom == .phone else { return 0 }
         // Keep the scroll viewport fixed while the selected section changes.
+        if phoneDates { return phoneDateOverlap }
         return DayScrollLayout.inlineNavigationCenterInset + dateHeaderHeight / 2
         #else
         0
@@ -223,7 +247,7 @@ struct TripDetail: View {
     }
 
     private var dateHeaderLeadingInset: CGFloat {
-        guard navigationOverlap > 0 else { return 0 }
+        guard navigationOverlap > 0, !phoneDates else { return 0 }
         // Clear the native back button before the dates enter its row.
         if reduceMotion { return dateHeaderDistance <= DayScrollLayout.shiftEnd ? DayScrollLayout.backButtonGutter : 0 }
         let shiftDistance = DayScrollLayout.shiftStart - DayScrollLayout.shiftEnd
@@ -257,7 +281,7 @@ struct TripDetail: View {
             tripScroller(height: viewport.size.height + navigationOverlap, bottomInset: viewport.safeAreaInsets.bottom)
                 #if os(iOS)
                 .toolbar {
-                    if datesInNavigationBar {
+                    if datesInNavigationBar && !phoneDates {
                         ToolbarItem(placement: .topBarTrailing) {
                             itineraryDates
                                 .frame(width: max(0, min(790, viewport.size.width)
@@ -317,7 +341,7 @@ struct TripDetail: View {
         .sheet(item: $itemEditor) { route in
             let plan = route.day
             if let id = route.itemID, let item = plan.markdownChecklistItems.first(where: { $0.id == id }) {
-                TripItemEditor(item: item, day: plan, location: route.location, attachments: route.attachments, remove: {
+                TripItemEditor(item: item, day: plan, location: route.location, attachments: route.attachments, dates: trip.dateKeys, remove: {
                     let draft = TripDayDraft(id: .init(trip: route.tripID, location: route.location), day: plan)
                     var revised = plan
                     guard revised.removeChecklistItem(id) else { throw TripItemEditError.itemUnavailable }
@@ -329,7 +353,7 @@ struct TripDetail: View {
                 .tint(accent)
             } else if route.itemID == nil {
                 TripItemEditor(adding: route.location == .bookmarks ? .place : .checklist,
-                               day: plan, location: route.location) { change in
+                               day: plan, location: route.location, dates: trip.dateKeys) { change in
                     try await saveItem(change, editor: route)
                 }
                 .tint(accent)
@@ -459,6 +483,19 @@ struct TripDetail: View {
                             Group {
                                 if datesInNavigationBar {
                                     Color.clear.frame(height: dateHeaderHeight)
+                                        #if os(iOS)
+                                        .anchorPreference(key: PinnedTripDates.self, value: .bounds) { bounds in
+                                            guard phoneDates else { return nil }
+                                            let strip = itineraryDates
+                                                .padding(.leading, DayScrollLayout.backButtonGutter)
+                                                .environment(\.colorScheme, colorScheme)
+                                                .environment(\.appSurfacePalette, surfaces)
+                                                .tint(accent)
+                                            return PinnedTripDates.Header(ownerID: note.id, bounds: bounds, content: AnyView(strip))
+                                        }
+                                        #endif
+                                } else if phoneDates {
+                                    movingPhoneDates
                                 } else {
                                     itineraryDates
                                 }
@@ -502,7 +539,10 @@ struct TripDetail: View {
                 // The lazy heading can leave the viewport before a fast scroll settles.
                 guard let dateHeaderOrigin else { return DayScrollLayout.shiftStart }
                 let scrolled = geometry.contentOffset.y + geometry.contentInsets.top
-                return max(0, min(DayScrollLayout.shiftStart, dateHeaderOrigin - scrolled))
+                let distance = dateHeaderOrigin - scrolled
+                // Only change ownership when the strip actually reaches the bar.
+                if phoneDates { return distance <= 0.5 ? 0 : DayScrollLayout.shiftStart }
+                return max(0, min(DayScrollLayout.shiftStart, distance))
             } action: { _, distance in dateHeaderDistance = distance }
             // Extend the clip through the bottom safe area while preserving the scroll layout.
             .padding(.bottom, bottomInset)
@@ -807,8 +847,7 @@ struct TripDetail: View {
         case .manual: enteringBookingManually = true
         case .photo: choosingBookingPhoto = true
         case .file:
-            documentKind = .booking
-            pickingDocument = true
+            pickBookingDocument()
         case .select: break
         }
     }
@@ -1054,6 +1093,23 @@ struct TripDetail: View {
         .accessibilityLabel("Day Actions")
         .accessibilityIdentifier("trip-day-actions")
         .disabled(reorderingDay)
+    }
+
+    private var movingPhoneDates: some View {
+        // Slide the rendered strip without resizing its horizontal scroll view or
+        // rebuilding the itinerary (including Markdown and histograms) at every pixel.
+        let start = DayScrollLayout.shiftStart
+        let end = DayScrollLayout.shiftEnd
+        let gutter = DayScrollLayout.backButtonGutter
+        let reduce = reduceMotion
+        return itineraryDates
+            .visualEffect { view, geometry in
+                let distance = geometry.frame(in: .scrollView(axis: .vertical)).minY
+                let progress = min(1, max(0, (start - distance) / (start - end)))
+                let shift = reduce ? (distance <= end ? gutter : 0) : gutter * progress
+                return view.offset(x: shift)
+            }
+            .clipped()
     }
 
     private var itineraryDates: some View {
@@ -1315,6 +1371,8 @@ struct TripDetail: View {
                              reordering: reorderingDay ? .init(scope: "\(note.id)-\(note.revision)-\(key)", place: {
                     reorder(from: $0, to: $1, at: location)
                 }) : nil,
+                             directReorder: !reorderingDay && note.isActive && canReorderTasks(in: blocks) ?
+                                directReorder(at: location) : nil,
                              ticketNote: reorderingDay ? nil : note, ticketLocation: location, content: timeline,
                              toggleBookingDocument: note.isActive && !reorderingDay ? {
                     library.toggleTripBookingDocument($0, tripID: note.id)
@@ -1356,6 +1414,8 @@ struct TripDetail: View {
                              toggle: nil, openAttachment: previewDayAttachment, showsConnector: false,
                              bookmarksMode: true, move: note.isActive ? { chooseMove($0, from: .bookmarks) } : nil,
                              openTask: { chooseOpen($0, in: .bookmarks) },
+                             directReorder: note.isActive && canReorderTasks(in: MarkdownBlock.parse(trip.bookmarks.markdownSource)) ?
+                                directReorder(at: .bookmarks) : nil,
                              ticketNote: note, openDirections: { showDirections($0, in: .bookmarks) })
             }
         }
@@ -1384,6 +1444,8 @@ struct TripDetail: View {
                              toggle: note.isActive ? { toggle($0, at: .preparation) } : nil,
                              openAttachment: previewDayAttachment, showsConnector: false,
                              openTask: { chooseOpen($0, in: .preparation) },
+                             directReorder: note.isActive && canReorderTasks(in: MarkdownBlock.parse(source)) ?
+                                directReorder(at: .preparation) : nil,
                              ticketNote: note, content: timeline, openDirections: { showDirections($0, in: .preparation) })
             }
         }
@@ -1463,7 +1525,10 @@ struct TripDetail: View {
         let updated = try draft.apply(change, to: editor.itemID,
                                       adding: editor.location == .bookmarks ? .place : .checklist)
         draft.install(updated)
-        if draft.isEdited { try await library.saveTripDay(draft) }
+        if draft.isEdited || change.destination != nil {
+            try await library.saveTripDay(draft, moving: change.id, to: change.destination)
+            if let date = change.destination { show(.day(date)) }
+        }
     }
 
     private func itemRequest(_ task: MarkdownBlock, in location: Trip.ItemLocation) -> TripItemMove? {
@@ -1532,6 +1597,12 @@ struct TripDetail: View {
             library.error = AppLocalization.message(for: TripPlanError.moveChanged)
         } catch {
             library.error = AppLocalization.message(for: error)
+        }
+    }
+
+    private func directReorder(at location: Trip.ItemLocation) -> TripTimeline.Reordering {
+        .init(scope: "\(note.id)-\(note.revision)-\(location)") { source, target in
+            reorder(from: source, to: target, at: location)
         }
     }
 
@@ -1751,8 +1822,7 @@ struct TripDetail: View {
             bookingCommand("Enter Manually", icon: "square.and.pencil") { enteringBookingManually = true }
             bookingCommand("Photo Library", icon: "photo.on.rectangle") { choosingBookingPhoto = true }
             bookingCommand("Add from Files", icon: "folder") {
-                documentKind = .booking
-                pickingDocument = true
+                pickBookingDocument()
             }
         }
         .padding(10)
@@ -1904,6 +1974,11 @@ struct TripDetail: View {
             let bookings = try drafts.map { try $0.booking(attachmentID: nil) }
             try library.updateTrip(note.id, revision: revision) { $0.bookings.append(contentsOf: bookings) }
         }
+    }
+
+    private func pickBookingDocument() {
+        documentKind = .booking
+        pickingDocument = true
     }
 
     private func stageBookingFile(_ result: Result<URL, Error>) {

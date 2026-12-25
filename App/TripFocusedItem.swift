@@ -66,11 +66,14 @@ struct TripFocusedItem: View {
                 session.editor(library: library).tint(accent)
             }
             .sheet(item: $editing) { editing in
-                TripItemEditor(item: editing.item, day: editing.day, location: request.source, attachments: editing.attachments) { change in
+                TripItemEditor(item: editing.item, day: editing.day, location: request.source, attachments: editing.attachments, dates: current.trip?.dateKeys ?? []) { change in
                     let draft = TripDayDraft(id: .init(trip: note.id, location: request.source), day: editing.day)
                     let updated = try draft.apply(change, to: editing.item.id)
                     draft.install(updated)
-                    if draft.isEdited { try await library.saveTripDay(draft) }
+                    if draft.isEdited || change.destination != nil {
+                        try await library.saveTripDay(draft, moving: change.id, to: change.destination)
+                        if change.destination != nil { dismiss() }
+                    }
                 }
                 .tint(accent)
             }

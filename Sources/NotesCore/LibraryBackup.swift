@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 
 /// The Markdown tree is for reading. This manifest preserves the exact native
@@ -28,6 +29,12 @@ public struct LibraryBackupInspection: Sendable {
     public var changedNotes: Int
     public var sameNotes: Int
     public var appearanceWillRestore: Bool
+    /// Missing files still referenced by existing local records.
+    public var missingAssets: Int
+
+    public var canRestore: Bool {
+        newNotes > 0 || newFolders > 0 || missingAssets > 0 || appearanceWillRestore
+    }
 }
 
 public struct LibraryBackupResult: Sendable {
@@ -112,17 +119,26 @@ public enum LibraryBackup {
                     path.insert(folder, at: 0)
                     cursor = folder.parentID
                 }
-                for folder in path { directory.append(component: safeName(folder.name) + "--" + folder.id.uuidString) }
-                try manager.createDirectory(at: directory, withIntermediateDirectories: true)
                 let title = note.sealed == nil ? note.displayTitle : "Protected Note"
                 let name = safeName(title) + "--" + note.id.uuidString + ".md"
+                // Leave room for the filename and atomic-write staging. The manifest
+                // retains the full folder hierarchy even for an unusually deep path.
+                var depth = 0
+                for folder in path {
+                    let child = directory.appending(component: safeName(folder.name) + "--" + folder.id.uuidString)
+                    let length = child.appending(component: name).path(percentEncoded: false).utf8.count
+                    guard length + 64 < Int(PATH_MAX) else { break }
+                    directory = child
+                    depth += 1
+                }
+                try manager.createDirectory(at: directory, withIntermediateDirectories: true)
                 var markdown: String
                 if note.sealed != nil {
                     markdown = "# Protected Note\n\nContent is encrypted. Restore this folder through Notrail.\n"
                 } else {
                     markdown = note.markdownForExport(title: note.title) + "\n"
                     if !note.attachments.isEmpty {
-                        let relativeRoot = String(repeating: "../", count: path.count + 1 + (note.trashedAt != nil || note.archivedAt != nil ? 1 : 0))
+                        let relativeRoot = String(repeating: "../", count: depth + 1 + (note.trashedAt != nil || note.archivedAt != nil ? 1 : 0))
                         markdown += "\n## Attachments\n"
                         for attachment in note.attachments {
                             markdown += "\n[\(attachment.name.replacingOccurrences(of: "]", with: "\\]"))](\(relativeRoot)Attachments/\(attachment.id.uuidString))"
@@ -158,19 +174,7 @@ public enum LibraryBackup {
     }
 
     public static func inspect(_ source: URL, against disk: LibraryDisk) throws -> LibraryBackupInspection {
-        let manifest = try validate(source)
-        let current = try disk.snapshot()
-        let folders = Dictionary(uniqueKeysWithValues: current.folders.map { ($0.id, $0) })
-        let notes = Dictionary(uniqueKeysWithValues: current.notes.map { ($0.id, $0) })
-        return LibraryBackupInspection(manifest: manifest,
-            newFolders: manifest.folders.filter { !$0.isSystemFolder && folders[$0.id] == nil }.count,
-            changedFolders: manifest.folders.filter { folder in
-                !folder.isSystemFolder && (folders[folder.id].map { $0 != folder } ?? false)
-            }.count,
-            newNotes: manifest.notes.filter { notes[$0.id] == nil }.count,
-            changedNotes: manifest.notes.filter { note in notes[note.id].map { $0 != note } ?? false }.count,
-            sameNotes: manifest.notes.filter { note in notes[note.id] == note }.count,
-            appearanceWillRestore: current.appearance == nil && manifest.appearance != nil)
+        try disk.inspectBackup(validate(source))
     }
 
     public static func restore(_ source: URL, into disk: LibraryDisk) throws -> LibraryBackupResult {
@@ -234,7 +238,18 @@ public enum LibraryBackup {
         let candidate = name.replacingOccurrences(of: "/", with: "-")
             .replacingOccurrences(of: ":", with: "-")
             .replacingOccurrences(of: "\\", with: "-")
+            .replacingOccurrences(of: "\0", with: "-")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        return String((candidate.isEmpty ? "Untitled" : candidate).prefix(60))
+        // Count encoded bytes as well as graphemes. A single composed emoji
+        // may exceed twenty bytes. Reserve space for the UUID, separator and .md.
+        var prefix = ""
+        var bytes = 0
+        for character in candidate.prefix(60) {
+            let part = String(character)
+            bytes += max(part.utf8.count, part.decomposedStringWithCanonicalMapping.utf8.count)
+            guard bytes <= 200 else { break }
+            prefix += part
+        }
+        return prefix.isEmpty ? "Untitled" : prefix
     }
 }

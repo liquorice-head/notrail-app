@@ -78,8 +78,9 @@ public struct MarkdownBlock: Identifiable, Equatable, Sendable {
 
     public var rawWithoutLayout: String {
         guard kind.supportsParagraphLayout else { return raw }
-        let start = raw.lastIndex(of: "\n").map { raw.index(after: $0) } ?? raw.startIndex
-        return raw[..<start] + MarkdownParagraphLayout.split(String(raw[start...])).text
+        let prose = raw.dropLast(raw.hasSuffix("\r") ? 1 : 0)
+        let start = prose.lastIndex(where: \.isNewline).map { prose.index(after: $0) } ?? prose.startIndex
+        return prose[..<start] + MarkdownParagraphLayout.split(String(prose[start...])).text
     }
 
     public var rawWithoutLayoutOrChecklistReminder: String {
@@ -95,7 +96,15 @@ public struct MarkdownBlock: Identifiable, Equatable, Sendable {
     }
 
     public static func parse(_ source: String) -> [Self] {
-        let lines = source.components(separatedBy: "\n")
+        // Keep source bytes for stable row identity and edits. Only the parser
+        // sees logical lines, without the CR half of a Windows line ending.
+        let original = source.components(separatedBy: "\n")
+        var lines = original
+        if source.utf8.contains(13) {
+            for row in lines.indices.dropLast() where lines[row].last == "\r" {
+                lines[row].removeLast()
+            }
+        }
         var blocks: [Self] = []
         var index = MarkdownFrontMatter.parse(source)?.lineCount ?? 0
         while index < lines.count {
@@ -153,8 +162,37 @@ public struct MarkdownBlock: Identifiable, Equatable, Sendable {
                     index += 1
                 }
                 text = content.joined(separator: "\n")
+                // File anchors occupy their own native row even next to a caption.
+                // Scan the paragraph first so a multiline code span stays literal.
+                if content.count > 1, text.range(of: "attachment:", options: .caseInsensitive) != nil {
+                    let starts = Set(NoteAttachmentReference.matches(in: text).map { $0.range.lowerBound })
+                    var cursor = text.startIndex
+                    var first = 0
+                    func appendParagraph(_ span: Range<Int>) {
+                        guard !span.isEmpty else { return }
+                        let rows = (start + span.lowerBound)..<(start + span.upperBound)
+                        blocks.append(Self(lines: rows, raw: original[rows].joined(separator: "\n"),
+                                           text: content[span].joined(separator: "\n"), kind: .paragraph,
+                                           layout: span.upperBound == content.count ? layout ?? .init() : .init(),
+                                           checklistReminder: nil))
+                    }
+                    for row in content.indices {
+                        let line = content[row]
+                        if NoteAttachmentReference.id(in: line) != nil,
+                           starts.contains(text.index(cursor, offsetBy: line.prefix(while: \.isWhitespace).count)) {
+                            appendParagraph(first..<row)
+                            appendParagraph(row..<(row + 1))
+                            first = row + 1
+                        }
+                        if row + 1 < content.count { cursor = text.utf8.index(cursor, offsetBy: line.utf8.count + 1) }
+                    }
+                    if first > 0 {
+                        appendParagraph(first..<content.count)
+                        continue
+                    }
+                }
             }
-            blocks.append(Self(lines: start..<index, raw: lines[start..<index].joined(separator: "\n"),
+            blocks.append(Self(lines: start..<index, raw: original[start..<index].joined(separator: "\n"),
                                text: text, kind: kind, layout: layout ?? .init(), checklistReminder: checklistReminder))
         }
         return blocks
@@ -163,7 +201,14 @@ public struct MarkdownBlock: Identifiable, Equatable, Sendable {
     public func replacing(in source: String, with value: String) -> String {
         var original = source.components(separatedBy: "\n")
         guard lines.upperBound <= original.count, original[lines].joined(separator: "\n") == raw else { return source }
-        original.replaceSubrange(lines, with: value.components(separatedBy: "\n"))
+        var replacement = value.components(separatedBy: "\n")
+        if raw.hasSuffix("\r") || raw.contains("\r\n") {
+            for row in replacement.indices where (row + 1 < replacement.count || raw.hasSuffix("\r"))
+                && !replacement[row].hasSuffix("\r") {
+                replacement[row].append("\r")
+            }
+        }
+        original.replaceSubrange(lines, with: replacement)
         return original.joined(separator: "\n")
     }
 
@@ -174,10 +219,11 @@ public struct MarkdownBlock: Identifiable, Equatable, Sendable {
         guard lines.upperBound <= original.count, original[id].utf8.elementsEqual(raw.utf8),
               Self.parse(source).contains(where: { $0.id == id && $0.kind == kind }) else { return nil }
         guard checklistReminder != value else { return source }
-        let formatted = MarkdownParagraphLayout.split(raw)
+        let cr = raw.hasSuffix("\r") ? "\r" : ""
+        let formatted = MarkdownParagraphLayout.split(String(raw.dropLast(cr.count)))
         let prose = ChecklistReminder.split(formatted.text).text
         let update = value?.applying(to: prose) ?? prose
-        original[id] = formatted.layout?.applying(to: update) ?? update
+        original[id] = (formatted.layout?.applying(to: update) ?? update) + cr
         return original.joined(separator: "\n")
     }
 
@@ -213,6 +259,7 @@ public struct MarkdownBlock: Identifiable, Equatable, Sendable {
                         if item.row == id { destinationRow = order.range.lowerBound + reordered.count }
                         reordered.append(contentsOf: original[item.lines])
                     }
+                    Self.preserveLineEndings(of: original[order.range], in: &reordered)
                     original.replaceSubrange(order.range, with: reordered)
                 }
             }
@@ -256,7 +303,20 @@ public struct MarkdownBlock: Identifiable, Equatable, Sendable {
         for (position, original) in lineOrder.enumerated() {
             linePositions[original] = position
         }
-        return ChecklistOrder(body: lineOrder.map { lines[$0] }.joined(separator: "\n"), linePositions: linePositions)
+        var reordered = lineOrder.map { lines[$0] }
+        preserveLineEndings(of: lines[...], in: &reordered)
+        return ChecklistOrder(body: reordered.joined(separator: "\n"), linePositions: linePositions)
+    }
+
+    // The CR half of a CRLF belongs to its position, even when the last
+    // checklist item has no final line break and moves up in the list.
+    private static func preserveLineEndings(of original: ArraySlice<String>, in reordered: inout [String]) {
+        for (row, line) in original.enumerated() {
+            if line.hasSuffix("\r") != reordered[row].hasSuffix("\r") {
+                if line.hasSuffix("\r") { reordered[row].append("\r") }
+                else { reordered[row].removeLast() }
+            }
+        }
     }
 
     private struct ChecklistItem {
@@ -306,7 +366,7 @@ public struct MarkdownBlock: Identifiable, Equatable, Sendable {
                 // A paragraph can contain both indented and unindented lines.
                 // Its ownership is ambiguous, so leave this group in place.
                 guard preservingRow.map(child.lines.contains) != true,
-                      child.raw.split(separator: "\n").allSatisfy({ $0.allSatisfy(\.isWhitespace) || isNested($0) }) else {
+                      child.raw.split(whereSeparator: \.isNewline).allSatisfy({ $0.allSatisfy(\.isWhitespace) || isNested($0) }) else {
                     item.canMove = false
                     break
                 }
@@ -325,7 +385,7 @@ public struct MarkdownBlock: Identifiable, Equatable, Sendable {
 
     public var tableRows: [[String]] {
         guard kind == .table else { return [] }
-        return raw.components(separatedBy: "\n").enumerated().filter { $0.offset != 1 }.map { line in
+        return text.components(separatedBy: "\n").enumerated().filter { $0.offset != 1 }.map { line in
             MarkdownTable.splitRow(line.element).map(MarkdownTable.decodeCell)
         }
     }

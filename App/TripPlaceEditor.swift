@@ -25,6 +25,8 @@ struct TripItemEditor: View {
     }
 
     struct Change {
+        let id: UUID
+        let destination: String?
         let title: String
         let replacements: [Int: String]
         let additions: [String]
@@ -39,7 +41,6 @@ struct TripItemEditor: View {
         }
 
         func append(to day: inout Trip.Day, as kind: NewItem) -> Bool {
-            let id = UUID()
             let inserted: Bool
             switch kind {
             case .checklist:
@@ -119,8 +120,21 @@ struct TripItemEditor: View {
     @Environment(\.locale) private var locale
     @State private var choosingNote = false
     @State private var title: String
+    @State private var dayKey: String?
+    @State private var clock: String
+    @State private var confirmingDayMove = false
+    @State private var reads: [UUID] = []
+    @State private var suggestions: [UUID: [TripBookingDraft.ItemSuggestion]] = [:]
+    @State private var readErrors: [UUID: String] = [:]
+    private let editingID: UUID?
+    private let originalTitle: String?
+    private let tripDates: [String]
+    private let attachments: [Attachment]
+    private let staged: [TripDayDraft.StagedFile]
+    private let insideDayEditor: Bool
     @FocusState private var focusingName: Bool
     @State private var coordinateLookup: CoordinateLookup?
+    @State private var saveAfterLookup = false
     @State private var unavailableCoordinatesFor: UUID?
     @State private var resources: [Resource]
     @State private var files: [TripDayDraft.StagedFile] = []
@@ -140,9 +154,18 @@ struct TripItemEditor: View {
     private let removeItem: (() async throws -> Void)?
     private let save: (Change) async throws -> Void
 
-    init(adding kind: NewItem, day: Trip.Day, location: Trip.ItemLocation, save: @escaping (Change) async throws -> Void) {
+    init(adding kind: NewItem, day: Trip.Day, location: Trip.ItemLocation,
+         dates: [String] = [], insideDayEditor: Bool = false, save: @escaping (Change) async throws -> Void) {
         self.kind = kind
         self.location = location
+        self.insideDayEditor = insideDayEditor
+        self.attachments = []
+        self.staged = []
+        editingID = nil
+        originalTitle = nil
+        tripDates = dates
+        _dayKey = State(initialValue: Self.dayKey(location))
+        _clock = State(initialValue: "")
         originalDirections = nil
         suggestedOrigin = day.suggestedOrigin()
         self.removeItem = nil
@@ -153,6 +176,7 @@ struct TripItemEditor: View {
     }
 
     init(item: Trip.MarkdownChecklistItem, day: Trip.Day, location: Trip.ItemLocation, attachments: [Attachment],
+         dates: [String] = [], staged: [TripDayDraft.StagedFile] = [], insideDayEditor: Bool = false,
          remove: (() async throws -> Void)? = nil, save: @escaping (Change) async throws -> Void) {
         self.kind = nil
         self.location = location
@@ -166,8 +190,27 @@ struct TripItemEditor: View {
             Value(source: source, attachments: attachments).map { Resource(line: line, value: $0) }
         }
         original = entries
-        _title = State(initialValue: item.title)
+        editingID = item.id
+        originalTitle = item.title
+        self.insideDayEditor = insideDayEditor
+        self.attachments = attachments
+        self.staged = staged
+        tripDates = dates
+        let key = Self.dayKey(location)
+        _dayKey = State(initialValue: key)
+        let fields = Trip.Day.itemFields(item.title)
+        _title = State(initialValue: key == nil ? item.title : fields.name)
+        _clock = State(initialValue: key == nil ? "" : fields.time ?? "")
         _resources = State(initialValue: entries)
+    }
+
+    private static func dayKey(_ location: Trip.ItemLocation) -> String? {
+        if case .day(let date) = location { return date }
+        return nil
+    }
+
+    private var destination: String? {
+        dayKey == Self.dayKey(location) ? nil : dayKey
     }
 
     private var navigationTitle: LocalizedStringKey {
@@ -187,7 +230,7 @@ struct TripItemEditor: View {
     }
 
     private var name: String { title.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var busy: Bool { isImporting || isSaving }
+    private var busy: Bool { isImporting || isSaving || saveAfterLookup }
 
     private var linkedNotes: Set<UUID> {
         Set(resources.compactMap { resource in
@@ -199,10 +242,26 @@ struct TripItemEditor: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Name") {
+                Section {
                     TextField(titleFieldLabel, text: $title)
                         .focused($focusingName)
                         .accessibilityIdentifier("trip-item-title")
+                    if let dayKey, let selected = Trip.calendarDate(dayKey),
+                       let first = tripDates.first.flatMap({ Trip.calendarDate($0) }),
+                       let last = tripDates.last.flatMap({ Trip.calendarDate($0) }), first <= last,
+                       let end = Calendar.current.dateInterval(of: .day, for: last)?.end {
+                        let range = Calendar.current.startOfDay(for: first)...end.addingTimeInterval(-1)
+                        DatePicker("Date", selection: Binding(get: { selected }, set: {
+                            self.dayKey = Trip.dateKey(for: $0)
+                        }), in: range, displayedComponents: .date)
+                        .accessibilityIdentifier("trip-item-date")
+                        BookingScheduleField(title: "Time", value: $clock, component: .time, suggestedDate: nil)
+                            .accessibilityIdentifier("trip-item-time")
+                    }
+                } header: {
+                    #if os(iOS)
+                    Text("Name")
+                    #endif
                 }
 
                 Section {
@@ -256,7 +315,7 @@ struct TripItemEditor: View {
                                         .font(.footnote)
                                         .buttonStyle(.borderless)
                                         .accessibilityIdentifier("trip-item-use-map-coordinates")
-                                    } else if !hasCoordinates, TripMapShareLink.isShortURL(url) {
+                                    } else if !hasCoordinates, TripMapShareLink.needsLookup(url) {
                                         if unavailableCoordinatesFor == resource.id {
                                             Text("Coordinates are unavailable for this link.")
                                                 .font(.footnote)
@@ -282,6 +341,7 @@ struct TripItemEditor: View {
                     Button("Add Link", systemImage: "link") {
                         resources.append(.init(value: .link(label: "", address: "")))
                     }
+                    .accessibilityIdentifier("trip-item-add-link")
                     Button("Link a Note", systemImage: "note.text.badge.plus") { choosingNote = true }
                         .accessibilityIdentifier("trip-item-link-note")
                         .popover(isPresented: $choosingNote, arrowEdge: .bottom) {
@@ -295,12 +355,17 @@ struct TripItemEditor: View {
 
                 Section("Files") {
                     ForEach(resources) { resource in
-                        if case .file(_, let filename) = resource.value {
+                        if case .file(let fileID, let filename) = resource.value {
                             HStack {
                                 Label(filename, systemImage: "doc")
                                     .lineLimit(2)
                                 Spacer(minLength: 4)
                                 Menu {
+                                    if isPDF(fileID, filename: filename) {
+                                        Button("Read PDF", systemImage: "text.viewfinder") { readPDF(fileID) }
+                                            .disabled(reads.contains(fileID))
+                                            .accessibilityIdentifier("trip-item-read-pdf")
+                                    }
                                     Button("Replace File", systemImage: "arrow.trianglehead.clockwise") { chooseFile(replacing: resource.id) }
                                     Button("Remove File", systemImage: "trash", role: .destructive) { remove(resource) }
                                 } label: {
@@ -308,7 +373,9 @@ struct TripItemEditor: View {
                                         .labelStyle(.iconOnly)
                                 }
                                 .menuIndicator(.hidden)
+                                .accessibilityIdentifier("trip-item-file-actions")
                             }
+                            pdfSuggestions(fileID)
                         }
                     }
                     Button("Attach File", systemImage: "paperclip") { chooseFile(replacing: nil) }
@@ -358,13 +425,26 @@ struct TripItemEditor: View {
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
+                #if os(iOS)
+                ToolbarItem(placement: .principal) {
+                    Text(navigationTitle).font(.headline).lineLimit(1).minimumScaleFactor(0.75)
+                        .accessibilityAddTraits(.isHeader)
+                }
+                #endif
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(busy) }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(coordinateLookup != nil ? "Save Link" : kind == nil ? "Save" : "Add", action: confirm)
+                    Button(coordinateLookup != nil ? "Save Link" : kind == nil ? "Save" : "Add") {
+                        if insideDayEditor && destination != nil { confirmingDayMove = true }
+                        else { confirm() }
+                    }
                         .disabled(busy || name.isEmpty || resources.contains { !$0.value.valid })
                         .keyboardShortcut(.defaultAction)
                         .accessibilityIdentifier("trip-item-confirm")
                 }
+            }
+            .confirmationDialog("Save this day and move the item?", isPresented: $confirmingDayMove, titleVisibility: .visible) {
+                Button("Save Day", action: confirm)
+                Button("Cancel", role: .cancel) {}
             }
             .sheet(isPresented: $editingDirections) {
                 TripDirectionsEditor(title: name, location: location, initial: directions, origin: suggestedOrigin) {
@@ -404,6 +484,9 @@ struct TripItemEditor: View {
                 focusingName = true
             }
         }
+        .task(id: reads.first) {
+            if let fileID = reads.first { await extractPDF(fileID) }
+        }
         .task(id: coordinateLookup) {
             if let request = coordinateLookup { await completeLookup(request) }
         }
@@ -435,7 +518,7 @@ struct TripItemEditor: View {
             return
         }
         resources.removeAll { $0.id == previousCoordinate }
-        guard let url, TripMapShareLink.isShortURL(url), !hasCoordinates else { return }
+        guard let url, TripMapShareLink.needsLookup(url), !hasCoordinates else { return }
         coordinateLookup = CoordinateLookup(link: link, url: url)
     }
 
@@ -451,6 +534,10 @@ struct TripItemEditor: View {
             installCoordinates(point, from: request.url)
         } else {
             unavailableCoordinatesFor = request.link
+        }
+        if saveAfterLookup {
+            saveAfterLookup = false
+            confirm()
         }
     }
 
@@ -538,6 +625,103 @@ struct TripItemEditor: View {
         if unavailableCoordinatesFor == resource.id { unavailableCoordinatesFor = nil }
         let coordinate = associatedCoordinate(for: resource)
         resources.removeAll { $0.id == resource.id || $0.id == coordinate }
+        discardReadIfUnused(resource.value)
+    }
+
+    private func discardReadIfUnused(_ value: Value) {
+        guard case .file(let id, _) = value, !resources.contains(where: {
+            if case .file(let other, _) = $0.value { return id == other }
+            return false
+        }) else { return }
+        reads.removeAll { $0 == id }
+        suggestions[id] = nil
+        readErrors[id] = nil
+    }
+
+    private func isPDF(_ id: UUID, filename: String) -> Bool {
+        if (filename as NSString).pathExtension.lowercased() == "pdf" { return true }
+        let attachment = attachments.first { $0.id == id } ?? files.first { $0.attachment.id == id }?.attachment
+        return attachment.flatMap { UTType($0.type) }?.conforms(to: .pdf) == true
+    }
+
+    private func readPDF(_ id: UUID) {
+        guard !reads.contains(id) else { return }
+        suggestions[id] = nil
+        readErrors[id] = nil
+        reads.append(id)
+    }
+
+    private func extractPDF(_ id: UUID) async {
+        let local = (files + staged).first { $0.attachment.id == id }?.document.url
+        let stored = attachments.first { $0.id == id }.map { library.disk.attachmentURL($0) }
+        defer {
+            if !Task.isCancelled && reads.first == id { reads.removeFirst() }
+        }
+        guard let url = local ?? stored, FileManager.default.fileExists(atPath: url.path) else {
+            readErrors[id] = locale.localized("This attachment is not downloaded yet.")
+            return
+        }
+        do {
+            let result = try await TripDocumentImport.loadDrafts(from: url, type: .pdf)
+            guard !Task.isCancelled, reads.first == id else { return }
+            suggestions[id] = result.compactMap { $0.itemSuggestion(locale: locale, scheduled: dayKey != nil) }
+        } catch {
+            if !Task.isCancelled, reads.first == id { readErrors[id] = AppLocalization.message(for: error) }
+        }
+    }
+
+    @ViewBuilder private func pdfSuggestions(_ id: UUID) -> some View {
+        if reads.contains(id) {
+            ProgressView("Reading PDF…").font(.subheadline)
+        } else if let error = readErrors[id] {
+            Text(verbatim: error).font(.footnote).foregroundStyle(.secondary)
+        } else if let drafts = suggestions[id] {
+            if drafts.isEmpty {
+                Text("No details found in PDF").font(.footnote).foregroundStyle(.secondary)
+            }
+            ForEach(drafts) { draft in
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("From PDF").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                    if let label = draft.name {
+                        suggestion("Name", value: label, applied: name == label) { title = label }
+                            .accessibilityIdentifier("trip-item-pdf-name")
+                    }
+                    if dayKey != nil {
+                        if let date = draft.date, let parsed = Trip.calendarDate(date) {
+                            if tripDates.contains(date) {
+                                suggestion("Date", value: parsed.formatted(.dateTime.day().month().year().locale(locale)),
+                                           applied: dayKey == date) { dayKey = date }
+                                    .accessibilityIdentifier("trip-item-pdf-date")
+                            } else {
+                                HStack {
+                                    Text("Outside trip dates")
+                                    Text(parsed, style: .date)
+                                }.font(.footnote).foregroundStyle(.secondary)
+                            }
+                        }
+                        if let time = draft.time {
+                            suggestion("Time", value: time, applied: clock == time) { clock = time }
+                                .accessibilityIdentifier("trip-item-pdf-time")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func suggestion(_ field: LocalizedStringKey, value: String, applied: Bool, accept: @escaping () -> Void) -> some View {
+        Button(action: accept) {
+            HStack {
+                Text(field).foregroundStyle(Color.primary)
+                Spacer(minLength: 8)
+                Text(verbatim: value).foregroundStyle(Color.primary).multilineTextAlignment(.trailing)
+                Image(systemName: applied ? "checkmark" : "arrow.up.circle")
+            }
+            .frame(minHeight: 40)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.borderless)
+        .disabled(applied)
     }
 
     private func chooseFile(replacing id: UUID?) {
@@ -558,10 +742,13 @@ struct TripItemEditor: View {
                 files.append(.init(attachment: attachment, document: file))
                 let value = Value.file(id: attachment.id, name: attachment.name)
                 if let index = resources.firstIndex(where: { $0.id == target }) {
+                    let previous = resources[index].value
                     resources[index].value = value
+                    discardReadIfUnused(previous)
                 } else {
                     resources.append(.init(value: value))
                 }
+                if isPDF(attachment.id, filename: attachment.name) { readPDF(attachment.id) }
             } catch {
                 if (error as NSError).code != NSUserCancelledError { problem = AppLocalization.message(for: error) }
             }
@@ -569,14 +756,26 @@ struct TripItemEditor: View {
     }
 
     private func confirm() {
+        guard !busy else { return }
+        // Do not dismiss the sheet and cancel an in-flight lookup on a fast save.
+        // A timeout still saves the original URL, with Find Coordinates available on reopen.
+        if coordinateLookup != nil {
+            saveAfterLookup = true
+            return
+        }
         let edits = original.reduce(into: [Int: String]()) { result, resource in
             guard let line = resource.line else { return }
-            let replacement = resources.first { $0.id == resource.id }?.value
+            // SwiftUI can recreate the view while retaining its edited resources.
+            // Only the source line is stable across both snapshots of this item.
+            let replacement = resources.first { $0.line == line }?.value
             guard replacement != resource.value else { return }
             result[line] = replacement?.source ?? ""
         }
         let additions = resources.filter { $0.line == nil }.compactMap { $0.value.source }
-        let change = Change(title: name, replacements: edits, additions: additions, files: files,
+        let label = dayKey == nil ? name : Trip.Day.scheduledTitle(name: name, time: clock.isEmpty ? nil : clock,
+                                                                  original: originalTitle)
+        let change = Change(id: editingID ?? UUID(), destination: destination,
+                            title: label, replacements: edits, additions: additions, files: files,
                             directions: directions, directionsChanged: directions != originalDirections)
         isSaving = true
         Task {

@@ -340,6 +340,15 @@ final class LibraryModel {
 
     func record(_ id: UUID) -> Note? { snapshot.notes.first { $0.id == id } }
     func matchesSearch(_ note: Note, query: String) -> Bool { searchIndex.matches(note, query: query) }
+    // A background launch may refresh an existing activity before a window exists.
+    // This last observed system choice is device-local, never a synced preference.
+    var activitySystemDark: Bool {
+        get { UserDefaults.standard.bool(forKey: "activityLastSystemDark") }
+        set {
+            if newValue != activitySystemDark { UserDefaults.standard.set(newValue, forKey: "activityLastSystemDark") }
+        }
+    }
+
     var appearance: LibraryAppearance { snapshot.appearance ?? LibraryAppearance() }
     var defaultSaveFolderID: UUID? { snapshot.defaultSaveFolderID }
 
@@ -355,6 +364,7 @@ final class LibraryModel {
     func updateAppearance(_ change: (inout LibraryAppearance) -> Void) {
         do {
             snapshot.appearance = try disk.updateAppearance(change)
+            if #available(macOS 27.3, *), ready { TicketActivities.shared.enqueue(.refresh, library: self) }
             refreshNoteActivities()
             generation += 1
             queueCloudChanges()
@@ -413,7 +423,7 @@ final class LibraryModel {
         }
     }
 
-    func saveTripDay(_ draft: TripDayDraft) async throws {
+    func saveTripDay(_ draft: TripDayDraft, moving item: UUID? = nil, to date: String? = nil) async throws {
         let id = draft.id
         let day = draft.day
         let references = day.referencedAttachmentIDs
@@ -421,10 +431,7 @@ final class LibraryModel {
         guard let current = record(id.trip), current.trip != nil else { throw CocoaError(.fileNoSuchFile) }
         let base = draft.base
         let update: @Sendable (inout Trip) throws -> Void = { trip in
-            if case .day(let date) = id.location, !trip.dateKeys.contains(date) {
-                throw TripDaySaveError.dayChanged
-            }
-            guard trip.day(at: id.location) == base, trip.setDay(day, at: id.location) else {
+            guard trip.saveEditedDay(day, replacing: base, at: id.location, moving: item, to: date) else {
                 throw TripDaySaveError.dayChanged
             }
         }

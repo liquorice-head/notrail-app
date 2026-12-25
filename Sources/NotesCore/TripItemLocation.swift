@@ -32,6 +32,23 @@ extension Trip {
         return true
     }
 
+    /// Save an item edit and optional day change together, including the item's
+    /// nested Markdown and resources. Reject stale edits before either day changes.
+    @discardableResult
+    public mutating func saveEditedDay(_ plan: Day, replacing base: Day, at source: ItemLocation,
+                                       moving item: UUID? = nil, to date: String? = nil) -> Bool {
+        guard day(at: source) == base else { return false }
+        if case .day(let key) = source, !dateKeys.contains(key) { return false }
+        var revised = self
+        guard revised.setDay(plan, at: source) else { return false }
+        if let date {
+            guard case .day = source, let item, dateKeys.contains(date),
+                  revised.moveItem(item, from: source, to: .day(date)) else { return false }
+        }
+        self = revised
+        return true
+    }
+
     /// Move the item and its indented Markdown, matching the time when moving into a day.
     @discardableResult
     public mutating func moveItem(_ id: UUID, from source: ItemLocation, to destination: ItemLocation) -> Bool {

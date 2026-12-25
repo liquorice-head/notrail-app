@@ -92,14 +92,11 @@ struct MarkdownImport: Sendable {
         let file = try String(contentsOf: url, encoding: .utf8)
         var note = Note(importingMarkdown: file, fallbackTitle: url.deletingPathExtension().lastPathComponent,
                         folderID: folder)
-        let pattern = /\]\(([^()]+)\)/
+        let allowed = root.resolvingSymlinksInPath().standardizedFileURL.pathComponents
         var seen = Set<URL>()
-        for match in MarkdownFrontMatter.body(in: file).matches(of: pattern) {
-            let path = String(match.1).trimmingCharacters(in: CharacterSet(charactersIn: "<>"))
-            guard URL(string: path)?.scheme == nil, !path.hasPrefix("/") else { continue }
-            let source = url.deletingLastPathComponent().appending(path: path.removingPercentEncoding ?? path).resolvingSymlinksInPath()
-            let allowed = root.resolvingSymlinksInPath().standardizedFileURL.path(percentEncoded: false) + "/"
-            guard source.standardizedFileURL.path(percentEncoded: false).hasPrefix(allowed), seen.insert(source).inserted,
+        for path in NoteAttachmentReference.relativeFilePaths(in: file) {
+            let source = url.deletingLastPathComponent().appending(path: path).resolvingSymlinksInPath().standardizedFileURL
+            guard source.pathComponents.starts(with: allowed), seen.insert(source).inserted,
                   let properties = try? source.resourceValues(forKeys: [.isRegularFileKey, .contentTypeKey]),
                   properties.isRegularFile == true else { continue }
             let attachment = Attachment(name: source.lastPathComponent, type: (properties.contentType ?? .data).identifier)

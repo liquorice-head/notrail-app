@@ -36,7 +36,7 @@ struct NoteCanvasEdit {
         let info = kind == .code
             ? block?.raw.components(separatedBy: "\n").first?.drop(while: { $0.isWhitespace || $0 == "`" || $0 == "~" })
             : nil
-        initialLanguage = info.map(String.init) ?? ""
+        initialLanguage = info.map { String($0).trimmingCharacters(in: .newlines) } ?? ""
         language = initialLanguage
         initialText = kind == .code ? AttributedString(content) : NoteInlineText.render(content, forEditing: true)
         text = initialText

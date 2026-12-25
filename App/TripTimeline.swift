@@ -18,6 +18,7 @@ struct TripTimeline: View {
         let place: (Int, Int) -> Bool
     }
     var reordering: Reordering?
+    var directReorder: Reordering?
     var ticketNote: Note?
     var ticketLocation: Trip.ItemLocation?
     private var ticketDay: String? {
@@ -157,6 +158,8 @@ struct TripTimeline: View {
                 case .prose(let blocks):
                     details(blocks)
                 case .checklist(let rows):
+                    let siblings = rows.compactMap { $0.topLevelTask?.id }
+                    let positions = Dictionary(uniqueKeysWithValues: siblings.enumerated().map { ($1, $0) })
                     VStack(alignment: .leading, spacing: 0) {
                         ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                             let first = index == 0
@@ -164,9 +167,11 @@ struct TripTimeline: View {
                             timelineCard(row, next: row.id == nextID, first: first, last: last) {
                                 switch row {
                                 case .task(let item):
-                                    if let reordering, row.topLevelTask != nil {
-                                        let siblings = rows.compactMap(\.topLevelTask)
-                                        sortableRow(item, first: first, last: last, siblings: siblings, reordering: reordering)
+                                    if let reordering = reordering ?? directReorder, let position = positions[item.id] {
+                                        sortableRow(item, first: first, last: last,
+                                                    previous: position > 0 ? siblings[position - 1] : nil,
+                                                    next: position + 1 < siblings.count ? siblings[position + 1] : nil,
+                                                    reordering: reordering)
                                     } else {
                                         taskRow(item, first: first, last: last)
                                     }
@@ -258,6 +263,42 @@ struct TripTimeline: View {
         }
     }
 
+    @ViewBuilder private func bookingAction(_ document: Trip.BookingDocumentItem, attachment: Attachment,
+                                            @ViewBuilder label: () -> some View) -> some View {
+        let open = { openAttachment(attachment) }
+        #if os(iOS)
+        if usesCards {
+            // The system morphs the menu label as it dismisses. Keep the text
+            // and PDF in the card, with a single menu covering their bounds.
+            label()
+                .accessibilityHidden(true)
+                .overlay {
+                    Menu {
+                        SwiftUI.Section {
+                            bookingCommands(document)
+                        } header: {
+                            Text(verbatim: [document.time, document.title].compactMap { $0 }.joined(separator: " "))
+                        }
+                    } label: {
+                        Color.clear.contentShape(.rect)
+                    } primaryAction: {
+                        open()
+                    }
+                    .accessibilityAddTraits(document.isCompleted && (toggleBookingDocument == nil || reordering != nil) ? .isSelected : [])
+                    .menuIndicator(.hidden)
+                }
+        } else {
+            Button(action: open, label: label).contextMenu { bookingCommands(document) }
+        }
+        #else
+        Button(action: open, label: label).contextMenu { bookingCommands(document) }
+        #endif
+    }
+
+    private func bookingCommands(_ document: Trip.BookingDocumentItem) -> some View {
+        TicketActivityCommands(note: ticketNote, fileID: document.attachmentID, bookingID: document.bookingID)
+    }
+
     private func taskPresentation(_ task: MarkdownBlock) -> (label: AttributedString, time: String?) {
         let label = inlineMarkdown(task.text)
         guard usesCards, let time = Trip.Day.leadingTime(in: task.text) else { return (label, nil) }
@@ -330,7 +371,7 @@ struct TripTimeline: View {
                         .frame(width: 44, height: 34)
                         .accessibilityHidden(true)
                 } else if reordering == nil, let move {
-                    Button {
+                    let control = Button {
                         move(item.task)
                     } label: {
                         Image(systemName: bookmarksMode ? "calendar.badge.plus" : "arrow.turn.down.right")
@@ -341,6 +382,19 @@ struct TripTimeline: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel(bookmarksMode ? "Move to Day" : "Move Item")
                     .accessibilityIdentifier("trip-move-item-\(item.id)")
+                    if let directReorder, item.task.raw.first?.isWhitespace != true {
+                        dragControl(control, for: item, scope: directReorder.scope)
+                    } else {
+                        control
+                    }
+                } else if let directReorder, item.task.raw.first?.isWhitespace != true {
+                    let grip = Image(systemName: "line.3.horizontal")
+                        .foregroundStyle(.secondary)
+                        .frame(width: 44, height: 44)
+                        .contentShape(.rect)
+                        .accessibilityLabel("Drag to reorder")
+                        .accessibilityIdentifier("trip-drag-item-\(item.id)")
+                    dragControl(grip, for: item, scope: directReorder.scope)
                 }
             }
 
@@ -370,11 +424,12 @@ struct TripTimeline: View {
         }
         .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
 
-        return HStack(alignment: .top, spacing: 0) {
+        let checkboxSize: CGFloat = 44
+        @ViewBuilder var checkbox: some View {
             if let toggleBookingDocument, reordering == nil {
                 Button { toggleBookingDocument(document) } label: {
                     taskSymbol(document.isCompleted)
-                        .frame(width: 44, height: 44, alignment: .leading)
+                        .frame(width: checkboxSize, height: checkboxSize, alignment: .leading)
                         .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
@@ -383,15 +438,19 @@ struct TripTimeline: View {
                 .accessibilityAddTraits(document.isCompleted ? .isSelected : [])
                 .accessibilityIdentifier("trip-booking-document-check-\(document.id.uuidString)")
             } else {
-                taskSymbol(document.isCompleted).frame(width: 44, height: 44, alignment: .leading)
+                taskSymbol(document.isCompleted).frame(width: checkboxSize, height: checkboxSize, alignment: .leading)
             }
+        }
 
-            if let attachment = attachments.first(where: { $0.id == document.attachmentID }) {
-                Button {
-                    openAttachment(attachment)
-                } label: {
+        let attachment = attachments.first { $0.id == document.attachmentID }
+        return HStack(alignment: .top, spacing: 0) {
+            if !usesCards || attachment == nil { checkbox }
+            if let attachment {
+                bookingAction(document, attachment: attachment) {
                     VStack(alignment: .leading, spacing: 5) {
-                        title
+                        // Only the title reserves a column for the check. Files share the
+                        // same leading edge as resources on authored itinerary items.
+                        title.padding(.leading, usesCards ? checkboxSize : 0)
                         chip(attachment.name, icon: "doc")
                     }
                     .contentShape(.rect)
@@ -399,10 +458,10 @@ struct TripTimeline: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(Text(verbatim: "\(spokenTitle), \(attachment.name)"))
                 .accessibilityHint("Open attachment")
-                .contextMenu {
-                    TicketActivityCommands(note: ticketNote, fileID: document.attachmentID, bookingID: document.bookingID)
-                }
                 .accessibilityIdentifier("trip-booking-document-open-\(document.id.uuidString)")
+                .overlay(alignment: .topLeading) {
+                    if usesCards { checkbox }
+                }
             } else {
                 title
             }
@@ -460,14 +519,48 @@ struct TripTimeline: View {
             .contentShape(.rect)
     }
 
-    private func sortableRow(_ item: Item, first: Bool, last: Bool, siblings: [Item], reordering: Reordering) -> some View {
+    private func dragControl(_ control: some View, for item: Item, scope: String) -> some View {
+        control
+            .contentShape(.dragPreview, RoundedRectangle(cornerRadius: AppLayout.cornerRadius))
+            .draggable("notrail-trip-task:\(scope):\(item.id)") {
+                dragLabel(item)
+            }
+            .accessibilityHint("Drag to reorder")
+            .help("Drag to reorder")
+    }
+
+    private func dragLabel(_ item: Item) -> some View {
+        let shape = RoundedRectangle(cornerRadius: AppLayout.cornerRadius)
+        return Text(verbatim: String(inlineMarkdown(item.task.text).characters))
+            .font(.body)
+            .foregroundStyle(Color.primary)
+            .lineLimit(3)
+            .frame(maxWidth: 250, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(12)
+            #if os(macOS)
+            .background(Color(nsColor: .windowBackgroundColor), in: shape)
+            #else
+            .background(Color(uiColor: .systemBackground), in: shape)
+            #endif
+            .contentShape(.dragPreview, shape)
+    }
+
+    private func sortableRow(_ item: Item, first: Bool, last: Bool, previous: Int?, next: Int?,
+                             reordering: Reordering) -> some View {
         let prefix = "notrail-trip-task:\(reordering.scope):"
-        let index = siblings.firstIndex { $0.id == item.id } ?? 0
-        return taskRow(item, first: first, last: last)
+        let row = taskRow(item, first: first, last: last)
             .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("trip-reorder-item-\(item.id)")
-            .contentShape(.rect)
-            .draggable(prefix + String(item.id))
+        return Group {
+            if directReorder != nil {
+                row
+            } else {
+                row.accessibilityIdentifier("trip-reorder-item-\(item.id)")
+                    .contentShape(.rect)
+                    .contentShape(.dragPreview, RoundedRectangle(cornerRadius: AppLayout.cornerRadius))
+                    .draggable(prefix + String(item.id)) { dragLabel(item) }
+            }
+        }
             .dropDestination(for: String.self) { values, _ in
                 guard let value = values.first, value.hasPrefix(prefix),
                       let row = Int(value.dropFirst(prefix.count)), row != item.id else { return false }
@@ -476,16 +569,18 @@ struct TripTimeline: View {
                 if hovering { dropTarget = item.id }
                 else if dropTarget == item.id { dropTarget = nil }
             }
-            .overlay(alignment: .top) {
+            .overlay {
                 if dropTarget == item.id {
-                    Rectangle().fill(accent).frame(height: 2)
+                    RoundedRectangle(cornerRadius: AppLayout.cornerRadius)
+                        .fill(accent.opacity(0.12))
+                        .allowsHitTesting(false)
                 }
             }
             .accessibilityAction(named: Text("Move Up")) {
-                if index > 0 { _ = reordering.place(item.id, siblings[index - 1].id) }
+                if let previous { _ = reordering.place(item.id, previous) }
             }
             .accessibilityAction(named: Text("Move Down")) {
-                if index + 1 < siblings.count { _ = reordering.place(item.id, siblings[index + 1].id) }
+                if let next { _ = reordering.place(item.id, next) }
             }
     }
 
