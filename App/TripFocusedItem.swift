@@ -38,7 +38,7 @@ struct TripFocusedItem: View {
                         }
                     } : nil,
                                  openAttachment: openAttachment, dismissBeforeOpeningNote: { dismiss() }, showsConnector: false,
-                                 ticketNote: current, openDirections: {
+                                 ticketNote: current, ticketLocation: request.source, openDirections: {
                         directions = TripDirectionsSession(note: current, location: request.source, line: item.line + $0.id)
                     })
                         .padding(20)

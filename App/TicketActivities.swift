@@ -19,12 +19,20 @@ final class TicketActivities {
     @ObservationIgnored private var dark = false
     private static let capacity = 8
 
+    static var activitiesEnabled: Bool {
+        return ActivityAuthorizationInfo().areActivitiesEnabled
+    }
+
     private static var current: Live? {
         Live.activities.first { $0.activityState == .active || $0.activityState == .stale }
     }
 
     static func activePass(for key: Key) -> TicketPass? {
         shared.activePasses.first { $0.key == key && $0.expires > .now }
+    }
+
+    static var activeNoteIDs: Set<UUID> {
+        Set(shared.activePasses.map { $0.key.noteID })
     }
 
     enum Change {
@@ -59,7 +67,7 @@ final class TicketActivities {
         for pass in existing { manualDays[pass.key] = pass.manualDay }
         switch change {
         case .add(let key):
-            guard ActivityAuthorizationInfo().areActivitiesEnabled else {
+            guard Self.activitiesEnabled else {
                 library.error = AppLocalization.text("Enable Live Activities for Notrail in Settings.")
                 return
             }
@@ -93,10 +101,8 @@ final class TicketActivities {
             return
         }
 
-        let state = Self.presentation(entries, appearance: library.appearance, dark: dark, existing: existing, now: now)
-        let passes = state.passes
-        // ActivityKit accepts at most 4 KB including attributes. Never discard a selected ticket to fit.
-        guard passes.count <= Self.capacity, let encoded = try? JSONEncoder().encode(state), encoded.count <= 3_900 else {
+        let presentation = Self.presentation(entries, appearance: library.appearance, dark: dark, existing: existing, now: now)
+        guard presentation.passes.count <= Self.capacity, let state = Self.fitting(presentation) else {
             if case .add = change {
                 library.error = AppLocalization.text("Remove a ticket from the Live Activity before adding another.")
             } else if let id = live?.id {
@@ -106,6 +112,7 @@ final class TicketActivities {
             }
             return
         }
+        let passes = state.passes
         guard let next = passes.map(\.expires).min() else { return }
         let content = ActivityContent(state: state, staleDate: next)
         if let id = live?.id {
@@ -136,8 +143,10 @@ final class TicketActivities {
                               seat: entry.booking?.seat.map { Self.label($0, bytes: 72) },
                               time: entry.booking?.startTime)
         }
-        return State(passes: passes, accentRGB: Self.accent(appearance, dark: dark),
-                     open: locale.localized("Open"), then: locale.localized("Up next"))
+        let palette = ActivityPalette.make(appearance)
+        let variant = palette.variant(for: dark ? .dark : .light)
+        return State(passes: passes, accentRGB: AppThemePalette.readableAccent(variant.accent, on: variant.background),
+                     open: locale.localized("Open"), then: locale.localized("Up next"), palette: palette)
     }
 
     private nonisolated static func update(_ id: String, content: ActivityContent<State>) async {
@@ -148,6 +157,19 @@ final class TicketActivities {
         await Live.activities.first { $0.id == id }?.end(nil, dismissalPolicy: .immediate)
     }
 
+    // System mode adds a second palette. Keep the full queue when switching
+    // themes by shortening only displayed titles near ActivityKit's 4 KB limit.
+    private static func fitting(_ presentation: State) -> State? {
+        var state = presentation
+        for limit in [112, 80, 48, 24] {
+            for index in state.passes.indices {
+                state.passes[index].title = label(presentation.passes[index].title, bytes: limit)
+            }
+            if let encoded = try? JSONEncoder().encode(state), encoded.count <= 3_900 { return state }
+        }
+        return nil
+    }
+
     private static func label(_ text: String, bytes: Int) -> String {
         guard text.utf8.count > bytes else { return text }
         var result = ""
@@ -156,18 +178,6 @@ final class TicketActivities {
             result.append(character)
         }
         return result + "…"
-    }
-
-    static func accent(_ appearance: LibraryAppearance, dark: Bool) -> UInt32 {
-        let useDark = appearance.theme == "dark" || (appearance.theme == "system" && dark)
-        let theme = AppAppearanceChoice.resolve(useDark ? appearance.darkAppearance : appearance.lightAppearance, dark: useDark)
-        var environment = EnvironmentValues()
-        environment.colorScheme = .dark
-        let color = Palette.color(appearance.accent) ?? theme.palette.tint ?? .accentColor
-        let value = color.resolve(in: environment)
-        func byte(_ component: Float) -> UInt32 { UInt32((min(1, max(0, component)) * 255).rounded()) }
-        let rgb = byte(value.red) << 16 | byte(value.green) << 8 | byte(value.blue)
-        return AppThemePalette.readableAccent(rgb, on: TicketFace.backgroundRGB)
     }
 
     private func cancelRefresh() {
@@ -234,9 +244,11 @@ struct TicketActivityLifecycle: ViewModifier {
         let modified: Date
     }
 
-    private var trips: [Revision] {
-        library.snapshot.notes.compactMap { note in
-            guard note.isActive, note.sealed == nil, note.trip != nil else { return nil }
+    private var ticketSources: [Revision] {
+        guard #available(macOS 27.3, *) else { return [] }
+        let selected = TicketActivities.activeNoteIDs
+        return library.snapshot.notes.compactMap { note in
+            guard note.isActive, note.sealed == nil, note.trip != nil || selected.contains(note.id) else { return nil }
             return Revision(id: note.id, revision: note.revision, modified: note.modified)
         }
     }
@@ -247,7 +259,7 @@ struct TicketActivityLifecycle: ViewModifier {
             .onChange(of: phase) { _, phase in if phase == .active { refresh() } }
             .onChange(of: library.snapshot.appearance) { refresh() }
             .onChange(of: scheme) { refresh() }
-            .onChange(of: trips) { refresh() }
+            .onChange(of: ticketSources) { refresh() }
     }
 
     private func refresh() {

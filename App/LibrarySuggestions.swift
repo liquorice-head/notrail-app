@@ -8,6 +8,7 @@ import OSLog
 final class LibrarySuggestions: NSObject, @preconcurrency CLLocationManagerDelegate {
     static let visibilityPreference = "showLibraryNow"
 
+    private(set) var currentTripID: UUID?
     private(set) var ticket: TripSuggestions.Match?
     private(set) var notes: [NoteSuggestionHistory.Recommendation] = []
 
@@ -45,6 +46,7 @@ final class LibrarySuggestions: NSObject, @preconcurrency CLLocationManagerDeleg
             clearLocation()
             lastLocationRequest = nil
             if !enabled {
+                currentTripID = nil
                 ticket = nil
                 notes = []
             }
@@ -70,7 +72,7 @@ final class LibrarySuggestions: NSObject, @preconcurrency CLLocationManagerDeleg
                 ?? NoteSuggestionHistory()
         }
         eligibleNoteIDs = Set(notes.filter(Self.learnsFrom).map(\.id))
-        trips = Dictionary(uniqueKeysWithValues: notes.filter(Self.suggestsDocuments).map { ($0.id, $0) })
+        trips = Dictionary(uniqueKeysWithValues: notes.filter(Self.suggestsTrip).map { ($0.id, $0) })
         prune(at: .now)
         guard isRunning else { return }
         if needsStart { start() }
@@ -89,7 +91,7 @@ final class LibrarySuggestions: NSObject, @preconcurrency CLLocationManagerDeleg
             if isRunning { refreshHabitualNotes(at: .now) }
         }
         let previous = trips[note.id]
-        if Self.suggestsDocuments(note) {
+        if Self.suggestsTrip(note) {
             guard previous?.trip != note.trip || previous?.attachments != note.attachments else { return }
             trips[note.id] = note
         } else {
@@ -137,11 +139,13 @@ final class LibrarySuggestions: NSObject, @preconcurrency CLLocationManagerDeleg
     private func refreshTicket(at date: Date) {
         ticket = TripSuggestions.best(in: Array(trips.values), at: date, location: currentLocation(at: date),
                                       isAvailable: isLocal)
+        currentTripID = NoteSuggestionHistory.currentTrip(in: Array(trips.values), at: date,
+                                                           preferred: ticket?.noteID)
     }
 
     private func refreshHabitualNotes(at date: Date) {
         notes = history?.recommendations(at: date, zone: currentZone(at: date),
-                                         eligibleNoteIDs: eligibleNoteIDs) ?? []
+                                         eligibleNoteIDs: eligibleNoteIDs, limit: 4) ?? []
     }
 
     private func isLocal(_ attachment: Attachment) -> Bool {
@@ -281,7 +285,7 @@ final class LibrarySuggestions: NSObject, @preconcurrency CLLocationManagerDeleg
         note.isActive && note.sealed == nil && note.trip == nil
     }
 
-    private static func suggestsDocuments(_ note: Note) -> Bool {
-        note.isActive && note.sealed == nil && note.trip != nil && !note.attachments.isEmpty
+    private static func suggestsTrip(_ note: Note) -> Bool {
+        note.isActive && note.sealed == nil && note.trip != nil
     }
 }

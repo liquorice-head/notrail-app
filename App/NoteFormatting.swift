@@ -144,6 +144,7 @@ extension MarkdownParagraphLayout.LineSpacing {
 }
 
 struct NoteFormatIcon: View {
+    @Environment(\.appSurfacePalette) private var surfaces
     let title: LocalizedStringKey
     let symbol: String
     var active = false
@@ -151,7 +152,7 @@ struct NoteFormatIcon: View {
     var body: some View {
         Label(title, systemImage: symbol)
             .labelStyle(.iconOnly)
-            .foregroundStyle(active ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
+            .foregroundStyle(active ? AnyShapeStyle(.tint) : AnyShapeStyle(surfaces.color(for: .text) ?? .primary))
             .frame(minWidth: 44, minHeight: 44)
             .contentShape(.rect)
     }

@@ -49,6 +49,7 @@ enum Palette {
 }
 
 struct AppearanceSettings: View {
+    @AppStorage("usesNewDesign") private var usesNewDesign = true
     @Environment(\.appSurfacePalette) private var surfaces
     @Environment(LibraryModel.self) private var library
     @Environment(\.locale) private var locale
@@ -115,6 +116,8 @@ struct AppearanceSettings: View {
             ProcessingSettings(state: processing)
             VoiceSettings()
             Section("Appearance") {
+                Toggle("New layout on this device", isOn: $usesNewDesign)
+                    .accessibilityIdentifier("app-new-layout")
                 Picker("Theme", selection: theme) {
                     ForEach(AppTheme.allCases) { Text($0.title).tag($0) }
                 }

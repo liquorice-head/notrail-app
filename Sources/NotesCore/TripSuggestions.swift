@@ -100,7 +100,7 @@ public enum TripSuggestions {
             let relevantByFile = Dictionary(grouping: relevant, by: \.attachmentID)
             let windowsByFile = Dictionary(grouping: windows, by: \.attachmentID)
             let plan = trip.startDate <= today && today <= trip.endDate ? trip.days[today] : nil
-            let planItems = plan.map(plannedItems(in:)) ?? []
+            let planItems = plan.map { plannedItems(in: $0) } ?? []
             let plannedIDs = planItems.reduce(into: Set<UUID>()) { $0.formUnion($1.attachmentIDs) }
             let applicableIDs = plannedIDs.union(relevant.map(\.attachmentID))
             let available = note.attachments.filter { applicableIDs.contains($0.id) && isAvailable($0) }
@@ -190,29 +190,32 @@ public enum TripSuggestions {
         var attachmentIDs: Set<UUID> = []
         var coordinates: [Trip.Coordinate] = []
 
-        var isCandidate: Bool { !completed && !attachmentIDs.isEmpty && !coordinates.isEmpty }
+        func isCandidate(manual: Bool) -> Bool {
+            !completed && !attachmentIDs.isEmpty && (manual || !coordinates.isEmpty)
+        }
     }
 
     /// Without a location fix, a shared document cannot be attributed to just one stop.
     static func plannedDocumentTitle(for attachment: Attachment, in day: Trip.Day) -> String? {
-        let matches = plannedItems(in: day).filter { $0.attachmentIDs.contains(attachment.id) }
+        let matches = plannedItems(in: day, manual: true).filter { $0.attachmentIDs.contains(attachment.id) }
         guard let item = matches.first else { return nil }
         return matches.count == 1 && !item.title.isEmpty ? item.title : attachment.name
     }
 
-    private static func plannedItems(in day: Trip.Day) -> [PlannedItem] {
+    private static func plannedItems(in day: Trip.Day, manual: Bool = false) -> [PlannedItem] {
         var result: [PlannedItem] = []
         var owners: [PlannedItem] = []
         func process(_ block: MarkdownBlock) {
             let indentation = block.raw.prefix { $0 == " " || $0 == "\t" }.count
             while let owner = owners.last, owner.indentation >= indentation {
-                if owner.isCandidate { result.append(owner) }
+                if owner.isCandidate(manual: manual) { result.append(owner) }
                 owners.removeLast()
             }
             if case .checklist(let completed) = block.kind {
                 let title = MarkdownPlainText.inline(block.text)
                 owners.append(PlannedItem(line: block.id, title: title, indentation: indentation,
-                                          completed: completed || owners.last?.completed == true))
+                                          completed: completed || owners.last?.completed == true,
+                                          attachmentIDs: manual ? Trip.Day.attachmentReferences(in: block.raw) : []))
                 return
             }
             guard block.kind != .code, block.kind != .table,
@@ -227,6 +230,6 @@ public enum TripSuggestions {
         for block in MarkdownBlock.parse(day.markdownSource) {
             block.forEachTripDetail(process)
         }
-        return result + owners.filter(\.isCandidate)
+        return result + owners.filter { $0.isCandidate(manual: manual) }
     }
 }

@@ -8,6 +8,31 @@ extension Trip {
             public fileprivate(set) var details: [MarkdownBlock]
         }
 
+        /// Always computed from the unfiltered day. Hide Completed affects rows,
+        /// but it must not move events on the chart or reset the progress ring.
+        public struct Activity: Equatable, Sendable {
+            public private(set) var starts = Array(repeating: 0, count: 12)
+            public private(set) var completed = 0
+            public private(set) var total = 0
+
+            public init(blocks: [MarkdownBlock], bookingDocuments: [BookingDocumentItem]) {
+                for block in blocks {
+                    guard case .checklist(let done) = block.kind else { continue }
+                    count(time: Day.leadingTime(in: block.text), done: done)
+                }
+                for document in bookingDocuments {
+                    count(time: document.time, done: document.isCompleted)
+                }
+            }
+
+            private mutating func count(time: String?, done: Bool) {
+                total += 1
+                if done { completed += 1 }
+                guard let time, let hour = Int(time.prefix(2)), (0..<24).contains(hour) else { return }
+                starts[hour / 2] += 1
+            }
+        }
+
         public let entries: [Entry]
         public let bookingDocuments: [BookingDocumentItem]
 

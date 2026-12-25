@@ -189,3 +189,27 @@ public struct NoteSuggestionHistory: Codable, Sendable {
         (day - retainedDays + 1)...day
     }
 }
+
+extension NoteSuggestionHistory {
+    /// Keep one itinerary alongside the highest ranked note, even without a local ticket.
+    public static func currentTrip(in notes: [Note], at date: Date, calendar: Calendar = .current,
+                                   preferred: UUID? = nil) -> UUID? {
+        let key = Trip.dateKey(for: date, calendar: calendar)
+        let candidates = notes.filter { note in
+            note.isActive && note.sealed == nil && note.trip?.preferredDay(on: date, calendar: calendar) == key
+        }
+        if let preferred, candidates.contains(where: { $0.id == preferred }) { return preferred }
+        return candidates.sorted {
+            if $0.modified != $1.modified { return $0.modified > $1.modified }
+            return $0.id.uuidString < $1.id.uuidString
+        }.first?.id
+    }
+
+    public static func nearbyIDs(for recommendations: [Recommendation], tripID: UUID?) -> [UUID] {
+        var ids = recommendations.map(\.noteID)
+        if let tripID, !ids.contains(tripID) {
+            ids.insert(tripID, at: min(ids.count, 1))
+        }
+        return Array(ids.prefix(4))
+    }
+}

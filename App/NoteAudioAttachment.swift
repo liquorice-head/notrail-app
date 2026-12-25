@@ -176,6 +176,8 @@ final class NoteAudioPlayback: NSObject, AVAudioPlayerDelegate {
 
 struct NoteAudioAttachment: View {
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.usesNewDesign) private var usesNewDesign
+    @State private var waveform: (url: URL, peaks: [Float])?
     @State private var playback: NoteAudioPlayback
     @State private var activity = NoteAudioPlayback.activity
     let attachment: Attachment
@@ -210,12 +212,10 @@ struct NoteAudioAttachment: View {
                     if !embedded {
                         NoteAudioFileButton(attachment: attachment, iconOnly: false, perform: perform)
                     }
-                    Slider(value: Binding(get: { playback.position }, set: { playback.seek(to: $0) }),
-                           in: 0...max(0.001, playback.duration), onEditingChanged: playback.setSeeking)
+                    NoteWaveform(playback: playback,
+                                 peaks: usesNewDesign && waveform?.url == url ? waveform?.peaks ?? [] : [])
+                        .frame(height: usesNewDesign ? 50 : nil)
                         .disabled(!playback.isReady || activity.isRecording)
-                        .accessibilityLabel("Playback position")
-                        .accessibilityValue("\(NoteAudioPlayback.time(playback.position)) / \(NoteAudioPlayback.time(playback.duration))")
-                        .accessibilityIdentifier("audio-progress")
                     HStack {
                         Text(NoteAudioPlayback.time(playback.position)).accessibilityIdentifier("audio-elapsed")
                         Spacer()
@@ -228,13 +228,25 @@ struct NoteAudioAttachment: View {
         }
         .padding(embedded ? 0 : 12)
         .background(.quaternary.opacity(embedded ? 0 : 0.45), in: RoundedRectangle(cornerRadius: AppLayout.cornerRadius))
-        .task(id: url) {
-            playback.load(url)
-            while !Task.isCancelled {
+        .task(id: url) { playback.load(url) }
+        .task(id: playback.isPlaying) {
+            while playback.isPlaying, !Task.isCancelled {
                 playback.synchronize()
-                do { try await Task.sleep(for: .milliseconds(200)) }
+                do { try await Task.sleep(for: .milliseconds(usesNewDesign ? 40 : 200)) }
                 catch { break }
             }
+        }
+        .task(id: usesNewDesign ? url : nil) {
+            waveform = nil
+            guard usesNewDesign else { return }
+            let peaks = await NoteWaveformStore.peaks(for: url)
+            guard !peaks.isEmpty else { return }
+            // Do not replace the native slider in the middle of a drag.
+            while playback.isSeeking {
+                do { try await Task.sleep(for: .milliseconds(100)) }
+                catch { return }
+            }
+            if !Task.isCancelled { waveform = (url, peaks) }
         }
         .onDisappear { playback.pause() }
         .onChange(of: scenePhase) { _, phase in if phase == .background { playback.pause() } }
@@ -282,5 +294,95 @@ struct NoteAudioFileButton: View {
         .contextMenu {
             NoteAttachmentMenuActions(attachment: attachment, perform: perform)
         }
+    }
+}
+
+private struct NoteWaveform: View {
+    @Environment(\.appSurfacePalette) private var palette
+    @Environment(\.isEnabled) private var isEnabled
+    @GestureState private var dragging = false
+    let playback: NoteAudioPlayback
+    let peaks: [Float]
+
+    private var slider: some View {
+        Slider(value: Binding(get: { playback.position }, set: { playback.seek(to: $0) }),
+               in: 0...max(0.001, playback.duration), onEditingChanged: playback.setSeeking)
+            .accessibilityLabel("Playback position")
+            .accessibilityValue("\(NoteAudioPlayback.time(playback.position)) / \(NoteAudioPlayback.time(playback.duration))")
+            .accessibilityIdentifier("audio-progress")
+    }
+
+    var body: some View {
+        if peaks.isEmpty || !playback.isReady {
+            slider
+        } else {
+            let played = palette.color(for: .completion) ?? .accentColor
+            let marker = palette.color(for: .action) ?? .primary
+            let progress = playback.position / playback.duration
+            GeometryReader { proxy in
+                Canvas { context, size in
+                    let width = max(1, size.width - 6)
+                    let count = min(peaks.count, max(1, Int(width / 4.7)))
+                    let center = size.height / 2
+                    let cursor = 3 + width * CGFloat(progress)
+                    for i in 0..<count {
+                        let segment = peaks[(i * peaks.count / count)..<((i + 1) * peaks.count / count)]
+                        let peak = segment.max() ?? 0
+                        let mean = segment.reduce(0, +) / Float(segment.count)
+                        let strength = CGFloat((peak * 0.6 + mean * 0.4).squareRoot())
+                        let x = 3 + width * (CGFloat(i) + 0.5) / CGFloat(count)
+                        let height = 0.8 + strength * (center - 4)
+                        var bar = Path()
+                        bar.move(to: CGPoint(x: x, y: center - height))
+                        bar.addLine(to: CGPoint(x: x, y: center + height))
+                        context.stroke(bar, with: .color(x < cursor ? played : played.opacity(0.44)),
+                                       style: StrokeStyle(lineWidth: 2.8, lineCap: .round))
+                    }
+                    var head = Path()
+                    head.move(to: CGPoint(x: cursor, y: 3))
+                    head.addLine(to: CGPoint(x: cursor, y: size.height - 3))
+                    context.stroke(head, with: .color(marker), style: StrokeStyle(lineWidth: 2.4, lineCap: .round))
+                    context.fill(Path(ellipseIn: CGRect(x: cursor - 3, y: 0, width: 6, height: 6)), with: .color(marker))
+                }
+                .contentShape(Rectangle())
+                .simultaneousGesture(SpatialTapGesture().onEnded { tap in
+                    guard isEnabled else { return }
+                    seek(x: tap.location.x, width: proxy.size.width)
+                })
+                .simultaneousGesture(DragGesture()
+                    .updating($dragging) { _, state, _ in state = true }
+                    .onChanged { drag in
+                        guard isEnabled, playback.isSeeking || abs(drag.translation.width) > abs(drag.translation.height)
+                        else { return }
+                        if !playback.isSeeking { playback.setSeeking(true) }
+                        seek(x: drag.location.x, width: proxy.size.width)
+                    }
+                    .onEnded { drag in
+                        guard playback.isSeeking else { return }
+                        seek(x: drag.location.x, width: proxy.size.width)
+                        playback.setSeeking(false)
+                    })
+                // Recover even when a scroll gesture cancels the drag.
+                .onChange(of: dragging) { _, active in
+                    if !active, playback.isSeeking { playback.setSeeking(false) }
+                }
+                .onDisappear {
+                    if playback.isSeeking { playback.setSeeking(false) }
+                }
+                #if os(macOS)
+                .focusable(isEnabled)
+                .onMoveCommand { direction in
+                    guard isEnabled else { return }
+                    if direction == .left { playback.seek(to: playback.position - 5) }
+                    if direction == .right { playback.seek(to: playback.position + 5) }
+                }
+                #endif
+                .accessibilityRepresentation { slider }
+            }
+        }
+    }
+
+    private func seek(x: CGFloat, width: CGFloat) {
+        playback.seek(to: Double((x - 3) / max(1, width - 6)) * playback.duration)
     }
 }

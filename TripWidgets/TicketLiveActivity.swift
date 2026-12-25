@@ -10,30 +10,30 @@ struct TicketLiveActivity: Widget {
             Group {
                 if passes.isEmpty {
                     Label("Ticket expired", systemImage: "ticket")
-                        .foregroundStyle(.white).padding()
+                        .padding()
                 } else {
                     TicketFace(state: context.state, passes: passes)
                 }
             }
-                .activityBackgroundTint(TicketFace.ink)
-                .activitySystemActionForegroundColor(.white)
-                .widgetURL(passes.first?.key.ticketURL)
+            .modifier(ActivityCardStyle(palette: context.state.activityPalette))
+            .widgetURL(passes.first?.key.ticketURL)
         } dynamicIsland: { context in
             let passes = context.state.visible(at: .now, stale: context.isStale)
             let ticket = passes.first
+            let accent = context.state.activityPalette.islandAccent
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.bottom) {
-                    TicketFace(state: context.state, passes: passes)
+                    TicketFace(state: context.state, passes: passes, island: true)
                 }
             } compactLeading: {
-                Image(systemName: ticket?.symbol ?? "ticket.fill").foregroundStyle(context.state.accent)
+                Image(systemName: ticket?.symbol ?? "ticket.fill").foregroundStyle(accent)
             } compactTrailing: {
                 Text(verbatim: ticket?.time ?? "").font(.caption.weight(.semibold)).monospacedDigit()
             } minimal: {
-                Image(systemName: ticket?.symbol ?? "ticket.fill").foregroundStyle(context.state.accent)
+                Image(systemName: ticket?.symbol ?? "ticket.fill").foregroundStyle(accent)
             }
             .widgetURL(ticket?.key.ticketURL)
-            .keylineTint(context.state.accent)
+            .keylineTint(accent)
         }
     }
 }

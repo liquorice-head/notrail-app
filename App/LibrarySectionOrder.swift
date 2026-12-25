@@ -2,7 +2,7 @@ import Observation
 import SwiftUI
 
 enum LibrarySection: String, CaseIterable, Identifiable, Sendable {
-    case now
+    case beside, now
     case pinned, recent, folders, tags, archive, trash
     var id: Self { self }
 
@@ -12,6 +12,7 @@ enum LibrarySection: String, CaseIterable, Identifiable, Sendable {
             if let section = Self(rawValue: String(key)), !result.contains(section) { result.append(section) }
         }
         if !result.contains(.now) { result.insert(.now, at: 0) }
+        if !result.contains(.beside) { result.insert(.beside, at: 0) }
         return result + allCases.filter { !result.contains($0) }
     }
 }
@@ -85,6 +86,8 @@ struct LibrarySectionHeader: View {
     @Binding var expanded: Bool
     @Binding var order: String
     let reorder: LibrarySectionReorder
+    var titleColor: Color? = nil
+    var disclosureColor: Color? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -92,11 +95,11 @@ struct LibrarySectionHeader: View {
             withAnimation(reduceMotion ? nil : .folderDisclosure) { expanded.toggle() }
         } label: {
             HStack {
-                Text(title)
+                Text(title).foregroundStyle(titleColor ?? .primary)
                 Spacer()
                 DisclosureChevron(expanded: expanded)
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(disclosureColor ?? .secondary)
             }
             .foregroundStyle(.primary)
             .textCase(nil)

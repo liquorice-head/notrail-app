@@ -193,6 +193,12 @@ enum AppSurfacePalette: Equatable {
     var isCustom: Bool { self != .system }
     var tint: Color? { colors?.accent.map(Self.color) }
 
+    func designPanel(on background: LibraryBackground?) -> Color {
+        // Custom canvases set their own text and caret contrast independently of the window.
+        if background?.backdropRGB != nil { return .primary.opacity(0.055) }
+        return colors.map { Self.color($0.elevated) } ?? .primary.opacity(0.06)
+    }
+
     var workspace: Color {
         if let colors { return Self.color(colors.workspace) }
         #if os(macOS)
@@ -219,11 +225,14 @@ enum AppSurfacePalette: Equatable {
 }
 
 extension EnvironmentValues {
+    @Entry var personalizedCanvas: LibraryBackground? = nil
+    @Entry var usesNewDesign: Bool = true
     @Entry var noteInsertionColor: Color? = nil
     @Entry var appSurfacePalette: AppSurfacePalette = .system
 }
 
 private struct AppSurfaceTheme: ViewModifier {
+    @AppStorage("usesNewDesign") private var usesNewDesign = true
     @Environment(\.colorScheme) private var colorScheme
     let theme: AppTheme
     let darkAppearance: AppAppearanceChoice
@@ -236,6 +245,7 @@ private struct AppSurfaceTheme: ViewModifier {
         let surfaces = dark ? darkAppearance.palette : lightAppearance.palette
         let visibleAccent = surfaces.windowAccent(accent, dark: dark)
         return content
+            .environment(\.usesNewDesign, usesNewDesign)
             .environment(\.appSurfacePalette, surfaces)
             .tint(visibleAccent)
             .accentColor(visibleAccent)

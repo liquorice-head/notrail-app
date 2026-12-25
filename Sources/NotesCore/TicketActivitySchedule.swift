@@ -1,4 +1,5 @@
 import Foundation
+import UniformTypeIdentifiers
 
 /// Resolves explicitly selected tickets against the current library. The queue stores
 /// identities so that a replacement file or a different leg cannot silently take over.
@@ -8,10 +9,14 @@ public enum TicketActivitySchedule {
         public let bookingID: UUID?
         public let attachmentID: UUID
 
-        public init(noteID: UUID, bookingID: UUID?, attachmentID: UUID) {
+        /// Only unbooked plan files need a date to distinguish repeated visits.
+        public let planDay: String?
+
+        public init(noteID: UUID, bookingID: UUID?, attachmentID: UUID, planDay: String? = nil) {
             self.noteID = noteID
             self.bookingID = bookingID
             self.attachmentID = attachmentID
+            self.planDay = bookingID == nil ? planDay : nil
         }
     }
 
@@ -49,10 +54,11 @@ public enum TicketActivitySchedule {
         var seen: Set<Key> = []
         var entries = keys.compactMap { key -> Entry? in
             // Re-resolving an undated ticket after midnight would silently give it a new day.
-            guard seen.insert(key).inserted, previousExpirations[key].map({ $0 > now }) ?? true,
-                  let current = note(key.noteID) else { return nil }
-            return candidate(key, in: current, at: now, calendar: calendar, manualDay: manualDays[key],
-                             isAvailable: isAvailable)
+            guard previousExpirations[key].map({ $0 > now }) ?? true, let current = note(key.noteID),
+                  let entry = candidate(key, in: current, at: now, calendar: calendar,
+                                        manualDay: manualDays[key], isAvailable: isAvailable),
+                  seen.insert(entry.key).inserted else { return nil }
+            return entry
         }
         // Stable sort preserves selection order for simultaneous tickets. An all-day
         // pass follows today's timed bookings but precedes a later day's departures.
@@ -75,24 +81,41 @@ public enum TicketActivitySchedule {
 
     private static func candidate(_ key: Key, in note: Note, at now: Date, calendar: Calendar, manualDay: String? = nil,
                                   isAvailable: (Attachment) -> Bool) -> Entry? {
-        guard note.id == key.noteID, note.isActive, note.sealed == nil, let trip = note.trip,
+        guard note.id == key.noteID, note.isActive, note.sealed == nil,
               let file = note.attachments.first(where: { $0.id == key.attachmentID }),
               isAvailable(file) else { return nil }
 
-        guard let bookingID = key.bookingID else {
-            // A location-only suggestion must still belong to today's unfinished plan.
-            // Never treat a deleted booking or a non-ticket reservation as a day pass.
-            let today = Trip.dateKey(for: now, calendar: calendar)
-            guard trip.startDate <= today, today <= trip.endDate, let plan = trip.days[today],
-                  !trip.bookings.contains(where: { $0.attachmentID == file.id }),
-                  let title = TripSuggestions.plannedDocumentTitle(for: file, in: plan),
+        guard let trip = note.trip else {
+            // A removed inline attachment can still exist on disk for Undo.
+            guard key.bookingID == nil, key.planDay == nil, note.board == nil,
+                  file.isInline != true || NoteAttachmentReference.ids(in: note.body).contains(file.id),
+                  let type = UTType(file.type) ?? UTType(filenameExtension: (file.name as NSString).pathExtension),
+                  type.conforms(to: .pdf) || type.conforms(to: .image),
                   let day = calendar.dateInterval(of: .day, for: now) else { return nil }
-            return Entry(key: key, booking: nil, attachment: file, title: title,
+            return Entry(key: key, booking: nil, attachment: file, title: file.name,
+                         departure: nil, manualDay: nil, expires: day.end)
+        }
+
+        guard let bookingID = key.bookingID else {
+            // Explicit selection does not require a location fix. Never substitute
+            // another day or bypass a booking that owns this attachment.
+            guard !trip.bookings.contains(where: { $0.attachmentID == file.id }) else { return nil }
+            let today = Trip.dateKey(for: now, calendar: calendar)
+            let date = key.planDay ?? today
+            guard date >= today, date >= trip.startDate, date <= trip.endDate,
+                  let plan = trip.days[date],
+                  let title = TripSuggestions.plannedDocumentTitle(for: file, in: plan),
+                  let start = Trip.calendarDate(date, calendar: calendar),
+                  let day = calendar.dateInterval(of: .day, for: start) else { return nil }
+            // Build 40 stored today's plan file without a date. Normalize the
+            // retained activity on refresh so both menus can remove the same pass.
+            let dated = Key(noteID: note.id, bookingID: nil, attachmentID: file.id, planDay: date)
+            return Entry(key: dated, booking: nil, attachment: file, title: title,
                          departure: nil, manualDay: nil, expires: day.end)
         }
 
         guard let booking = trip.bookings.first(where: { $0.id == bookingID }),
-              booking.attachmentID == file.id, [.train, .flight, .ticket].contains(booking.kind) else { return nil }
+              booking.attachmentID == file.id else { return nil }
         var scheduled = booking
         if scheduled.startDate == nil {
             var local = calendar

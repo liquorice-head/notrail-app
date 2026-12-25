@@ -75,6 +75,18 @@ public struct AppThemePalette: Identifiable, Equatable, Sendable {
 
     public static let all: [Self] = [
         Self(
+            id: "rhythm", name: "Rhythm", isDark: true,
+            background: 0x17181A, surface: 0x26272B, text: 0xFFF9F0, secondaryText: 0xBEC0C2,
+            action: 0xFFAA68, navigation: 0xFFAA68, link: 0xAFDFBD, completion: 0xAFDFBD,
+            metadata: 0xFFDC83, destructive: 0xFF9292
+        ),
+        Self(
+            id: "beside", name: "Beside", isDark: false,
+            background: 0xEFEDEF, surface: 0xFFFFFF, text: 0x231D30, secondaryText: 0x635B70,
+            action: 0x5432A2, navigation: 0x5432A2, link: 0x4C3898, completion: 0x476513,
+            metadata: 0x754496, destructive: 0xAB392A
+        ),
+        Self(
             id: "dracula", name: "Dracula", isDark: true,
             background: 0x282A36, surface: 0x353746, text: 0xF8F8F2, secondaryText: 0xB8BED7,
             action: 0xBD93F9, navigation: 0x50FA7B, link: 0x8BE9FD, completion: 0xF1FA8C,

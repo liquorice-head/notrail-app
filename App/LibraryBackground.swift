@@ -101,6 +101,7 @@ struct PersonalizedBackground: ViewModifier {
     var background: LibraryBackground?
     func body(content: Content) -> some View {
         content
+            .environment(\.personalizedCanvas, background)
             .environment(\.appSurfacePalette, surfaces.forBackground(background))
             .background { LibraryBackgroundSurface(background: background).ignoresSafeArea() }
             .environment(\.colorScheme, background?.contentColorScheme ?? colorScheme)

@@ -38,6 +38,7 @@ final class LibraryModel {
     var voiceRecordingTranscriptStatus: [NoteVoiceRecordingID: VoiceRecordingTranscriptStatus] = [:]
     var meetingProgress: [NoteVoiceRecordingID: (part: Int, count: Int)] = [:]
     @ObservationIgnored var meetingJobs: [NoteVoiceRecordingID: Task<MeetingAnalysis, Error>] = [:]
+    @ObservationIgnored private(set) var activityEdit: (id: UUID, before: NoteEditHistory.Text, after: NoteEditHistory.Text)?
     var voiceRecordingInsertion: NoteEditHistory.RecordingInsertion?
     var tripDayDrafts: [TripDayDraft.ID: TripDayDraft] = [:]
     private var pending = Set<UUID>()
@@ -199,6 +200,7 @@ final class LibraryModel {
             snapshot = loaded
             suggestions.replaceNotes(loaded.notes)
             ready = true
+            refreshNoteActivities()
             Task {
                 await MeetingRecovery.restore(in: self)
                 await resumeMeetingTranscriptions()
@@ -260,6 +262,7 @@ final class LibraryModel {
             showLibraryDamage(fresh)
             checklistNotifications?.replaceNotes(with: fresh.notes)
             if snapshot == fresh {
+                refreshNoteActivities()
                 searchIndex = preparedSearch
                 publishShareFolders()
                 // An externally restored file can unblock an upload without changing metadata.
@@ -275,6 +278,7 @@ final class LibraryModel {
             var updated = fresh
             updated.notes = merged
             snapshot = updated
+            refreshNoteActivities()
             suggestions.replaceNotes(merged)
             publishShareFolders()
             searchIndex = preparedSearch
@@ -351,6 +355,7 @@ final class LibraryModel {
     func updateAppearance(_ change: (inout LibraryAppearance) -> Void) {
         do {
             snapshot.appearance = try disk.updateAppearance(change)
+            refreshNoteActivities()
             generation += 1
             queueCloudChanges()
         } catch { self.error = AppLocalization.message(for: error) }
@@ -875,6 +880,7 @@ final class LibraryModel {
             for id in removed { searchIndex.remove(id) }
             for note in fresh.notes where !note.isActive || note.sealed != nil { searchIndex.remove(note.id) }
             snapshot = fresh
+            refreshNoteActivities()
             checklistNotifications?.replaceNotes(with: fresh.notes)
             suggestions.replaceNotes(fresh.notes)
             publishShareFolders()
@@ -1126,6 +1132,37 @@ final class LibraryModel {
         return true
     }
 
+    func refreshNoteActivities(_ id: UUID? = nil) {
+        guard ready, #available(macOS 27.3, *) else { return }
+        if let id, !NoteActivities.shared.active.contains(where: { $0.noteID == id }) { return }
+        NoteActivities.shared.enqueue(.refresh(id), library: self)
+    }
+
+    func hasPendingActivityEdit(_ id: UUID) -> Bool { pending.contains(id) }
+
+    func savedActivityNote(_ id: UUID) -> Note? {
+        guard !pending.contains(id), let note = record(id), note.isActive, note.sealed == nil else { return nil }
+        return note
+    }
+
+    func completeActivityItem(_ id: UUID, row: Int, revision: Int) async {
+        flush(id)
+        guard let note = savedActivityNote(id),
+              let changed = NoteActivitySource.completing(row, revision: revision, in: note,
+                  legacySorting: UserDefaults.standard.object(forKey: "moveCompletedChecklistItems") as? Bool ?? true)
+        else { return }
+        do {
+            // Save against the revision shown on screen. Never create a conflict copy for a late tap.
+            let saved = try disk.save(changed)
+            activityEdit = (id, .init(note), .init(saved))
+            put(saved)
+            indexNote(saved)
+            await finishChecklistReminderNotificationChanges()
+        } catch LibraryDisk.Failure.conflict, LibraryDisk.Failure.missing {
+            await refresh()
+        } catch { self.error = AppLocalization.message(for: error) }
+    }
+
     private func put(_ note: Note, saved: Bool = true) {
         if !note.isActive || note.sealed != nil { searchIndex.remove(note.id) }
         if let index = snapshot.notes.firstIndex(where: { $0.id == note.id }) {
@@ -1138,6 +1175,8 @@ final class LibraryModel {
         generation += 1
         if saved {
             if ready { checklistNotifications?.update(note) }
+            if note.sealed != nil || !note.isActive, activityEdit?.id == note.id { activityEdit = nil }
+            refreshNoteActivities(note.id)
             queueCloudChanges()
         }
     }

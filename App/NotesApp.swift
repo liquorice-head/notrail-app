@@ -29,6 +29,14 @@ struct NotesPrototypeApp: App {
         MeetingRecordingSession.endAbandonedActivities()
         #endif
         appDelegate.library = Self.sharedLibrary
+        if #available(macOS 27.3, *) {
+            CompleteItem.handler = { session, revision, row in
+                let library = Self.sharedLibrary
+                await library.load()
+                await NoteActivities.shared.enqueue(.complete(session: session, revision: revision, row: row),
+                                                    library: library).value
+            }
+        }
         // A CloudKit wake can launch the process without activating a window.
         Self.sharedLibrary.startCloudSync()
     }
@@ -53,7 +61,10 @@ struct NotesPrototypeApp: App {
         }
         .onChange(of: scenePhase, initial: true) { _, phase in
             library.suggestions.configure(enabled: showSuggestions, foreground: phase == .active)
-            if phase == .active { library.reconcileChecklistReminderNotifications() }
+            if phase == .active {
+                library.reconcileChecklistReminderNotifications()
+                library.refreshNoteActivities()
+            }
             #if os(iOS)
             if phase == .active { LocalModels.shared.refreshDocuments() }
             library.automaticBackup.setActive(phase == .active)

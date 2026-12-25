@@ -14,6 +14,7 @@ private typealias PlatformNoteTextEditor = IOSNoteTextEditor
 private enum CanvasAnchor: Hashable { case insertionEnd, drawing(UUID), image(UUID), voiceRecording(UUID) }
 
 struct EntryDetail: View {
+    @Environment(\.usesNewDesign) private var usesNewDesign
     @Environment(\.appSurfacePalette) private var surfaces
     @Environment(\.colorScheme) private var colorScheme
     private static let quickInlineStyles: [NoteInlineStyle] = [.bold, .italic, .underline]
@@ -154,6 +155,7 @@ struct EntryDetail: View {
 
     var body: some View {
         attachmentContent
+            .environment(\.attachmentOwnerID, id)
             .sheet(item: $checklistReminderSelection) { selection in
                 ChecklistReminderEditor(
                     item: String(NoteInlineText.render(selection.block.text).characters),
@@ -257,6 +259,9 @@ struct EntryDetail: View {
                 }
             }
             if previous.text != current.text {
+                if let edit = library.activityEdit, edit.id == id, previous.text == edit.before, current.text == edit.after {
+                    editHistory.record(.init(before: .init(text: edit.before), after: .init(text: edit.after)), field: nil)
+                }
                 let text = current.text
                 if let canvasEdit, text?.body.utf8.elementsEqual(canvasEdit.savedBody.utf8) != true { finishCanvasEdit() }
                 editHistory.synchronize(with: text)
@@ -589,6 +594,14 @@ struct EntryDetail: View {
                 VStack(alignment: .leading, spacing: 12) {
                     heading(note)
                     markdownEditor(note)
+                        .padding(usesNewDesign ? 16 : 0)
+                        .frame(maxWidth: usesNewDesign ? .infinity : nil, alignment: .leading)
+                        .background {
+                            if usesNewDesign {
+                                RoundedRectangle(cornerRadius: AppLayout.cornerRadius)
+                                    .fill(surfaces.designPanel(on: note.background ?? library.appearance.noteBackground))
+                            }
+                        }
                 }
                 .padding(20)
                 .frame(maxWidth: .infinity, minHeight: viewport.size.height, alignment: .topLeading)
@@ -1347,7 +1360,9 @@ struct EntryDetail: View {
             .attachmentMenu { attachmentID in
                 guard let current = library.editableNote(id), current.sealed == nil, current.trashedAt == nil,
                       let attachment = current.attachments.first(where: { $0.id == attachmentID }) else { return nil }
-                return NoteAttachmentNativeMenu.make(attachment: attachment) { scheduleAttachmentAction(attachment, $0) }
+                return NoteAttachmentNativeMenu.make(attachment: attachment, noteID: id, library: library) {
+                    scheduleAttachmentAction(attachment, $0)
+                }
             }
             .attachmentClipboard(noteID: note.id,
                                  attachments: library.isUnlocked(id) ? [] : note.attachments,
@@ -1395,6 +1410,10 @@ struct EntryDetail: View {
     }
 
     private func scheduleAttachmentAction(_ attachment: Attachment, _ action: NoteAttachmentAction) {
+        if action == .addLive || action == .removeLive {
+            performAttachmentAction(attachment, action)
+            return
+        }
         // Allow the native menu to close before Quick Look, markup or an exporter opens.
         attachmentActionTask?.cancel()
         attachmentActionTask = Task { @MainActor in
@@ -1411,6 +1430,10 @@ struct EntryDetail: View {
               let attachment = note.attachments.first(where: { $0.id == selected.id }) else { return }
         let url = library.disk.attachmentURL(attachment)
         switch action {
+        case .addLive, .removeLive:
+            guard NoteActivityCommands.available(noteID: id, fileID: attachment.id, library: library),
+                  NoteActivityCommands.isActive(noteID: id, fileID: attachment.id) == (action == .removeLive) else { return }
+            NoteActivityCommands.toggle(noteID: id, fileID: attachment.id, library: library)
         case .open: preview = url
         case .markup: openMarkup(attachment)
         case .delete: removeAttachment(attachment.id)
@@ -2699,11 +2722,12 @@ struct EntryDetail: View {
                 .accessibilityIdentifier("recover-cloud-edit")
             }
         }
-        if !markdown && note.sealed == nil {
-            Section {
+        Section {
+            if !markdown && note.sealed == nil {
                 Button("Note Information", systemImage: "info.circle") { openNoteInformation(for: note.id) }
                     .accessibilityIdentifier("note-information")
             }
+            NoteActivityCommands(noteID: note.id)
         }
         if canExport(note) {
             Section {

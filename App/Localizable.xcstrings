@@ -1,6 +1,18 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Day and Trip Actions": {"extractionState": "manual", "localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Действия с днём и поездкой"}}}},
+    "Add\nItem": {"extractionState": "manual", "localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Добавить\nпункт"}}}},
+    "Scheduled starts: %lld": {"extractionState": "manual", "localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Запланировано по времени: %lld"}}}},
+    "New layout on this device": {"extractionState": "manual", "localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Новая компоновка на этом устройстве"}}}},
+    "Beside": {"extractionState": "manual", "localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Рядом"}}}},
+    "Rhythm": {"extractionState": "manual", "localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Ритм"}}}},
+    "Activity Identifier": {"extractionState": "manual", "localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Идентификатор активности"}}}},
+    "Note Revision": {"extractionState": "manual", "localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Версия заметки"}}}},
+    "Complete Checklist Item": {"extractionState": "manual", "localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Отметить пункт выполненным"}}}},
+    "Mark complete": {"extractionState": "manual", "localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Отметить выполненным"}}}},
+    "Spreadsheet": {"extractionState": "manual", "localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Таблица"}}}},
+    "Couldn’t start the Live Activity. Check Settings and try again.": {"extractionState": "manual", "localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Не удалось запустить Live Activity. Проверьте настройки и повторите попытку."}}}},
     "Add Live Activity": {"extractionState": "manual", "localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Добавить в Live Activity"}}}},
     "Remove from Live Activity": {"extractionState": "manual", "localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Убрать из Live Activity"}}}},
     "This ticket is no longer available.": {"extractionState": "manual", "localizations": {"ru": {"stringUnit": {"state": "translated", "value": "Этот билет больше недоступен."}}}},
