@@ -128,7 +128,21 @@ struct TripDetail: View {
     #endif
     @Environment(TripDockHost.self) private var dockHost
     @State private var dock = TripDockState()
-    @State private var direction = TripScrollDirection()
+    // Only the date header and native Back button depend on the phone pin threshold.
+    // The day's Markdown, documents and controls should not be rebuilt on either crossing.
+    @MainActor @Observable fileprivate final class PhoneScroll {
+        var pinned = false
+        @ObservationIgnored var direction = TripScrollDirection()
+    }
+
+    private struct PhonePinReader<Content: View>: View {
+        let scroll: PhoneScroll
+        @ViewBuilder let content: (Bool) -> Content
+
+        var body: some View { content(scroll.pinned) }
+    }
+
+    @State private var phoneScroll = PhoneScroll()
     private var tab: TripTab {
         get { dock.tab }
         nonmutating set { dock.tab = newValue }
@@ -157,13 +171,22 @@ struct TripDetail: View {
     @State private var tabBarWidth: CGFloat = 540
     @State private var dateRowWidth: CGFloat = 333
     @State private var headingActionsVisible = true
-    @State private var dayPickerPosition = ScrollPosition(idType: String.self)
-    @State private var dayPickerOffset: CGFloat?
-    @State private var didRevealInitialDay = false
-    @State private var visibleDays: [String] = []
+    // Both hosts share the horizontal position. Keep its bookkeeping out of the
+    // itinerary's invalidation path when the strip changes hosts or scrolls.
+    @MainActor @Observable fileprivate final class DayPickerState {
+        var position = ScrollPosition(idType: String.self)
+        var edges = HorizontalScrollEdges()
+        @ObservationIgnored var offset: CGFloat?
+        @ObservationIgnored var didRevealInitialDay = false
+        @ObservationIgnored var visibleDays: [String] = []
+    }
+    @State private var inlinePicker = DayPickerState()
+    @State private var pinnedPicker = DayPickerState()
+    private var picker: DayPickerState {
+        phoneDates && tab == .itinerary && phoneScroll.pinned ? pinnedPicker : inlinePicker
+    }
     @State private var selectedDay: String?
     @State private var tagScrollEdges = HorizontalScrollEdges()
-    @State private var dateScrollEdges = HorizontalScrollEdges()
     @State private var dateHeaderOrigin: CGFloat?
     @State private var dateHeaderDistance = DayScrollLayout.shiftStart
     @State private var dateHeaderHeight = DayScrollLayout.dateChipHeight
@@ -349,9 +372,9 @@ struct TripDetail: View {
             tripScroller(height: viewport.size.height + navigationOverlap, bottomInset: viewport.safeAreaInsets.bottom)
                 #if os(iOS)
                 .toolbar {
-                    if datesInNavigationBar && !phoneDates {
+                    if !phoneDates && datesInNavigationBar {
                         ToolbarItem(placement: .topBarTrailing) {
-                            itineraryDates
+                            itineraryDates(inlinePicker)
                                 .frame(width: max(0, min(790, viewport.size.width)
                                                   - (compact ? 34 : 62) - DayScrollLayout.backButtonGutter))
                         }
@@ -363,8 +386,10 @@ struct TripDetail: View {
         #if os(iOS)
         .background {
             if phoneDates {
-                TripBackAlignment(offset: datesInNavigationBar ? max(0, dateHeaderHeight / 2 - backRadius) : 0,
-                                  reduceMotion: reduceMotion)
+                PhonePinReader(scroll: phoneScroll) { pinned in
+                    TripBackAlignment(offset: tab == .itinerary && pinned ? max(0, dateHeaderHeight / 2 - backRadius) : 0,
+                                      reduceMotion: reduceMotion)
+                }
                     .frame(width: 0, height: 0)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
@@ -409,7 +434,8 @@ struct TripDetail: View {
         }
         .onChange(of: tab) { _, _ in
             dock.hidden = false
-            direction = TripScrollDirection()
+            phoneScroll.direction = TripScrollDirection()
+            if tab != .itinerary { phoneScroll.pinned = false }
         }
         .sheet(item: $directions) { session in
             session.editor(library: library).tint(accent)
@@ -523,10 +549,21 @@ struct TripDetail: View {
         }
     }
 
+    @ViewBuilder private func tripStack<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        if phoneDates && tab == .itinerary {
+            // The phone already has a navigation overlay. Avoid the extra native
+            // section handoff for just four children (cover, title, dates, day).
+            VStack(alignment: .leading, spacing: DayScrollLayout.spacing, content: content)
+        } else {
+            LazyVStack(alignment: .leading, spacing: DayScrollLayout.spacing,
+                       pinnedViews: .sectionHeaders, content: content)
+        }
+    }
+
     private func tripScroller(height: CGFloat, bottomInset: CGFloat) -> some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: DayScrollLayout.spacing, pinnedViews: .sectionHeaders) {
+                tripStack {
                     if let cover = trip.cover {
                         TripCoverHeader(cover: cover, file: coverFile(cover), compact: compact,
                                         change: note.isActive ? { choosingCover = true } : nil)
@@ -554,37 +591,7 @@ struct TripDetail: View {
                                                      - DayScrollLayout.spacing - DayScrollLayout.bottomPadding), alignment: .top)
                                 .transition(sectionTransition)
                         } header: {
-                            // The transparent navigation bar intercepts touches on views behind it.
-                            // Keep the header's geometry while the bar owns the controls.
-                            Group {
-                                if datesInNavigationBar {
-                                    Color.clear.frame(height: dateHeaderHeight)
-                                        #if os(iOS)
-                                        .anchorPreference(key: PinnedTripDates.self, value: .bounds) { bounds in
-                                            guard phoneDates else { return nil }
-                                            let strip = itineraryDates
-                                                .padding(.leading, DayScrollLayout.backButtonGutter)
-                                                .environment(\.colorScheme, colorScheme)
-                                                .environment(\.appSurfacePalette, surfaces)
-                                                .tint(accent)
-                                            return PinnedTripDates.Header(ownerID: note.id, bounds: bounds, content: AnyView(strip))
-                                        }
-                                        #endif
-                                } else if phoneDates {
-                                    movingPhoneDates
-                                } else {
-                                    itineraryDates
-                                }
-                            }
-                                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { dateHeaderHeight = $0 }
-                                .padding(.leading, dateHeaderLeadingInset)
-                                .background {
-                                    Rectangle().fill(canvas)
-                                        .padding(.horizontal, compact ? -17 : -31)
-                                        .padding(.bottom, -DayScrollLayout.pinnedDatesBottomGap)
-                                        .opacity(datesAtTop ? 1 : 0)
-                                        .allowsHitTesting(false)
-                                }
+                            dateHeader
                                 .id("trip-dates-anchor")
                                 .transition(sectionTransition)
                         }
@@ -608,7 +615,7 @@ struct TripDetail: View {
                 return max(0, min(end, geometry.contentOffset.y + geometry.contentInsets.top))
             } action: { _, offset in
                 guard usesPhoneDock, !voiceOverEnabled else { return }
-                let hide = direction.update(offset, hidden: dock.hidden)
+                let hide = phoneScroll.direction.update(offset, hidden: dock.hidden)
                 if dock.hidden != hide { dock.hidden = hide }
             }
             .onScrollGeometryChange(for: CGFloat.self) { geometry in
@@ -619,7 +626,20 @@ struct TripDetail: View {
                 // Only change ownership when the strip actually reaches the bar.
                 if phoneDates { return distance <= 0.5 ? 0 : DayScrollLayout.shiftStart }
                 return max(0, min(DayScrollLayout.shiftStart, distance))
-            } action: { _, distance in dateHeaderDistance = distance }
+            } action: { _, distance in
+                if phoneDates { phoneScroll.pinned = tab == .itinerary && distance == 0 }
+                else { dateHeaderDistance = distance }
+            }
+            #if os(iOS)
+            .overlay(alignment: .top) {
+                if phoneDates && tab == .itinerary {
+                    phoneDatesAnchor
+                        .padding(.horizontal, compact ? 17 : 31)
+                        .frame(maxWidth: 790)
+                        .allowsHitTesting(false)
+                }
+            }
+            #endif
             // Extend the clip through the bottom safe area while preserving the scroll layout.
             .padding(.bottom, bottomInset)
             .clipped()
@@ -635,7 +655,7 @@ struct TripDetail: View {
                 if usesPhoneDock { proxy.scrollTo("trip-start", anchor: .top) }
             }
             .onChange(of: preparing ? nil : activeDay) { _, _ in
-                if tab == .itinerary && datesAtTop {
+                if tab == .itinerary && (phoneDates ? phoneScroll.pinned : datesAtTop) {
                     withAnimation(sectionAnimation) { proxy.scrollTo("trip-dates-anchor", anchor: .top) }
                 }
             }
@@ -725,7 +745,6 @@ struct TripDetail: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(preparing ? .isSelected : [])
-        .accessibilityIdentifier("trip-preparation-chip")
     }
 
     private var tripActions: some View {
@@ -1185,24 +1204,115 @@ struct TripDetail: View {
         .disabled(reorderingDay)
     }
 
-    private var movingPhoneDates: some View {
-        // Slide the rendered strip without resizing its horizontal scroll view or
-        // rebuilding the itinerary (including Markdown and histograms) at every pixel.
-        let start = DayScrollLayout.shiftStart
-        let end = DayScrollLayout.shiftEnd
-        let gutter = DayScrollLayout.backButtonGutter
-        let reduce = reduceMotion
-        return itineraryDates
-            .visualEffect { view, geometry in
-                let distance = geometry.frame(in: .scrollView(axis: .vertical)).minY
-                let progress = min(1, max(0, (start - distance) / (start - end)))
-                let shift = reduce ? (distance <= end ? gutter : 0) : gutter * progress
-                return view.offset(x: shift)
-            }
-            .clipped()
+    // Keep both scroll hosts mounted. Only the visible strip participates in hit
+    // testing and accessibility. Building a new picker on the threshold stalls
+    // scrolling, and a permanent overlay would steal vertical drags from the list.
+    private struct PhoneStrip<Content: View>: View {
+        let scroll: PhoneScroll
+        let pinned: Bool
+        let content: Content
+
+        var body: some View {
+            let visible = scroll.pinned == pinned
+            content
+                .opacity(visible ? 1 : 0)
+                .allowsHitTesting(visible)
+                .accessibilityHidden(!visible)
+        }
     }
 
-    private var itineraryDates: some View {
+    // UIKit automation still enumerates identifiers under accessibilityHidden.
+    // Publish each action only from the host currently accepting its gestures.
+    private struct DateAction: ViewModifier {
+        let scroll: PhoneScroll
+        let pinned: Bool
+        let id: String
+
+        func body(content: Content) -> some View {
+            let active = scroll.pinned == pinned
+            content
+                .accessibilityHidden(!active)
+                .accessibilityIdentifier(active ? id : "")
+        }
+    }
+
+    private func dateAction(_ id: String, in state: DayPickerState) -> DateAction {
+        DateAction(scroll: phoneScroll, pinned: state === pinnedPicker, id: id)
+    }
+
+    #if os(iOS)
+    private var phoneDatesAnchor: some View {
+        let strip = itineraryDates(pinnedPicker)
+            .padding(.leading, DayScrollLayout.backButtonGutter)
+            .environment(\.colorScheme, colorScheme)
+            .environment(\.appSurfacePalette, surfaces)
+            .tint(accent)
+        let content = AnyView(PhoneStrip(scroll: phoneScroll, pinned: true, content: strip))
+        // The opaque backing belongs below the native Back button. Only the
+        // date controls are promoted above the navigation bar for hit testing.
+        return PhonePinReader(scroll: phoneScroll) { pinned in
+            Rectangle().fill(canvas)
+                .frame(height: dateHeaderHeight + DayScrollLayout.pinnedDatesBottomGap)
+                .padding(.horizontal, compact ? -17 : -31)
+                .opacity(pinned ? 1 : 0)
+        }
+        .frame(height: dateHeaderHeight, alignment: .top)
+        .anchorPreference(key: PinnedTripDates.self, value: .bounds) { bounds in
+            PinnedTripDates.Header(ownerID: note.id, bounds: bounds, content: content)
+        }
+    }
+    #endif
+
+    @ViewBuilder private var dateHeader: some View {
+        Group {
+            if phoneDates {
+                PhoneStrip(scroll: phoneScroll, pinned: false, content: itineraryDates(inlinePicker))
+            } else if datesInNavigationBar {
+                Color.clear.frame(height: dateHeaderHeight)
+            } else {
+                itineraryDates(inlinePicker)
+            }
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { dateHeaderHeight = $0 }
+        .padding(.leading, dateHeaderLeadingInset)
+        .background {
+            if !phoneDates {
+                Rectangle().fill(canvas)
+                    .padding(.horizontal, compact ? -17 : -31)
+                    .padding(.bottom, -DayScrollLayout.pinnedDatesBottomGap)
+                    .opacity(datesAtTop ? 1 : 0)
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+
+    // Move the chips, Today and their fade together. Moving the horizontal
+    // scroll view itself lets UIKit adjust its offset at the landscape safe area.
+    private struct PhoneDateSlide: ViewModifier {
+        let enabled: Bool
+        let reduce: Bool
+
+        @ViewBuilder func body(content: Content) -> some View {
+            if enabled {
+                let start = DayScrollLayout.shiftStart
+                let end = DayScrollLayout.shiftEnd
+                let gutter = DayScrollLayout.backButtonGutter
+                content.visualEffect { view, geometry in
+                    let distance = geometry.frame(in: .scrollView(axis: .vertical)).minY
+                    let progress = min(1, max(0, (start - distance) / (start - end)))
+                    return view.offset(x: reduce ? (distance <= end ? gutter : 0) : gutter * progress)
+                }
+            } else {
+                content
+            }
+        }
+    }
+
+    private func dateSlide(_ state: DayPickerState) -> PhoneDateSlide {
+        PhoneDateSlide(enabled: phoneDates && state === inlinePicker, reduce: reduceMotion)
+    }
+
+    private func itineraryDates(_ state: DayPickerState) -> some View {
         HStack(spacing: 8) {
             let today = Trip.dateKey(for: .now, calendar: calendar)
             if !inlineDayActions && trip.dateKeys.contains(today) {
@@ -1216,9 +1326,11 @@ struct TripDetail: View {
                         .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
-                .accessibilityIdentifier("trip-today")
+                .modifier(dateAction("trip-today", in: state))
+                .modifier(dateSlide(state))
+                .zIndex(1)
             }
-            dayPicker
+            dayPicker(state)
                 .frame(width: inlineDayActions ? visibleStripWidth : nil)
             if inlineDayActions, let key = activeDay {
                 if note.isActive && (!tabletStrip || controlsAtDates) { addControl(key) }
@@ -1226,7 +1338,7 @@ struct TripDetail: View {
             }
         }
         .frame(minWidth: inlineDayActions ? 0 : nil, maxWidth: inlineDayActions ? .infinity : nil, alignment: .leading)
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { dateRowWidth = $0 }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { if inlineDayActions { dateRowWidth = $0 } }
     }
 
     private var selectedDayCard: some View {
@@ -1279,13 +1391,15 @@ struct TripDetail: View {
         .accessibilityHidden(true)
     }
 
-    private var dayPicker: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+    private func dayPicker(_ state: DayPickerState) -> some View {
+        @Bindable var picker = state
+        let selection = preparing ? nil : activeDay
+        return ScrollView(.horizontal, showsIndicators: false) {
             LazyHStack(spacing: 8) {
-                if usesPhoneDock { preparationChip.id("preparation") }
+                if usesPhoneDock { preparationChip.modifier(dateAction("trip-preparation-chip", in: state)).id("preparation") }
                 ForEach(trip.dateKeys, id: \.self) { key in
                     if let date = Trip.calendarDate(key) {
-                        let isSelected = !preparing && activeDay == key
+                        let isSelected = selection == key
                         let activity = usesNewDesign ? dayActivity(key) : nil
                         Button {
                             withAnimation(sectionAnimation) { preparing = false }
@@ -1325,45 +1439,58 @@ struct TripDetail: View {
                         #if os(macOS)
                         .help(dayHint(date: date, activity: activity))
                         #endif
-                        .accessibilityIdentifier("trip-day-\(key)")
+                        .modifier(dateAction("trip-day-\(key)", in: state))
                     }
                 }
             }
             .scrollTargetLayout()
+            .modifier(dateSlide(state))
         }
         // Keep the strip at the chips’ intrinsic height as the day card changes size.
         .fixedSize(horizontal: false, vertical: true)
-        .scrollPosition($dayPickerPosition, anchor: .center)
+        .scrollPosition($picker.position, anchor: .center)
         .onAppear {
-            // Moving the picker between the scroll header and toolbar creates a new scroll view.
-            if let dayPickerOffset {
-                dayPickerPosition.scrollTo(x: dayPickerOffset)
+            // Returning from another tab can recreate the horizontal scroll view.
+            if let dayPickerOffset = picker.offset {
+                picker.position.scrollTo(x: dayPickerOffset)
             }
         }
         .onScrollGeometryChange(for: CGFloat.self) { geometry in
             max(0, geometry.visibleRect.minX)
         } action: { previous, offset in
-            if previous != offset { dayPickerOffset = offset }
+            guard previous != offset else { return }
+            picker.offset = offset
+            guard phoneDates, state === self.picker else { return }
+            // A narrower viewport can scroll farther at the trailing edge.
+            // Never feed its clamped mirror position back into the active one.
+            let mirror = state === inlinePicker ? pinnedPicker : inlinePicker
+            if mirror.offset != offset { mirror.position.scrollTo(x: offset) }
         }
         .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.99) { days in
-            visibleDays = days
+            picker.visibleDays = days
             // The initial iPad split view may still be measuring its columns on appearance.
-            guard !didRevealInitialDay, !days.isEmpty, let activeDay else { return }
-            didRevealInitialDay = true
+            guard !picker.didRevealInitialDay, !days.isEmpty, let activeDay else { return }
+            if phoneDates && state === pinnedPicker {
+                // Center only once, using the initially visible viewport.
+                picker.didRevealInitialDay = true
+                if let offset = inlinePicker.offset { picker.position.scrollTo(x: offset) }
+                return
+            }
+            picker.didRevealInitialDay = true
             if usesPhoneDock && (preparing || activeDay == trip.dateKeys.first) {
-                dayPickerPosition.scrollTo(x: 0)
+                picker.position.scrollTo(x: 0)
             } else {
-                dayPickerPosition.scrollTo(id: activeDay, anchor: .center)
+                picker.position.scrollTo(id: activeDay, anchor: .center)
             }
         }
         .scrollIndicators(.never, axes: .horizontal)
         .onScrollGeometryChange(for: HorizontalScrollEdges.self) { geometry in
             HorizontalScrollEdges(leading: geometry.visibleRect.minX > 1,
                                   trailing: geometry.visibleRect.maxX < geometry.contentSize.width - 1)
-        } action: { _, edges in dateScrollEdges = edges }
-        .mask { if inlineDayActions { Rectangle() } else { scrollFade(dateScrollEdges) } }
+        } action: { _, edges in picker.edges = edges }
+        .mask { if inlineDayActions { Rectangle() } else { scrollFade(picker.edges).modifier(dateSlide(state)) } }
         .accessibilityLabel("Trip Days")
-        .accessibilityIdentifier("trip-day-picker")
+        .modifier(dateAction("trip-day-picker", in: state))
     }
 
     private func scrollFade(_ edges: HorizontalScrollEdges) -> some View {
@@ -1376,7 +1503,7 @@ struct TripDetail: View {
         }
     }
 
-    private struct HorizontalScrollEdges: Equatable {
+    fileprivate struct HorizontalScrollEdges: Equatable {
         var leading = false
         var trailing = false
     }
@@ -1718,11 +1845,11 @@ struct TripDetail: View {
         case .day(let date):
             preparing = false
             selectedDay = date
-            if trip.dateKeys.contains(date), !visibleDays.contains(date) {
+            if trip.dateKeys.contains(date), !picker.visibleDays.contains(date) {
                 // An explicit destination takes precedence when returning from another tab.
-                dayPickerOffset = nil
+                picker.offset = nil
                 withAnimation(sectionAnimation) {
-                    dayPickerPosition.scrollTo(id: date, anchor: .center)
+                    picker.position.scrollTo(id: date, anchor: .center)
                 }
             }
             tab = .itinerary
@@ -1732,8 +1859,8 @@ struct TripDetail: View {
             if usesPhoneDock {
                 tab = .itinerary
                 preparing = true
-                dayPickerOffset = nil
-                dayPickerPosition.scrollTo(x: 0)
+                picker.offset = nil
+                picker.position.scrollTo(x: 0)
             } else { tab = .preparation }
         }
     }
