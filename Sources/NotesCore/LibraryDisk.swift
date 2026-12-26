@@ -327,19 +327,42 @@ public struct LibraryDisk: Sendable {
     }
 
     @discardableResult
-    public func save(_ note: Note, refreshFrontMatterDates: Bool = true) throws -> Note {
-        try withLock { try saveNote(note, refreshFrontMatterDates: refreshFrontMatterDates) }
+    public func save(_ note: Note, refreshFrontMatterDates: Bool = true, protecting original: Note? = nil) throws -> Note {
+        try withLock {
+            try saveNote(note, refreshFrontMatterDates: refreshFrontMatterDates, protecting: original)
+        }
     }
 
     /// Capture without an explicit destination uses the current library default.
     @discardableResult
     public func saveNewNote(_ note: Note) throws -> Note {
         try withLock {
-            guard note.revision == 0 else { throw Failure.missing }
-            var draft = note
-            if note.trip == nil { draft.folderID = try saveFolderID(note.folderID) }
-            return try saveNote(draft)
+            try insertNewNote(note)
         }
+    }
+
+    /// A remote deletion can remove the last owner of a file while an edit
+    /// is pending. Check and establish ownership under the same disk lock.
+    /// Keep the original Markdown even if some local bytes are unavailable.
+    public func saveRecoveredDraft(_ note: Note) throws -> (note: Note, missingFiles: Bool) {
+        try withLock {
+            var copy = note
+            let unavailable = CloudLibraryItem.note(copy).attachments.filter {
+                !FileManager.default.fileExists(atPath: attachmentURL($0).path(percentEncoded: false))
+            }
+            if !unavailable.isEmpty {
+                copy.attachments.removeAll { unavailable.contains($0) }
+                if let image = copy.background?.image, unavailable.contains(image) { copy.background = nil }
+            }
+            return (try insertNewNote(copy), !unavailable.isEmpty)
+        }
+    }
+
+    private func insertNewNote(_ note: Note) throws -> Note {
+        guard note.revision == 0 else { throw Failure.missing }
+        var draft = note
+        if note.trip == nil { draft.folderID = try saveFolderID(note.folderID) }
+        return try saveNote(draft)
     }
 
     /// Add the file, transcript, and recovery receipt to the latest saved note.
@@ -608,11 +631,18 @@ public struct LibraryDisk: Sendable {
         }
     }
 
-    private func saveNote(_ note: Note, refreshFrontMatterDates: Bool = true) throws -> Note {
+    private func saveNote(_ note: Note, refreshFrontMatterDates: Bool = true,
+                          protecting original: Note? = nil) throws -> Note {
         let url = record(note.id, in: notesDirectory)
         let current = try FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) ? read(Note.self, from: url) : nil
         if let expiration = current?.expiresAt, expiration <= .now { throw Failure.missing }
         if let current, current.revision != note.revision {
+            throw Failure.conflict(current)
+        }
+        // An editor can save history alone while another client is sealing
+        // the same revision. Compare the snapshot inside the write lock.
+        if let current, current.sealed == nil, note.sealed != nil,
+           original?.versions != current.versions {
             throw Failure.conflict(current)
         }
         if current == nil && note.revision != 0 { throw Failure.missing }
@@ -630,7 +660,14 @@ public struct LibraryDisk: Sendable {
                 throw Failure.invalidFolder
             }
         }
-        if let current { updated.preserveMeetingResults(from: current) }
+        if let current {
+            updated.preserveMeetingResults(from: current)
+            // A history-only write can share our revision. Keep checkpoints made
+            // by another open editor even when this edit only changes a tag.
+            if current.versions != nil {
+                updated.mergeVersions(from: current, includeCurrentBodies: false)
+            }
+        }
         updated.createdAt = current?.creationDate ?? note.creationDate
         if updated.folderPinID != updated.folderID { updated.folderPinID = nil }
         updated.modified = .now
@@ -655,6 +692,13 @@ public struct LibraryDisk: Sendable {
             guard current.revision == note.revision else { throw Failure.conflict(current) }
             var updated = note
             updated.preserveMeetingResults(from: current)
+            updated.mergeVersions(from: current, includeCurrentBodies: false)
+            // An envelope is opaque here. A stale writer must reload it. The same
+            // applies to a checkpoint that carries an actual content change.
+            var content = updated
+            content.versions = current.versions
+            content.lastOpened = current.lastOpened
+            if content != current { updated.revision += 1 }
             updated.modified = current.modified
             updated.createdAt = current.createdAt
             updated.lastOpened = current.lastOpened
@@ -754,7 +798,7 @@ public struct LibraryDisk: Sendable {
             guard (note.trip != nil) == (folderID == Folder.tripsID) else { throw Failure.systemFolder }
             if let folderID,
                try readIfPresent(Folder.self, from: record(folderID, in: foldersDirectory)).map({ !$0.isDeleted }) != true {
-                throw Failure.invalidFolder
+                throw Failure.missing
             }
             guard note.folderID != folderID else { return note }
             note.folderID = folderID
@@ -998,10 +1042,22 @@ public struct LibraryDisk: Sendable {
     // a folder tombstone is an existing record even though snapshot hides it.
     private func backupPlan(for backup: LibraryBackupManifest) throws -> BackupPlan {
         let folders = Dictionary(uniqueKeysWithValues: try readAll(Folder.self, in: foldersDirectory).map { ($0.id, $0) })
-        let notes = Dictionary(uniqueKeysWithValues: try readAll(Note.self, in: notesDirectory).map { ($0.id, $0) })
+        // Reserve unreadable records by filename. Restore unrelated entries
+        // without overwriting bytes that may still be recoverable.
+        var notes: [UUID: Note] = [:]
+        var damaged = Set<UUID>()
+        for url in try recordURLs(in: notesDirectory) {
+            do {
+                let note = try read(Note.self, from: url)
+                guard note.id == UUID(uuidString: url.deletingPathExtension().lastPathComponent),
+                      notes.updateValue(note, forKey: note.id) == nil else { throw LibraryBackup.Failure.invalidPackage }
+            } catch is DecodingError {
+                if let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent) { damaged.insert(id) }
+            }
+        }
         let appearance = try readIfPresent(LibraryAppearance.self, from: appearanceURL)
         let freshFolders = backup.folders.filter { folders[$0.id] == nil }
-        let freshNotes = backup.notes.filter { notes[$0.id] == nil }
+        let freshNotes = backup.notes.filter { notes[$0.id] == nil && !damaged.contains($0.id) }
         var availableFolders = folders
         for folder in freshFolders { availableFolders[folder.id] = folder }
         var references = freshNotes.flatMap { $0.attachments + ($0.background?.assets ?? []) }
@@ -1011,26 +1067,45 @@ public struct LibraryDisk: Sendable {
         // Restore missing bytes only when this local record still references
         // the same file. Never resurrect removed attachments or modify a note.
         var repairs: [URL: Attachment] = [:]
-        func consider(_ archived: [Attachment], local: [Attachment]) {
+        let assets = Dictionary(uniqueKeysWithValues: backup.assets.map { ($0.id, $0) })
+        var checked = Set<URL>()
+        func checkExisting(_ asset: Attachment, changedOwner: Bool = false) throws {
+            let url = attachmentURL(asset)
+            guard checked.insert(url).inserted, FileManager.default.fileExists(atPath: url.path) else { return }
+            guard let expected = assets[asset.id] else { throw LibraryBackup.Failure.missingAsset(asset.id) }
+            let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+            // A newer local owner can legitimately reference newer bytes. No
+            // restoration will be attempted for a nonempty local file.
+            if changedOwner, values.isRegularFile == true, values.isSymbolicLink != true,
+               (values.fileSize ?? 0) > 0 { return }
+            guard values.isRegularFile == true, values.isSymbolicLink != true,
+                  try LibraryBackup.fingerprint(url) == (expected.byteCount, expected.sha256) else {
+                throw LibraryBackup.Failure.assetConflict(asset.id)
+            }
+        }
+        for reference in references { try checkExisting(reference) }
+        func consider(_ archived: [Attachment], local: [Attachment], changedOwner: Bool) throws {
             let current = Dictionary(local.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             for asset in archived {
                 guard let match = current[asset.id], match.type == asset.type else { continue }
                 let url = attachmentURL(asset)
-                if url == attachmentURL(match), !FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) {
+                guard url == attachmentURL(match) else { continue }
+                try checkExisting(asset, changedOwner: changedOwner)
+                if !FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) {
                     repairs[url] = match
                 }
             }
         }
         for note in backup.notes {
             guard let local = notes[note.id] else { continue }
-            consider(note.attachments + (note.background?.assets ?? []),
-                     local: local.attachments + (local.background?.assets ?? []))
+            try consider(note.attachments + (note.background?.assets ?? []),
+                     local: local.attachments + (local.background?.assets ?? []), changedOwner: local != note)
         }
         for folder in backup.folders {
             guard let local = folders[folder.id], !local.isDeleted else { continue }
-            consider(folder.background?.assets ?? [], local: local.background?.assets ?? [])
+            try consider(folder.background?.assets ?? [], local: local.background?.assets ?? [], changedOwner: local != folder)
         }
-        if let appearance { consider(backup.appearance?.assets ?? [], local: appearance.assets) }
+        if let appearance { try consider(backup.appearance?.assets ?? [], local: appearance.assets, changedOwner: appearance != backup.appearance) }
         references += repairs.values
 
         let inspection = LibraryBackupInspection(manifest: backup,
@@ -1039,7 +1114,9 @@ public struct LibraryDisk: Sendable {
                 !folder.isSystemFolder && (folders[folder.id].map { $0 != folder } ?? false)
             },
             newNotes: freshNotes.count,
-            changedNotes: backup.notes.count { note in notes[note.id].map { $0 != note } ?? false },
+            changedNotes: backup.notes.count { note in
+                damaged.contains(note.id) || (notes[note.id].map { $0 != note } ?? false)
+            },
             sameNotes: backup.notes.count { notes[$0.id] == $0 },
             appearanceWillRestore: appearance == nil && backup.appearance != nil,
             missingAssets: repairs.count)
@@ -1067,7 +1144,7 @@ public struct LibraryDisk: Sendable {
                     .appending(component: attachment.id.uuidString)
                 let target = attachmentURL(attachment)
                 if manager.fileExists(atPath: target.path) {
-                    guard try Data(contentsOf: asset) == Data(contentsOf: target) else {
+                    guard manager.contentsEqual(atPath: asset.path, andPath: target.path) else {
                         throw LibraryBackup.Failure.assetConflict(attachment.id)
                     }
                 } else if !targets.contains(where: { $0.1 == target }) {
@@ -1401,7 +1478,7 @@ public struct LibraryDisk: Sendable {
                     }
                 } else if previousVersion != nil,
                           (next.board != nil && previous.board != nil && next.board != previous.board
-                           || next.trip != nil && previous.trip != nil && next.trip?.bookings != previous.trip?.bookings) {
+                           || next.trip != nil && previous.trip != nil && next.trip != previous.trip) {
                     // A legacy version-only receipt cannot distinguish a new entry from a deletion.
                     throw CloudNoteMergeConflict.missingStructuredBase
                 }
@@ -1437,7 +1514,8 @@ public struct LibraryDisk: Sendable {
                     incomingInbox = merged.folderID == Folder.inbox(in: nil).id ? Folder.inbox(in: nil) : nil
                 }
                 let recordingBase = diverged && previousNoteState?.id == merged.id ? previousNoteState : nil
-                merged.preserveMeetingResults(from: other, includingVoice: true, base: recordingBase)
+                try merged.mergeCloudMeetingResults(from: other, base: recordingBase,
+                                                    diverged: diverged && previousVersion != nil)
                 if localWins && !resolvedNoteConflict {
                     if merged != previous {
                         merged.revision += 1
@@ -1485,6 +1563,11 @@ public struct LibraryDisk: Sendable {
             for (file, attachment) in zip(files, source.attachments) {
                 let destination = attachmentURL(attachment)
                 if retainedAssetURLs.contains(destination) {
+                    // An unrelated owner may already have the same UUID on this client.
+                    if FileManager.default.fileExists(atPath: destination.path),
+                       !FileManager.default.contentsEqual(atPath: file.path, andPath: destination.path) {
+                        throw LibraryBackup.Failure.assetConflict(attachment.id)
+                    }
                     try installCloudAttachment(file, at: destination)
                 }
             }

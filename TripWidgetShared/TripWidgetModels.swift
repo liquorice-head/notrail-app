@@ -156,7 +156,7 @@ struct TripWidgetTrip: Codable, Equatable, Identifiable, Sendable {
     }
 
     static func selected(from trips: [Self], pinnedID: UUID?, on now: Date, calendar: Calendar = .current) -> Self? {
-        if let pinnedID, let pinned = trips.first(where: { $0.id == pinnedID }) { return pinned }
+        if let pinnedID { return trips.first { $0.id == pinnedID } }
         return trips.sorted {
             if $0.startDate != $1.startDate { return $0.startDate < $1.startDate }
             return $0.id.uuidString < $1.id.uuidString

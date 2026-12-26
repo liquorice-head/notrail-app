@@ -23,17 +23,18 @@ public struct MarkdownParagraphLayout: Equatable, Sendable {
 
     // Keep ordinary Markdown readable in other apps: the optional layout is an HTML comment.
     public func applying(to markdown: String) -> String {
-        guard self != Self(), !markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return markdown }
-        return markdown + " <!-- notes:paragraph align=\(alignment.rawValue) spacing=\(spacing.rawValue) indent=\(indent) -->"
+        applyingToParagraphs(in: markdown)
     }
 
     public func applyingToParagraphs(in markdown: String) -> String {
-        guard self != Self() else { return markdown }
+        guard self != Self() || markdown.contains("<!-- notes:paragraph ") else { return markdown }
+        let marker = self == Self() ? "" : " <!-- notes:paragraph align=\(alignment.rawValue) spacing=\(spacing.rawValue) indent=\(indent) -->"
         var lines = markdown.components(separatedBy: "\n")
-        for index in lines.indices where !lines[index].allSatisfy(\.isWhitespace) {
-            if index == lines.count - 1 || lines[index + 1].allSatisfy(\.isWhitespace) {
-                lines[index] = applying(to: lines[index])
-            }
+        for block in MarkdownBlock.parse(markdown) where block.kind.supportsParagraphLayout {
+            let index = block.lines.upperBound - 1
+            let cr = lines[index].hasSuffix("\r") ? "\r" : ""
+            let prose = Self.split(String(lines[index].dropLast(cr.count))).text
+            lines[index] = prose + marker + cr
         }
         return lines.joined(separator: "\n")
     }
@@ -416,7 +417,7 @@ public struct MarkdownBlock: Identifiable, Equatable, Sendable {
             return (.heading(match.1.count), String(match.2))
         }
         if first == "-" || first == "+" || first == "*" {
-            if let match = trimmed.firstMatch(of: /^[-+*] \[([ xX])\](?: (.*))?$/) {
+            if let match = trimmed.firstMatch(of: /^[-+*][ \t]+\[([ xX])\](?:[ \t](.*))?$/) {
                 return (.checklist(match.1 != " "), String(match.2 ?? ""))
             }
             if let match = trimmed.firstMatch(of: /^[-+*](?: (.*))?$/) {
@@ -426,6 +427,7 @@ public struct MarkdownBlock: Identifiable, Equatable, Sendable {
         if first.isNumber, let match = trimmed.firstMatch(of: /^\d+[.)](?: (.*))?$/) {
             return (.ordered, String(match.1 ?? ""))
         }
+        if trimmed == ">" { return (.quote, "") }
         if trimmed.hasPrefix("> ") { return (.quote, String(trimmed.dropFirst(2))) }
         return nil
     }

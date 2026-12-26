@@ -99,20 +99,133 @@ public struct MeetingAnalysis: Codable, Equatable, Sendable {
     }
 }
 
+/// A sync receipt can be saved outside the library. Keep only scoped
+/// fingerprints of the user-authored fields, never the summary or task text.
+struct MeetingReceipt: Codable, Equatable, Sendable {
+    struct Task: Codable, Equatable, Sendable {
+        let title: String
+        let owner: String?
+        let deadline: String?
+        let completed: Bool
+    }
+
+    let topics: String
+    let decisions: String
+    let tasks: [Task]
+
+    init(_ analysis: MeetingAnalysis, recording: UUID) {
+        func digest(_ strings: [String]) -> String {
+            var data = Data(recording.uuidString.utf8)
+            for value in strings {
+                data.append(contentsOf: "\(value.utf8.count):".utf8)
+                data.append(contentsOf: value.utf8)
+            }
+            return CloudLibraryItem.version(of: data)
+        }
+        topics = digest(analysis.topics)
+        decisions = digest(analysis.decisions)
+        tasks = analysis.tasks.map { task in
+            Task(title: digest([task.title]), owner: task.owner.map { digest([$0]) },
+                 deadline: task.deadline.map { digest([$0]) }, completed: task.isCompleted)
+        }
+    }
+
+    func merging(_ left: MeetingAnalysis, _ right: MeetingAnalysis, recording: UUID) throws -> MeetingAnalysis {
+        let a = Self(left, recording: recording), b = Self(right, recording: recording)
+        if a == self { return right }
+        if b == self || a == b { return left }
+
+        func choose<T: Equatable>(_ first: T, _ second: T, _ original: T) throws -> Bool {
+            if first == original { return false }
+            if second == original || first == second { return true }
+            throw CloudNoteMergeConflict.missingStructuredBase
+        }
+
+        var result = left
+        if try !choose(a.topics, b.topics, topics) { result.topics = right.topics }
+        if try !choose(a.decisions, b.decisions, decisions) { result.decisions = right.decisions }
+        if a.tasks == tasks {
+            result.tasks = right.tasks
+        } else if b.tasks != tasks && a.tasks != b.tasks {
+            // Tasks have no stable ID. Compare positions only for an unchanged
+            // title sequence. Never transfer a checkmark to a regenerated list.
+            guard a.tasks.map(\.title) == tasks.map(\.title), b.tasks.map(\.title) == tasks.map(\.title) else {
+                throw CloudNoteMergeConflict.missingStructuredBase
+            }
+            for i in tasks.indices {
+                if try !choose(a.tasks[i].owner, b.tasks[i].owner, tasks[i].owner) {
+                    result.tasks[i].owner = right.tasks[i].owner
+                }
+                if try !choose(a.tasks[i].deadline, b.tasks[i].deadline, tasks[i].deadline) {
+                    result.tasks[i].deadline = right.tasks[i].deadline
+                }
+                if a.tasks[i].completed == tasks[i].completed {
+                    result.tasks[i].isCompleted = right.tasks[i].isCompleted
+                }
+            }
+        }
+        return result
+    }
+}
+
 extension Note {
+    mutating func mergeCloudMeetingResults(from other: Note, base: CloudNoteMergeBase?, diverged: Bool) throws {
+        guard diverged else {
+            preserveMeetingResults(from: other, includingVoice: true)
+            return
+        }
+        guard id == other.id, sealed == nil, other.sealed == nil else { return }
+        for draft in other.voiceRecordings ?? [] {
+            let recording = draft.attachmentID
+            guard let file = attachments.first(where: { $0.id == recording }),
+                  other.attachments.contains(where: { $0.id == recording && $0.type == file.type }) else { continue }
+            guard let index = voiceRecordings?.firstIndex(where: { $0.attachmentID == recording }),
+                  let current = voiceRecordings?[index],
+                  let left = current.meetingAnalysis, let right = draft.meetingAnalysis,
+                  !left.turns.isEmpty, left.turns == right.turns else {
+                retainMeeting(draft)
+                continue
+            }
+            var summary = left.hasSummary || !right.hasSummary ? left : right
+            if let original = base?.meetingReceipts?[recording], left.hasSummary && right.hasSummary {
+                summary = try original.merging(left, right, recording: recording)
+            } else if base?.meetingReceipts?[recording] == nil {
+                // A version-only receipt cannot prove a removal. Keep completed
+                // tasks that unambiguously match the newer summary.
+                summary = summary.preservingEdits(from: right)
+            }
+            var names = left.speakerNames
+            if let base, base.hasAliasesReceipt(for: recording) {
+                for key in Set(names.keys).union(right.speakerNames.keys) where names[key] != right.speakerNames[key] {
+                    if base.unchangedAlias(names[key], for: key, recording: recording) {
+                        names[key] = right.speakerNames[key]
+                    } else if !base.unchangedAlias(right.speakerNames[key], for: key, recording: recording) {
+                        throw CloudNoteMergeConflict.missingStructuredBase
+                    }
+                }
+            } else {
+                names.merge(right.speakerNames) { current, _ in current }
+            }
+            summary.speakerNames = names
+            var combined = left.hasSummary || !right.hasSummary ? current : draft
+            combined.meetingAnalysis = summary
+            voiceRecordings?[index] = combined
+        }
+    }
+
     /// A text edit on another client does not invalidate a recording. Only
     /// recover data while both notes still refer to the same audio attachment.
-    mutating func preserveMeetingResults(from other: Note, includingVoice: Bool = false, base: CloudNoteMergeBase? = nil) {
+    mutating func preserveMeetingResults(from other: Note, includingVoice: Bool = false) {
         guard id == other.id, sealed == nil, other.sealed == nil,
               let drafts = other.voiceRecordings else { return }
         for draft in drafts where includingVoice || draft.isMeeting == true || draft.attachmentID == id {
             guard let file = attachments.first(where: { $0.id == draft.attachmentID }),
                   other.attachments.contains(where: { $0.id == file.id && $0.type == file.type }) else { continue }
-            retainMeeting(draft, base: base)
+            retainMeeting(draft)
         }
     }
 
-    mutating func retainMeeting(_ candidate: VoiceDraft, base: CloudNoteMergeBase? = nil) {
+    mutating func retainMeeting(_ candidate: VoiceDraft) {
         guard let index = voiceRecordings?.firstIndex(where: { $0.attachmentID == candidate.attachmentID }),
               let current = voiceRecordings?[index] else {
             voiceRecordings = (voiceRecordings ?? []) + [candidate]
@@ -130,17 +243,8 @@ extension Note {
             let currentLabelled = existing.turns.contains { !$0.speaker.isEmpty }
             if labelled == currentLabelled {
                 if existing.turns == analysis.turns {
-                    // A summary and a speaker rename can arrive in either
-                    // order. An explicit clearing is also a name edit.
-                    var names = existing.speakerNames
-                    if let base {
-                        for speaker in Set(names.keys).union(analysis.speakerNames.keys)
-                        where base.unchangedAlias(names[speaker], for: speaker, recording: current.attachmentID) {
-                            names[speaker] = analysis.speakerNames[speaker]
-                        }
-                    }
                     var combined = existing.hasSummary || !analysis.hasSummary ? current : candidate
-                    combined.meetingAnalysis?.speakerNames = names
+                    combined.meetingAnalysis?.speakerNames = existing.speakerNames
                     voiceRecordings?[index] = combined
                     return
                 }

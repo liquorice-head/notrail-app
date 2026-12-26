@@ -114,7 +114,7 @@ private struct TripDayWorkspace: View {
     private typealias InsertionTarget = (source: String, range: NSRange)
     @State private var fileTarget: InsertionTarget?
     @State private var choosingFile = false
-    @State private var preview: URL?
+    @State private var preview: TripDocumentReference?
     @State private var saveError: String?
 
     private enum EditorSheet: Identifiable {
@@ -243,7 +243,7 @@ private struct TripDayWorkspace: View {
             }
         }
         .fileImporter(isPresented: $choosingFile, allowedContentTypes: [.item], onCompletion: importFile)
-        .quickLookPreview($preview)
+        .sheet(item: $preview) { TripDocumentSheet(document: $0) }
         .alert("Couldn’t Save Checklist", isPresented: Binding(get: { saveError != nil }, set: { if !$0 { saveError = nil } })) {
             Button("OK", role: .cancel) {}
         } message: {
@@ -489,8 +489,8 @@ private struct TripDayWorkspace: View {
     private func openAttachment(_ attachment: Attachment) {
         let url = draft.files.first(where: { $0.attachment.id == attachment.id })?.document.url
             ?? library.disk.attachmentURL(attachment)
-        if FileManager.default.fileExists(atPath: url.path) {
-            preview = url
+        if let document = TripDocumentReference(attachment: attachment, disk: library.disk, stagedURL: url) {
+            preview = document
         } else {
             library.error = locale.localized("This attachment is not downloaded yet.")
         }

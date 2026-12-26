@@ -11,6 +11,48 @@ extension Attachment {
     }
 }
 
+enum NoteAudioSession {
+    #if os(iOS)
+    // Keep session changes in request order, even if recording interrupts startup.
+    private static let queue = DispatchQueue(label: "Notrail.audio-session", qos: .userInitiated)
+
+    static func activate(recording: Bool) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            queue.async {
+                do {
+                    let session = AVAudioSession.sharedInstance()
+                    try session.setCategory(recording ? .record : .playback, mode: recording ? .default : .spokenAudio)
+                    try session.setActive(true)
+                    continuation.resume()
+                } catch { continuation.resume(throwing: error) }
+            }
+        }
+    }
+
+    static func deactivate() {
+        queue.async {
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
+    }
+    #endif
+
+    // prepareToPlay and play can both open the hardware route. Hand off the
+    // player to the UI only after that blocking work has finished.
+    @concurrent static func startPlayer(url: URL, position: Double) async throws -> sending AVAudioPlayer {
+        try Task.checkCancellation()
+        let player = try AVAudioPlayer(contentsOf: url)
+        player.currentTime = position
+        guard player.prepareToPlay() else { throw CocoaError(.featureUnsupported) }
+        try Task.checkCancellation()
+        guard player.play() else { throw CocoaError(.featureUnsupported) }
+        if Task.isCancelled {
+            player.stop()
+            throw CancellationError()
+        }
+        return player
+    }
+}
+
 @MainActor @Observable
 final class NoteAudioPlayback: NSObject, AVAudioPlayerDelegate {
     @MainActor @Observable
@@ -24,6 +66,8 @@ final class NoteAudioPlayback: NSObject, AVAudioPlayerDelegate {
     private(set) var duration: TimeInterval = 0
     private(set) var position: TimeInterval = 0
     private(set) var isPlaying = false
+    private(set) var starting = false
+    @ObservationIgnored private var activation: Task<Void, Never>?
     private(set) var isSeeking = false
     private(set) var message: String?
     @ObservationIgnored private var audio: AVAudioPlayer?
@@ -61,7 +105,7 @@ final class NoteAudioPlayback: NSObject, AVAudioPlayerDelegate {
 
     func toggle(_ url: URL) {
         guard !Self.activity.isRecording else { return }
-        if isPlaying { pause() }
+        if isPlaying || starting { pause() }
         else {
             load(url)
             play()
@@ -70,31 +114,55 @@ final class NoteAudioPlayback: NSObject, AVAudioPlayerDelegate {
 
     func playFrom(_ seconds: TimeInterval) {
         guard isReady, !Self.activity.isRecording, !isSeeking else { return }
+        if starting { pause() }
         seek(to: seconds)
         if !isPlaying { play() }
     }
 
     private func play() {
-        guard let audio, !Self.activity.isRecording else { return }
+        guard audio != nil, !starting, !Self.activity.isRecording else { return }
         if Self.activity.player !== self { Self.activity.player?.pause() }
         message = nil
-        do {
-            #if os(iOS)
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playback, mode: .spokenAudio)
-            try session.setActive(true)
-            #endif
-            if position >= duration { position = 0 }
-            audio.currentTime = position
-            Self.activity.player = self
-            guard audio.prepareToPlay(), audio.play() else { throw CocoaError(.fileReadCorruptFile) }
-            isPlaying = true
-        } catch { failed() }
+        Self.activity.player = self
+        guard let url else { failed(); return }
+        if position >= duration { position = 0 }
+        let offset = position
+        starting = true
+        activation = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            do {
+                #if os(iOS)
+                try await NoteAudioSession.activate(recording: false)
+                #endif
+                let player = try await NoteAudioSession.startPlayer(url: url, position: offset)
+                guard !Task.isCancelled, let self, Self.activity.player === self else { player.stop(); return }
+                self.audio?.delegate = nil
+                self.audio = player
+                player.delegate = self
+                self.starting = false
+                self.isPlaying = player.isPlaying
+                if !self.isPlaying {
+                    self.position = self.duration
+                    self.releaseSession()
+                }
+            } catch {
+                guard !Task.isCancelled, let self else { return }
+                self.pause()
+                self.message = AppLocalization.text("Could not start audio playback. Check the audio output and try again.")
+            }
+        }
     }
 
     func pause() {
-        if isPlaying, let audio { position = min(duration, max(0, audio.currentTime)) }
-        audio?.pause()
+        activation?.cancel()
+        activation = nil
+        starting = false
+        // The route can be blocked while the worker prepares a different
+        // player. Touching the idle player would wait for the same audio lock.
+        if isPlaying, let audio {
+            position = min(duration, max(0, audio.currentTime))
+            audio.pause()
+        }
         isPlaying = false
         isSeeking = false
         resumeAfterSeeking = false
@@ -107,23 +175,22 @@ final class NoteAudioPlayback: NSObject, AVAudioPlayerDelegate {
     }
 
     func seek(to value: TimeInterval) {
-        guard isReady, value.isFinite else { return }
+        guard isReady, !starting, value.isFinite else { return }
         position = min(duration, max(0, value))
-        if !isSeeking { audio?.currentTime = position }
+        if isPlaying && !isSeeking { audio?.currentTime = position }
     }
 
     func setSeeking(_ seeking: Bool) {
-        guard isReady else { return }
+        guard isReady, !starting else { return }
         if seeking {
             isSeeking = true
             resumeAfterSeeking = isPlaying
-            audio?.pause()
+            if isPlaying { audio?.pause() }
             isPlaying = false
         } else {
             let resume = resumeAfterSeeking
             isSeeking = false
             resumeAfterSeeking = false
-            audio?.currentTime = position
             if resume, position < duration { play() }
             else { releaseSession() }
         }
@@ -133,7 +200,7 @@ final class NoteAudioPlayback: NSObject, AVAudioPlayerDelegate {
         guard Self.activity.player === self else { return }
         Self.activity.player = nil
         #if os(iOS)
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        NoteAudioSession.deactivate()
         #endif
     }
 
@@ -199,12 +266,12 @@ struct NoteAudioAttachment: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
                 Button { playback.toggle(url) } label: {
-                    Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill")
+                    Image(systemName: playback.starting ? "stop.fill" : playback.isPlaying ? "pause.fill" : "play.fill")
                         .font(.title3).frame(width: 44, height: 44)
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(.tint)
-                .accessibilityLabel(playback.isPlaying ? AppLocalization.text("Pause") : AppLocalization.text("Play"))
+                .accessibilityLabel(playback.starting ? AppLocalization.text("Cancel") : playback.isPlaying ? AppLocalization.text("Pause") : AppLocalization.text("Play"))
                 .accessibilityHint(filename)
                 .accessibilityIdentifier("audio-play-pause")
                 .disabled(activity.isRecording || playback.isSeeking)
@@ -215,7 +282,7 @@ struct NoteAudioAttachment: View {
                     NoteWaveform(playback: playback,
                                  peaks: usesNewDesign && waveform?.url == url ? waveform?.peaks ?? [] : [])
                         .frame(height: usesNewDesign ? 50 : nil)
-                        .disabled(!playback.isReady || activity.isRecording)
+                        .disabled(!playback.isReady || playback.starting || activity.isRecording)
                     HStack {
                         Text(NoteAudioPlayback.time(playback.position)).accessibilityIdentifier("audio-elapsed")
                         Spacer()
@@ -224,7 +291,10 @@ struct NoteAudioAttachment: View {
                     .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
             }
-            if let message = playback.message { Text(message).font(.footnote).foregroundStyle(.secondary) }
+            if let message = playback.message {
+                Text(message).font(.footnote).foregroundStyle(.secondary)
+                    .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+            }
         }
         .padding(embedded ? 0 : 12)
         .background(.quaternary.opacity(embedded ? 0 : 0.45), in: RoundedRectangle(cornerRadius: AppLayout.cornerRadius))

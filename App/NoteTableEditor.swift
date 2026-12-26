@@ -248,7 +248,17 @@ struct InlineNoteTable: View {
                         await Task.yield()
                         guard !Task.isCancelled else { return }
                         editorFocused = true
+                        revealCell(address)
                     }
+                    .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { event in
+                        if let end = event.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect {
+                            revealCell(address, keyboardEnd: end)
+                        }
+                    }
+                    .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidChangeFrameNotification)) { _ in
+                        if editorFocused { revealCell(address) }
+                    }
+                    .onChange(of: source) { if editorFocused { revealCell(address) } }
                     .textInputFormattingControlVisibility(.hidden, for: .inputAssistant)
                     .padding(.horizontal, 7)
                     .accessibilityIdentifier(identifier)
@@ -256,6 +266,11 @@ struct InlineNoteTable: View {
             } else {
                 Button {
                     session.select(table: part.id, cell: address, editing: source)
+                    #if os(iOS)
+                    // Use the current keyboard position before the old editor
+                    // resigns and SwiftUI installs the new first responder.
+                    revealCell(address)
+                    #endif
                 } label: {
                     Text(text)
                         .multilineTextAlignment(alignment == .center ? .center : alignment == .right ? .trailing : .leading)
@@ -289,4 +304,42 @@ struct InlineNoteTable: View {
             }
         }
     }
+
+    #if os(iOS)
+    // The table has its own horizontal scroll view. Only the outer note
+    // canvas knows how much vertical space the keyboard and toolbar leave.
+    private func revealCell(_ cell: NoteTableCell, keyboardEnd: CGRect? = nil) {
+        func reposition() {
+            guard session.editing == NoteTableSession.Selection(table: part.id, cell: cell), session.menu == nil,
+                  let table = tableAnchor.view, let viewport = session.viewport.view, let window = table.window,
+                  viewport.window === window, rowHeights.indices.contains(cell.row),
+                  let scroll = sequence(first: table.superview, next: { $0?.superview })
+                    .compactMap({ $0 as? UIScrollView }).first(where: { $0.isScrollEnabled }),
+                  !scroll.isDragging else { return }
+            let row = CGRect(x: 0, y: rowHeights.prefix(cell.row).reduce(gutter, +),
+                             width: table.bounds.width, height: rowHeights[cell.row])
+            let target = table.convert(row, to: scroll)
+            let canvas = viewport.convert(viewport.bounds, to: scroll)
+            let frame = keyboardEnd.map { window.convert($0, from: window.screen.coordinateSpace) }
+                ?? window.keyboardLayoutGuide.layoutFrame
+            let keyboard = window.convert(frame, to: scroll)
+            let bottom = keyboard.intersects(canvas) ? min(canvas.maxY, keyboard.minY) : canvas.maxY
+            let insets = scroll.adjustedContentInset
+            let top = max(canvas.minY, scroll.bounds.minY + insets.top)
+            let limit = min(bottom - NoteEditorPanelMetrics.textToolbarHeight - 6, scroll.bounds.maxY - insets.bottom)
+            // A taller row cannot fit as a unit. Leave its selection scrolling
+            // to the native text editor instead of alternating between edges.
+            guard target.height <= limit - top else { return }
+            let delta = target.maxY > limit ? target.maxY - limit : min(0, target.minY - top)
+            guard abs(delta) > 0.5 else { return }
+            let maximum = scroll.contentSize.height - scroll.bounds.height + insets.bottom
+            let y = max(-insets.top, min(maximum, scroll.contentOffset.y + delta))
+            scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: y), animated: false)
+        }
+        // Apply the end frame in the same keyboard transaction. Waiting a
+        // run loop can expose one frame with the toolbar across the caret.
+        if keyboardEnd != nil { reposition() }
+        else { DispatchQueue.main.async { reposition() } }
+    }
+    #endif
 }

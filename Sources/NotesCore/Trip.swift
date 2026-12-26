@@ -15,6 +15,14 @@ public struct Trip: Codable, Equatable, Sendable {
             self.places = places
             if markdown != nil { reconcileMarkdownItemIDs(previous: nil) }
         }
+
+        /// Structural edits already know which ID belongs to each line.
+        init(source: String?, preserving day: Self, identities: [MarkdownItemID]?) {
+            markdown = source
+            checklist = day.checklist
+            places = day.places
+            markdownItemIDs = identities
+        }
     }
 
     public struct ChecklistItem: Codable, Equatable, Identifiable, Sendable {

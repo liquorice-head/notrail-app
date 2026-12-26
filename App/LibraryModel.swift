@@ -44,6 +44,10 @@ final class LibraryModel {
     private var pending = Set<UUID>()
     private var saveTasks: [UUID: Task<Void, Never>] = [:]
     private var openNotes: [UUID: OpenNote] = [:]
+    @ObservationIgnored private var unlocking: [UUID: UUID] = [:]
+    // If saving fails during a lock, keep the draft out of the visible editor.
+    // It can be retried after the original credentials have been verified.
+    @ObservationIgnored private var lockedDrafts: [UUID: Note] = [:]
     private var cloudProtectionConflicts: Set<UUID> = []
     @ObservationIgnored private var loadTask: Task<Void, Never>?
     @ObservationIgnored private var indexTask: Task<Void, Never>?
@@ -53,11 +57,19 @@ final class LibraryModel {
     private static let shareLog = Logger(subsystem: "com.liquorice.notesprototype", category: "ShareExtension")
     @ObservationIgnored private let allowsCloudSync: Bool
     @ObservationIgnored private let checklistNotifications: ChecklistReminderNotifications?
+    @ObservationIgnored var publishCloudWidgets: (@MainActor () async -> Void)?
     @ObservationIgnored private lazy var cloud: CloudLibrary? = {
         guard allowsCloudSync else { return nil }
         return CloudLibrary(disk: disk) { [weak self] in
-            await self?.refresh()
-            await self?.refreshCloudProtectionConflicts()
+            guard let self else { return }
+            await self.load()
+            await self.refresh()
+            if self.ready {
+                await self.publishCloudWidgets?()
+                await self.finishChecklistReminderNotificationChanges()
+                await self.indexTask?.value
+            }
+            await self.refreshCloudProtectionConflicts()
         }
     }()
     @ObservationIgnored private var cloudScan: Task<Void, Never>?
@@ -123,6 +135,7 @@ final class LibraryModel {
     func startCloudSync(fetch: Bool = false) {
         guard let cloud else { return }
         Task {
+            if UserDefaults.standard.bool(forKey: CloudLibrary.preference) { await load() }
             await cloud.activate(fetch: fetch)
             await refreshCloudProtectionConflicts()
         }
@@ -271,7 +284,10 @@ final class LibraryModel {
             }
             let current = Dictionary(uniqueKeysWithValues: snapshot.notes.map { ($0.id, $0) })
             var merged = fresh.notes.map { note in pending.contains(note.id) ? current[note.id] ?? note : note }
-            merged += snapshot.notes.filter { pending.contains($0.id) && fresh.hasDamagedNoteRecord($0.id) }
+            // A deletion can race a local edit. Keep its source until flush
+            // has made a separate recoverable copy, even on a failed write.
+            let loadedIDs = Set(fresh.notes.map(\.id))
+            merged += snapshot.notes.filter { pending.contains($0.id) && !loadedIDs.contains($0.id) }
             let changed = merged.filter { $0.revision != current[$0.id]?.revision }
             let removed = Set(current.keys).subtracting(merged.map(\.id))
             let foldersChanged = snapshot.folders != fresh.folders
@@ -285,6 +301,8 @@ final class LibraryModel {
             generation += 1
             for note in changed { openNotes[note.id] = nil }
             for id in removed {
+                unlocking[id] = nil
+                lockedDrafts[id] = nil
                 openNotes[id] = nil
                 saveTasks.removeValue(forKey: id)?.cancel()
                 pending.remove(id)
@@ -646,7 +664,7 @@ final class LibraryModel {
     func flush(_ id: UUID) {
         saveTasks[id]?.cancel()
         saveTasks[id] = nil
-        guard pending.contains(id), let record = record(id) else { return }
+        guard pending.contains(id), lockedDrafts[id] == nil, let record = record(id) else { return }
         do {
             if var open = openNotes[id] {
                 let envelope = try Vault.seal(disk.sealingPayload(for: open.note), salt: open.salt, key: open.key)
@@ -654,6 +672,7 @@ final class LibraryModel {
                 open.note.revision = saved.revision
                 open.note.modified = saved.modified
                 openNotes[id] = open
+                lockedDrafts[id] = nil
                 put(saved)
                 indexNote(saved)
             } else {
@@ -663,30 +682,57 @@ final class LibraryModel {
             }
             pending.remove(id)
         } catch LibraryDisk.Failure.conflict(let newer) {
-            do {
-                if record.sealed != nil {
-                    self.error = AppLocalization.text("The protected note changed outside the editor. Open it again.")
-                    openNotes[id] = nil
-                } else {
-                    var recovered = record
-                    recovered.id = UUID()
-                    recovered.revision = 0
-                    let title = record.displayTitle(in: AppLocalization.locale)
-                    recovered.title = AppLocalization.text("\(title) — local copy")
-                    if let archived = newer.archivedAt { recovered.apply(.archive, at: archived) }
-                    if let trashed = newer.trashedAt { recovered.apply(.trash, at: trashed) }
-                    let saved = try disk.save(recovered)
-                    put(saved)
-                    indexNote(saved)
-                    self.error = AppLocalization.text("The note changed outside the editor. Your text was saved in a local copy.")
-                }
-                put(newer)
-                indexNote(newer)
-                pending.remove(id)
-            } catch { self.error = AppLocalization.message(for: error) }
+            recoverPendingEdit(record, replacing: newer)
+        } catch LibraryDisk.Failure.missing {
+            recoverPendingEdit(record, replacing: nil)
         } catch {
             self.error = AppLocalization.message(for: error)
         }
+    }
+
+    private func recoverPendingEdit(_ record: Note, replacing newer: Note?) {
+        let id = record.id
+        do {
+            let draft = openNotes[id]
+            guard record.sealed == nil || draft != nil else { throw Vault.Failure.keyUnavailable }
+            var copy = draft?.note ?? record
+            copy.id = UUID()
+            copy.revision = 0
+            copy.voiceOperationIDs = nil
+            copy.encryptedConflicts = nil
+            copy.folderID = newer?.folderID
+            copy.pinned = false
+            copy.folderPinID = nil
+            copy.lastOpened = nil
+            copy.title = AppLocalization.text("\(copy.displayTitle(in: AppLocalization.locale)) — local copy")
+            if let archived = newer?.archivedAt { copy.apply(.archive, at: archived) }
+            if let trashed = newer?.trashedAt { copy.apply(.trash, at: trashed) }
+            if let draft {
+                // The existing envelope is bound to the old identity.
+                let envelope = try Vault.seal(disk.sealingPayload(for: copy), salt: draft.salt, key: draft.key)
+                copy = Vault.lockedRecord(from: copy, envelope: envelope)
+            }
+            let (saved, missingFiles) = try disk.saveRecoveredDraft(copy)
+            pending.remove(id)
+            openNotes[id] = nil
+            lockedDrafts[id] = nil
+            unlocking[id] = nil
+            put(saved)
+            indexNote(saved)
+            if let newer {
+                put(newer, saved: false)
+                indexNote(newer)
+            } else {
+                snapshot.notes.removeAll { $0.id == id }
+                searchIndex.remove(id)
+                suggestions.replaceNotes(snapshot.notes)
+                checklistNotifications?.replaceNotes(with: snapshot.notes)
+                indexNotes([], removing: [id])
+            }
+            self.error = !missingFiles
+                ? AppLocalization.text("The note changed outside the editor. Your text was saved in a local copy.")
+                : AppLocalization.text("Your text was saved in a local copy. Some files were no longer available.")
+        } catch { self.error = AppLocalization.message(for: error) }
     }
 
     /// Persist one text checkpoint when the user leaves an editor, after the
@@ -1050,7 +1096,7 @@ final class LibraryModel {
                 self.error = AppLocalization.text("The note changed. Save it before trying to lock it again.")
                 return
             }
-            let saved = try disk.save(Vault.lockedRecord(from: note, envelope: envelope))
+            let saved = try disk.save(Vault.lockedRecord(from: note, envelope: envelope), protecting: note)
             put(saved)
             indexNote(saved)
             if remember { try KeychainVault.save(key, for: id) }
@@ -1059,6 +1105,9 @@ final class LibraryModel {
 
     func unlock(_ id: UUID, password: String?) async -> Bool {
         guard let note = record(id), note.trashedAt == nil, let envelope = note.sealed else { return false }
+        let request = UUID()
+        unlocking[id] = request
+        defer { if unlocking[id] == request { unlocking[id] = nil } }
         do {
             let key: Data
             if let password {
@@ -1069,8 +1118,12 @@ final class LibraryModel {
                 key = try await Task.detached(priority: .userInitiated) { try KeychainVault.read(id) }.value
             }
             let decrypted = try Vault.open(note, key: key)
-            guard record(id)?.revision == note.revision else { return false }
-            openNotes[id] = OpenNote(note: decrypted, key: key, salt: envelope.salt)
+            guard !Task.isCancelled, unlocking[id] == request,
+                  record(id)?.revision == note.revision else { return false }
+            let draft = try lockedDrafts[id].map { try Vault.open($0, key: key) }
+            openNotes[id] = OpenNote(note: draft ?? decrypted, key: key, salt: envelope.salt)
+            lockedDrafts[id] = nil
+            if draft != nil { flush(id) }
             return true
         } catch {
             return false
@@ -1078,24 +1131,42 @@ final class LibraryModel {
     }
 
     func closeLock(_ id: UUID) {
+        unlocking[id] = nil
         flush(id)
-        if !pending.contains(id) { openNotes[id] = nil }
+        if let draft = openNotes[id], pending.contains(id) {
+            do {
+                let envelope = try Vault.seal(draft.note, salt: draft.salt, key: draft.key)
+                lockedDrafts[id] = Vault.lockedRecord(from: draft.note, envelope: envelope)
+            } catch {
+                self.error = AppLocalization.message(for: error)
+                return
+            }
+        }
+        openNotes[id] = nil
     }
 
     func relockAll() {
+        unlocking.removeAll()
         for id in Array(openNotes.keys) { closeLock(id) }
     }
 
     func resolveCloudProtectionConflict(_ id: UUID, password: String) async throws -> Bool {
         flush(id)
         guard !pending.contains(id), let cloud else { throw LibraryDisk.Failure.lockUnavailable }
+        let request = UUID()
+        unlocking[id] = request
+        defer { if unlocking[id] == request { unlocking[id] = nil } }
         do {
             let (note, key) = try await cloud.resolveProtectionConflict(id, password: password)
             guard let envelope = note.sealed else { throw CloudLibrary.ProtectionRecoveryError.conflictChanged }
             let decrypted = try Vault.open(note, key: key)
             if !pending.contains(id), (try? disk.note(id).revision) == note.revision {
                 put(note, saved: false)
-                openNotes[id] = OpenNote(note: decrypted, key: key, salt: envelope.salt)
+                if !Task.isCancelled, unlocking[id] == request {
+                    openNotes[id] = OpenNote(note: decrypted, key: key, salt: envelope.salt)
+                } else {
+                    openNotes[id] = nil
+                }
                 indexNote(note)
             } else {
                 await refresh()

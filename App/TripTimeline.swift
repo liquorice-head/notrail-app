@@ -5,6 +5,7 @@ struct TripTimeline: View {
     let source: String
     let attachments: [Attachment]
     let accent: Color
+    var timeBackground: Color? = nil
     let toggle: ((MarkdownBlock) -> Void)?
     let openAttachment: (Attachment) -> Void
     var editTask: ((MarkdownBlock) -> Void)? = nil
@@ -40,10 +41,27 @@ struct TripTimeline: View {
     @Environment(\.usesNewDesign) private var usesNewDesign
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.self) private var environment
     @Environment(\.appSurfacePalette) private var surfaces
 
     private var usesCards: Bool { usesNewDesign && showsConnector }
     private var completion: Color { surfaces.color(for: .completion) ?? accent }
+
+    private func timeInk(_ color: Color) -> Color {
+        func luminance(_ ink: Color) -> Float {
+            let rgb = ink.resolve(in: environment)
+            return 0.2126 * rgb.linearRed + 0.7152 * rgb.linearGreen + 0.0722 * rgb.linearBlue
+        }
+        // Times sit outside the card. Keep the marker's hue where it is readable on the canvas.
+        let background = luminance(timeBackground ?? surfaces.workspace)
+        let target: Color = background > 0.179 ? .black : .white
+        for step in 0..<10 {
+            let candidate = step == 0 ? color : color.mix(with: target, by: Double(step) / 10)
+            let value = luminance(candidate)
+            if (max(background, value) + 0.05) / (min(background, value) + 0.05) >= 4.5 { return candidate }
+        }
+        return target
+    }
 
     private enum Section {
         case prose([MarkdownBlock])
@@ -227,7 +245,7 @@ struct TripTimeline: View {
                 if let time = row.startTime {
                     Text(verbatim: time)
                         .font(.footnote.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(row.completed ? completion : (next ? accent : Color.secondary))
+                        .foregroundStyle(row.completed || next ? timeInk(marker) : Color.primary.opacity(0.74))
                         .fixedSize()
                         .frame(minWidth: 44, minHeight: stacked ? nil : 64, alignment: .trailing)
                 } else if !stacked {
@@ -268,24 +286,24 @@ struct TripTimeline: View {
         let open = { openAttachment(attachment) }
         #if os(iOS)
         if usesCards {
-            // The system morphs the menu label as it dismisses. Keep the text
-            // and PDF in the card, with a single menu covering their bounds.
+            // A Menu with a primary action tracks a pan across the entire card.
+            // Use the same scroll-cancellable button as other documents. Keep
+            // the title and PDF in place while the menu preview dismisses.
             label()
                 .accessibilityHidden(true)
                 .overlay {
-                    Menu {
+                    Button(action: open) {
+                        Color.clear.contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .contextMenu {
                         SwiftUI.Section {
                             bookingCommands(document)
                         } header: {
                             Text(verbatim: [document.time, document.title].compactMap { $0 }.joined(separator: " "))
                         }
-                    } label: {
-                        Color.clear.contentShape(.rect)
-                    } primaryAction: {
-                        open()
                     }
                     .accessibilityAddTraits(document.isCompleted && (toggleBookingDocument == nil || reordering != nil) ? .isSelected : [])
-                    .menuIndicator(.hidden)
                 }
         } else {
             Button(action: open, label: label).contextMenu { bookingCommands(document) }
@@ -413,7 +431,7 @@ struct TripTimeline: View {
             if !usesCards, let time = document.time {
                 Text(verbatim: time)
                     .font(.caption.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.primary.opacity(0.74))
             }
             Text(verbatim: document.title)
                 .font(showsConnector ? .headline : .body)

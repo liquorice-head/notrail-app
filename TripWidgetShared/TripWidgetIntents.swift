@@ -13,7 +13,7 @@ struct TripWidgetEntity: AppEntity {
         self.init(id: trip.id.uuidString, title: trip.title, destination: trip.destination)
     }
 
-    private init(id: String, title: String, destination: String) {
+    fileprivate init(id: String, title: String, destination: String) {
         self.id = id
         self.title = title
         self.destination = destination
@@ -33,7 +33,11 @@ struct TripWidgetEntityQuery: EntityQuery {
     func entities(for identifiers: [TripWidgetEntity.ID]) async throws -> [TripWidgetEntity] {
         let entities = try await suggestedEntities()
         let byID = Dictionary(uniqueKeysWithValues: entities.map { ($0.id, $0) })
-        return identifiers.compactMap { byID[$0] }
+        // Keep an unavailable selection resolvable so WidgetKit cannot replace
+        // it with the default (Automatic). Do not retain its old private title.
+        return identifiers.map { id in
+            byID[id] ?? TripWidgetEntity(id: id, title: String(localized: "Choose Trip"), destination: "")
+        }
     }
 
     func suggestedEntities() async throws -> [TripWidgetEntity] {

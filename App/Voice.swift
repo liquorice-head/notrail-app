@@ -194,12 +194,14 @@ final class Recorder {
         #endif
         try Task.checkCancellation()
         guard allowed else { throw VoiceFailure.microphone }
-        playbackSuspension = NoteAudioPlayback.suspendForRecording()
+        guard playbackSuspension == nil else { throw VoiceFailure.recording }
+        let suspension = NoteAudioPlayback.suspendForRecording()
+        playbackSuspension = suspension
         do {
             #if os(iOS)
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.record, mode: .default)
-            try session.setActive(true)
+            try await NoteAudioSession.activate(recording: true)
+            try Task.checkCancellation()
+            guard playbackSuspension == suspension else { throw CancellationError() }
             #endif
             let url = destination ?? URL.temporaryDirectory.appending(component: UUID().uuidString).appendingPathExtension("m4a")
             // PCM in CAF can be read after an interruption even when the encoder never closed.
@@ -222,7 +224,7 @@ final class Recorder {
             file = url
             recording = true
         } catch {
-            stop()
+            if playbackSuspension == suspension { stop() }
             throw error
         }
     }
@@ -242,7 +244,7 @@ final class Recorder {
         }
         #if os(iOS)
         if deactivateSession {
-            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            NoteAudioSession.deactivate()
         }
         #endif
     }
@@ -873,7 +875,7 @@ struct VoiceCapture: View {
                         Text(resultDetails).font(.subheadline.weight(.semibold))
                             .lineLimit(2)
                         if !resultExcerpt.isEmpty {
-                            Text(resultExcerpt).font(.subheadline).foregroundStyle(.secondary)
+                            Text(resultExcerpt).font(.subheadline).foregroundStyle(.primary.opacity(0.82))
                                 .lineLimit(3).multilineTextAlignment(.leading)
                         }
                     }
@@ -893,7 +895,7 @@ struct VoiceCapture: View {
             .contentShape(RoundedRectangle(cornerRadius: bubbleRadius))
         }
         .buttonStyle(.plain)
-        .glassEffect(.clear.interactive(!working && (!completed || resultID != nil)),
+        .glassEffect((bubbleExpanded ? Glass.regular : Glass.clear).interactive(!working && (!completed || resultID != nil)),
                      in: .rect(cornerRadius: bubbleRadius))
         .overlay {
             RoundedRectangle(cornerRadius: bubbleRadius)

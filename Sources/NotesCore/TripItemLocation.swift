@@ -40,10 +40,12 @@ extension Trip {
         guard day(at: source) == base else { return false }
         if case .day(let key) = source, !dateKeys.contains(key) { return false }
         var revised = self
-        guard revised.setDay(plan, at: source) else { return false }
+        var committed = plan
+        let assigned = committed.commitDraftIDs(replacing: base)
+        guard revised.setDay(committed, at: source) else { return false }
         if let date {
             guard case .day = source, let item, dateKeys.contains(date),
-                  revised.moveItem(item, from: source, to: .day(date)) else { return false }
+                  revised.moveItem(assigned[item] ?? item, from: source, to: .day(date)) else { return false }
         }
         self = revised
         return true

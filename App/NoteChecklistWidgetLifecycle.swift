@@ -23,8 +23,13 @@ struct NoteChecklistWidgetLifecycle: ViewModifier {
     @Environment(\.scenePhase) private var phase
     private static let publisher = NoteChecklistWidgetPublisher()
 
+    static func publishAfterDownload(_ library: LibraryModel) async {
+        guard TripWidgetsLifecycle.canPublish(library) else { return }
+        await publisher.publish(library.snapshot, locale: AppLocalization.locale)
+    }
+
     private var refresh: Refresh? {
-        guard library.ready else { return nil }
+        guard TripWidgetsLifecycle.canPublish(library) else { return nil }
 
         let snapshot = library.snapshot
         let revisions = snapshot.notes.filter(NoteChecklistWidgetNote.isEligible).map {

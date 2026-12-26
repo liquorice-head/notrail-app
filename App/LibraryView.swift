@@ -1453,7 +1453,15 @@ struct LibraryView: View {
 
     #if os(iOS)
     private func iPadLibrarySearch(width: CGFloat) -> some View {
-        let prompt: LocalizedStringKey = width < 246 ? "Search" : "Notes, tags, and attachments"
+        let font = UIFont.preferredFont(forTextStyle: .subheadline)
+        let available = width - 2 * 14 - 8 - ceil(font.pointSize * 1.5)
+        func fits(_ text: String) -> Bool {
+            ceil((text as NSString).size(withAttributes: [.font: font]).width) <= available
+        }
+        let prompt: LocalizedStringKey
+        if fits(locale.localized("Notes, tags, and attachments")) { prompt = "Notes, tags, and attachments" }
+        else if fits(locale.localized("Search Notes")) { prompt = "Search Notes" }
+        else { prompt = "Search" }
         return HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(.secondary)
@@ -1463,6 +1471,7 @@ struct LibraryView: View {
                 .focused($librarySearchFocused)
                 .submitLabel(.search)
                 .accessibilityAddTraits(.isSearchField)
+                .accessibilityHint("Search looks through note text, tags, and attachments.")
                 .accessibilityIdentifier("library-search")
             if !desktopSearch.isEmpty {
                 Button {
@@ -1593,6 +1602,9 @@ struct LibraryView: View {
                 .ignoresSafeArea(.container, edges: .bottom)
                 .allowsHitTesting(ready)
                 .accessibilityHidden(!ready)
+                // Remove the library glass before the editor slides over it.
+                // Trip-to-library morphs stay inside the same mounted dock.
+                .transition(.identity)
             }
         }
         .onChange(of: libraryPath) { _, path in
@@ -2837,7 +2849,9 @@ struct LibraryView: View {
                 }
             }
             #endif
-            if !sharesLibraryMenu {
+            // Unmount the outgoing home actions as soon as a phone route
+            // claims the bar. Otherwise the system morphs More into Undo.
+            if !sharesLibraryMenu && (!isLibraryHome || !usesPhoneLibraryCards || libraryPath.isEmpty) {
                 ToolbarItem {
                     Menu {
                         libraryMenu(collection: collection, canSelect: canSelect,
@@ -3326,6 +3340,8 @@ private struct NoteRow: View {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     if let trip = note.trip {
                         Text(TripDatePresentation.range(trip, locale: locale))
+                            .lineLimit(nil)
+                            .fixedSize(horizontal: false, vertical: true)
                     } else {
                         Text(date, format: calendar.isDateInToday(date) ? .dateTime.hour().minute() : .dateTime.day().month().year())
                             .fixedSize()

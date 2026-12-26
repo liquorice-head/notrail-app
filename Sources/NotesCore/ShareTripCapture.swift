@@ -104,10 +104,21 @@ extension ShareInbox {
                 try appendItem(to: &day)
                 trip.days[date] = day
             case .booking(let bookingID, let replaced):
-                guard attachments.count == 1, let attachment = attachments.first,
-                      let index = trip.bookings.firstIndex(where: { $0.id == bookingID }),
-                      trip.bookings[index].attachmentID == replaced else { throw Failure() }
-                trip.bookings[index].attachmentID = attachment.id
+                guard attachments.count == 1, let attachment = attachments.first else { throw Failure() }
+                let index = trip.bookings.firstIndex(where: { $0.id == bookingID })
+                if let index, trip.bookings[index].attachmentID == replaced {
+                    trip.bookings[index].attachmentID = attachment.id
+                } else {
+                    // The booking was removed or its file changed while the extension
+                    // was offline. Save this document with the same atomic receipt.
+                    let booking = index.map { trip.bookings[$0].title } ?? title
+                    let caption = [booking, attachment.name].filter { !$0.isEmpty }.joined(separator: " — ")
+                    guard !caption.isEmpty, !trip.bookmarks.markdownChecklistItems.contains(where: { $0.id == id }),
+                          trip.bookmarks.appendChecklistItem(.init(id: id, title: caption)),
+                          let url = URL(string: "attachment:\(attachment.id.uuidString)"),
+                          trip.bookmarks.appendChecklistDetail(Trip.markdownLink(attachment.name, url: url), to: id)
+                    else { throw Failure() }
+                }
             }
         }
 
@@ -123,7 +134,7 @@ extension ShareInbox {
             }.first
             if let coordinate = explicit?.1 ?? resolvedCoordinate {
                 let originURL = explicit.map { Self.isWebLink($0.0) ? $0.0 : nil }
-                    ?? webLinks.first(where: TripMapShareLink.isShortURL)
+                    ?? webLinks.first(where: TripMapShareLink.needsLookup)
                 let place = Trip.Place(id: id, title: caption, url: originURL ?? webLinks.first, coordinate: coordinate)
                 guard day.appendPlace(place, coordinateOrigin: originURL.map(Trip.MapLinkOrigin.init(url:))) else { throw Failure() }
                 webLinks.removeAll { $0 == place.url }

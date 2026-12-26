@@ -321,15 +321,10 @@ extension Trip.Day {
         }
         let movedIDs = Set(subtree.compactMap(\.id))
         let destinationIDs = destination.explicitItemIDs
-        guard movedIDs.isDisjoint(with: destinationIDs) else { return false }
         var destinationLines = destination.markdownSource.isEmpty ? [] : destination.editableLines
-        // Identical authored titles in separate legacy lists can produce the
-        // same provisional ID. Keep the moved ID and distinguish its new sibling.
-        for index in destinationLines.indices {
-            if let existing = destinationLines[index].id, movedIDs.contains(existing) {
-                destinationLines[index].id = UUID()
-            }
-        }
+        // Even an older provisional ID may already have been handed to a
+        // client. Never reassign the destination's ID to the incoming item.
+        guard movedIDs.isDisjoint(with: destinationLines.compactMap(\.id)) else { return false }
         if matchTime, let time = Self.leadingTime(in: block.text), let line = destination.insertionLine(for: time) {
             destinationLines.insert(contentsOf: subtree, at: line)
         } else {
@@ -338,7 +333,7 @@ extension Trip.Day {
             }
             destinationLines.append(contentsOf: subtree)
         }
-        sourceLines.removeSubrange(range)
+        sourceLines.removeSubrange(Self.removalRange(for: range, in: sourceLines))
 
         var revisedSource = self
         var revisedDestination = destination
@@ -385,14 +380,43 @@ extension Trip.Day {
             target = last
             insertAfter = true
         }
-        let range = source.id..<Self.detailEnd(after: source, lines: text)
-        let insertion = insertAfter ? Self.detailEnd(after: target, lines: text) : target.id
-        if insertion == range.lowerBound || insertion == range.upperBound { return true }
-        var updated = current
-        updated.removeSubrange(range)
-        let adjusted = insertion > range.lowerBound ? insertion - range.count : insertion
-        updated.insert(contentsOf: current[range], at: adjusted)
+        // Keep Markdown separators (including whitespace-only lines) and
+        // surrounding paragraphs in place. Reorder whole sibling subtrees.
+        guard let from = siblings.firstIndex(where: { $0.id == source.id }),
+              let to = siblings.firstIndex(where: { $0.id == target.id }) else { return false }
+        let destination = to + (insertAfter ? 1 : 0) - (from < to ? 1 : 0)
+        if destination == from { return true }
+        let ranges = siblings.map { $0.id..<Self.detailEnd(after: $0, lines: text) }
+        var reordered = ranges
+        let moved = reordered.remove(at: from)
+        reordered.insert(moved, at: destination)
+        var updated: [EditableLine] = []
+        var cursor = 0
+        for (slot, replacement) in zip(ranges, reordered) {
+            updated.append(contentsOf: current[cursor..<slot.lowerBound])
+            updated.append(contentsOf: current[replacement])
+            cursor = slot.upperBound
+        }
+        updated.append(contentsOf: current[cursor...])
         return install(updated, retaining: explicitItemIDs)
+    }
+
+    /// Remove only whitespace between items. Do not consume a paragraph
+    /// break next to authored prose or a document's trailing newline.
+    private static func removalRange(for range: Range<Int>, in lines: [EditableLine]) -> Range<Int> {
+        let end = range.upperBound
+        var next = end
+        while next < lines.count, lines[next].text.allSatisfy(\.isWhitespace) { next += 1 }
+        if next < lines.count, lines[next].id != nil { return range.lowerBound..<next }
+        var start = range.lowerBound
+        while start > 0, lines[start - 1].text.allSatisfy(\.isWhitespace) { start -= 1 }
+        if start < range.lowerBound, let earlier = lines[..<start].lastIndex(where: { $0.id != nil }) {
+            let indent = indentation(of: lines[earlier].text).count
+            if lines[(earlier + 1)..<start].allSatisfy({
+                $0.text.allSatisfy(\.isWhitespace) || indentation(of: $0.text).count > indent
+            }) { return start..<end }
+        }
+        return range
     }
 
     private struct EditableLine {
@@ -402,6 +426,33 @@ extension Trip.Day {
 
     private var explicitItemIDs: Set<UUID> {
         Set((markdown == nil ? legacyItemIDs : markdownItemIDs ?? []).map(\.id))
+    }
+
+    /// Bind new manual Markdown entries only at save time. During editing the
+    /// same source must yield the same ID for the item sheet and drag controls.
+    mutating func commitDraftIDs(replacing base: Self) -> [UUID: UUID] {
+        guard let markdown, markdown != base.markdownSource else { return [:] }
+        let existing = Set(base.markdownChecklistItems.map(\.id))
+        let explicit = explicitItemIDs
+        var assigned: [UUID: UUID] = [:]
+        var identities: [Trip.MarkdownItemID] = []
+        for (item, block) in zip(markdownChecklistItems, Self.checklistBlocks(in: markdown)) {
+            guard !existing.contains(item.id) else { continue }
+            // A draft rename or reorder can put the provisional v8 hash from
+            // stableID into the lookup table before the first save. Structured
+            // additions use random UUIDs and keep their caller-provided IDs.
+            if explicit.contains(item.id) {
+                guard item.id.uuid.6 >> 4 == 8, !places.contains(where: { $0.id == item.id }),
+                      !checklist.contains(where: { $0.id == item.id }) else { continue }
+            }
+            let id = UUID()
+            assigned[item.id] = id
+            identities.append(.init(title: item.titleSource, occurrence: block.1, id: id))
+        }
+        if !assigned.isEmpty {
+            markdownItemIDs = (markdownItemIDs ?? []).filter { assigned[$0.id] == nil } + identities
+        }
+        return assigned
     }
 
     private var editableLines: [EditableLine] {
@@ -427,8 +478,7 @@ extension Trip.Day {
             else { return nil }
             return Trip.MarkdownItemID(title: block.text, occurrence: occurrence, id: id)
         }
-        markdown = source
-        markdownItemIDs = identities.isEmpty ? nil : identities
+        self = Self(source: source, preserving: self, identities: identities.isEmpty ? nil : identities)
         return true
     }
 
@@ -607,18 +657,140 @@ extension Trip.Day {
         }
     }
 
-    mutating func reconcileMarkdownItemIDs(previous: String?) {
-        guard let markdown else {
+    /// Assign permanent identities before handing a newly authored list to a
+    /// client. Unsaved editor previews can still derive the same IDs on each read.
+    public mutating func replaceMarkdown(_ source: String) {
+        guard source != markdownSource else { return }
+        let previous = markdown
+        self = Self(source: source, preserving: self, identities: markdownItemIDs)
+        reconcileMarkdownItemIDs(previous: previous, committing: true)
+    }
+
+    mutating func reconcileMarkdownItemIDs(previous: String?, committing: Bool = false) {
+        guard markdown != nil else {
             markdownItemIDs = nil
             return
         }
-        let identifiers = previous == nil ? legacyItemIDs : markdownItemIDs ?? []
-        guard !identifiers.isEmpty else { return }
-        let blocks = Self.checklistBlocks(in: markdown)
-        let retained = identifiers.filter { identity in
-            blocks.contains { $0.0.text == identity.title && $0.1 == identity.occurrence }
+        let old = Self(source: previous, preserving: self, identities: markdownItemIDs)
+        markdownItemIDs = nil
+        if !committing && old.markdownSource.isEmpty { return }
+        let originals = old.markdownChecklistItems
+        let items = markdownChecklistItems
+        var remaining = IndexSet(integersIn: originals.indices)
+        var matches: [Int: Int] = [:]
+
+        // Match intact blocks before looking at changed blocks. A deleted or
+        // reordered sibling with the same title must not steal another's ID.
+        func match(_ equivalent: (Trip.MarkdownChecklistItem, Trip.MarkdownChecklistItem) -> Bool) {
+            for index in items.indices where matches[index] == nil {
+                guard let prior = remaining.first(where: { equivalent(originals[$0], items[index]) }) else { continue }
+                matches[index] = prior
+                remaining.remove(prior)
+            }
         }
-        markdownItemIDs = retained.isEmpty ? nil : retained
+        // Leave identical siblings in place if a single detail was added to
+        // one of them. A first-match lookup would give its ID to the other.
+        func unchanged(_ prior: Trip.MarkdownChecklistItem, _ item: Trip.MarkdownChecklistItem) -> Bool {
+            prior.titleSource == item.titleSource && prior.detailLines == item.detailLines
+                && prior.isCompleted == item.isCompleted
+        }
+        for index in items.indices where originals.indices.contains(index) && unchanged(originals[index], items[index]) {
+            matches[index] = index
+            remaining.remove(index)
+        }
+        match(unchanged)
+        match { $0.titleSource == $1.titleSource && $0.detailLines == $1.detailLines }
+
+        // Unique names survive an exchange of addresses. With repeated names
+        // first look for a resource that identifies just one surviving block.
+        func matchUnique(_ equivalent: (Int, Int) -> Bool) {
+            let unmatched = items.indices.filter { matches[$0] == nil }
+            for index in unmatched {
+                let candidates = remaining.filter { equivalent($0, index) }
+                guard candidates.count == 1, let prior = candidates.first,
+                      !unmatched.contains(where: { $0 != index && equivalent(prior, $0) }) else { continue }
+                matches[index] = prior
+                remaining.remove(prior)
+            }
+        }
+        matchUnique { originals[$0].titleSource == items[$1].titleSource }
+        if !remaining.isEmpty && matches.count < items.count {
+            func resources(_ item: Trip.MarkdownChecklistItem) -> Set<URL> {
+                var paragraphs: [Int: String] = [:]
+                for (index, line) in item.detailLines.enumerated()
+                    where item.directDetailLines.contains(item.line + 1 + index) && line.contains("](") {
+                    paragraphs[index] = line
+                }
+                return Set(Self.resourceURLs(in: paragraphs))
+            }
+            let originalLinks = originals.map(resources)
+            let revisedLinks = items.map(resources)
+            matchUnique { !originalLinks[$0].isDisjoint(with: revisedLinks[$1]) }
+            matchUnique { !originals[$0].detailLines.isEmpty && originals[$0].detailLines == items[$1].detailLines }
+            if originals.count == items.count {
+                match { $0.titleSource == $1.titleSource }
+            }
+        }
+        // A single place can be renamed and its plain address edited together.
+        // Do not infer a replacement across unrelated insertions and deletions.
+        if remaining.count == 1, items.count == matches.count + 1 {
+            matchUnique { originalIndex, index in
+                guard index == originalIndex else { return false }
+                let prior = originals[originalIndex], item = items[index]
+                if prior.detailLines == item.detailLines { return true }
+                guard let place = old.places.first(where: { $0.id == prior.id }), !place.address.isEmpty else {
+                    return false
+                }
+                let lines = Self.literalLines(place.address)
+                return prior.detailLines.starts(with: lines) && prior.detailLines.count == item.detailLines.count
+                    && prior.detailLines.dropFirst(lines.count) == item.detailLines.dropFirst(lines.count)
+                    && item.detailLines.prefix(lines.count).allSatisfy(Self.isAddressLine)
+            }
+        }
+
+        let explicit = old.explicitItemIDs
+        let reserved = Set(originals.map(\.id))
+        var occurrences: [String: Int] = [:]
+        var identities: [Trip.MarkdownItemID] = []
+        var used: Set<UUID> = []
+        for (index, item) in items.enumerated() {
+            let occurrence = occurrences[item.titleSource, default: 0]
+            occurrences[item.titleSource] = occurrence + 1
+            let prior = matches[index].map { originals[$0] }
+            var id = prior?.id ?? item.id
+            if prior == nil && committing {
+                id = UUID()
+            } else if prior == nil || used.contains(id) {
+                // A provisional ID may still belong to a later, retained sibling.
+                var suffix = occurrence
+                while reserved.contains(id) || used.contains(id) {
+                    suffix += 1
+                    id = Self.stableID(title: item.titleSource, occurrence: suffix)
+                }
+            }
+            used.insert(id)
+            if explicit.contains(id) || id != item.id {
+                identities.append(.init(title: item.titleSource, occurrence: occurrence, id: id))
+            }
+            guard let prior, let placeIndex = places.firstIndex(where: { $0.id == prior.id }) else { continue }
+            places[placeIndex].applyMarkdownEdit(from: prior, to: item)
+        }
+        markdownItemIDs = identities.isEmpty ? nil : identities
+    }
+
+    /// Only replace an address represented by the item's original leading
+    /// lines. Other paragraphs, linked resources and nested tasks are separate.
+    static func editedAddress(_ address: String, from prior: Trip.MarkdownChecklistItem,
+                              to item: Trip.MarkdownChecklistItem) -> String {
+        let lines = literalLines(address)
+        guard !address.isEmpty, prior.detailLines.starts(with: lines),
+              !item.detailLines.starts(with: lines) else { return address }
+        let changed = item.detailLines.prefix(while: isAddressLine)
+        return changed.map(MarkdownPlainText.inline).joined(separator: "\n")
+    }
+
+    private static func isAddressLine(_ line: String) -> Bool {
+        !line.isEmpty && !line.hasPrefix("- [") && !line.contains("](")
     }
 
     private var legacyMarkdown: String {
@@ -642,10 +814,10 @@ extension Trip.Day {
         guard let (block, occurrence) = Self.checklistBlocks(in: updated).last,
               block.id >= (original + separator).components(separatedBy: "\n").count - 1,
               !block.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
-        markdown = updated
-        markdownItemIDs = (markdownItemIDs ?? []) + [
+        let retained = markdown == nil ? legacyItemIDs : markdownItemIDs ?? []
+        self = Self(source: updated, preserving: self, identities: retained + [
             Trip.MarkdownItemID(title: block.text, occurrence: occurrence, id: id)
-        ]
+        ])
         return true
     }
 
@@ -726,5 +898,12 @@ extension Trip.Day {
             }
         }
         return ids
+    }
+}
+
+extension Trip.Place {
+    mutating func applyMarkdownEdit(from prior: Trip.MarkdownChecklistItem, to item: Trip.MarkdownChecklistItem) {
+        if prior.title != item.title { title = item.title }
+        address = Trip.Day.editedAddress(address, from: prior, to: item)
     }
 }

@@ -73,12 +73,20 @@ public enum LibraryBackup {
                 let folderAssets = snapshot.folders.flatMap { $0.background?.assets ?? [] }
                 let referenced = noteAssets + folderAssets + (snapshot.appearance?.assets ?? [])
                 var copied = Set<UUID>()
-                for attachment in referenced where copied.insert(attachment.id).inserted {
+                var checked = Set<URL>()
+                for attachment in referenced {
                     try Task.checkCancellation()
                     let source = disk.attachmentURL(attachment)
+                    guard checked.insert(source).inserted else { continue }
                     let target = assetsDirectory.appending(component: attachment.id.uuidString)
                     guard manager.fileExists(atPath: source.path) else { throw Failure.missingAsset(attachment.id) }
-                    try manager.copyItem(at: source, to: target)
+                    if copied.insert(attachment.id).inserted {
+                        try manager.copyItem(at: source, to: target)
+                    } else if !manager.contentsEqual(atPath: source.path, andPath: target.path) {
+                        // Local filenames include the extension. The archive has only
+                        // one file per ID, so different bytes cannot round-trip.
+                        throw Failure.assetConflict(attachment.id)
+                    }
                 }
                 return (snapshot, damagedRecords, copied)
             }
@@ -221,7 +229,7 @@ public enum LibraryBackup {
         return manifest
     }
 
-    private static func fingerprint(_ file: URL) throws -> (Int, String) {
+    static func fingerprint(_ file: URL) throws -> (Int, String) {
         let handle = try FileHandle(forReadingFrom: file)
         defer { try? handle.close() }
         var bytes = 0

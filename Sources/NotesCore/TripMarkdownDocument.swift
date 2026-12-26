@@ -269,7 +269,7 @@ public enum TripMarkdownDocument {
             return previous
         }
         var day = previous
-        day.markdown = source
+        day.replaceMarkdown(source)
         let items = day.markdownChecklistItems
         guard Set(markersByLine.keys).isSubset(of: Set(items.map(\.line))) else {
             throw Failure.invalidDocument
@@ -287,6 +287,9 @@ public enum TripMarkdownDocument {
             let marker = markersByLine[item.line] ?? ItemMarker(section: key, id: item.id)
             guard let original = originals[marker], !retainedIDs.contains(marker.id) else {
                 if markersByLine[item.line] != nil { throw Failure.invalidDocument }
+                let id = retainedIDs.contains(item.id) ? UUID() : item.id
+                retainedIDs.insert(id)
+                identities.append(.init(title: item.titleSource, occurrence: occurrence, id: id))
                 continue
             }
             retainedIDs.insert(marker.id)
@@ -301,7 +304,7 @@ public enum TripMarkdownDocument {
                 day.checklist.append(task)
             }
             if var place = original.place {
-                if item.title != original.item.title { place.title = item.title }
+                place.applyMarkdownEdit(from: original.item, to: item)
                 let oldLinks = resourceURLs(original.sourceDay.editableChecklistResourceLines(for: original.item.id))
                 let newLinks = resourceURLs(day.editableChecklistResourceLines(for: item.id))
                 let oldWebLinks = oldLinks.filter { $0.scheme?.lowercased() != "geo" }

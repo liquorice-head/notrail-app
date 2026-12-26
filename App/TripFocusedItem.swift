@@ -6,7 +6,7 @@ struct TripFocusedItem: View {
     @Environment(LibraryModel.self) private var library
     @Environment(\.dismiss) private var dismiss
     @Environment(\.locale) private var locale
-    @State private var preview: URL?
+    @State private var preview: TripDocumentReference?
     @State private var editing: EditingItem?
     @State private var directions: TripDirectionsSession?
 
@@ -77,7 +77,7 @@ struct TripFocusedItem: View {
                 }
                 .tint(accent)
             }
-            .quickLookPreview($preview)
+            .sheet(item: $preview) { TripDocumentSheet(document: $0) }
         }
         #if os(macOS)
         .frame(width: 480)
@@ -87,8 +87,8 @@ struct TripFocusedItem: View {
 
     private func openAttachment(_ attachment: Attachment) {
         let url = library.disk.attachmentURL(attachment)
-        if FileManager.default.fileExists(atPath: url.path) {
-            preview = url
+        if let document = TripDocumentReference(attachment: attachment, disk: library.disk, stagedURL: url) {
+            preview = document
         } else {
             library.error = locale.localized("This attachment is not downloaded yet.")
         }

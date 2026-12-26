@@ -224,7 +224,12 @@ public struct Note: Codable, Identifiable, Equatable, Sendable {
         } else {
             body = remainder.trimmingCharacters(in: .newlines)
         }
-        self.init(title: String(heading.dropFirst(2)), body: body, folderID: folderID)
+        let formatted = MarkdownParagraphLayout.split(String(heading))
+        // Keep the H1 in place if extracting it would discard its style or
+        // turn a pair of Markdown rules in the prose into a YAML prefix.
+        let keepHeading = formatted.layout != nil || (frontMatter == nil && MarkdownFrontMatter.parse(body) != nil)
+        self.init(title: String(formatted.text.dropFirst(2)), body: keepHeading ? source : body, folderID: folderID)
+        if keepHeading { titleInBody = true }
     }
 
     public func markdownForExport(title: String, includingDefaultFrontMatter: Bool = false) -> String {

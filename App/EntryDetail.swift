@@ -1583,6 +1583,9 @@ struct EntryDetail: View {
                 }
             }
             #if os(iOS)
+            // The Insert button changes sides of Drawing when the keyboard
+            // closes. Swap the contents together while the capsule resizes.
+            .animation(nil, value: expanded)
             .font(.title3)
             #endif
             .padding(.horizontal, contentInset)

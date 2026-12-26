@@ -20,6 +20,74 @@ struct PinnedTripDates: PreferenceKey {
         if let next = nextValue() { value = next }
     }
 }
+
+// Move the native bar with its hit region. Keep the tall date cells below the status area.
+private struct TripBackAlignment: UIViewControllerRepresentable {
+    let offset: CGFloat
+    let reduceMotion: Bool
+
+    func makeUIViewController(context: Context) -> Controller { Controller() }
+
+    func updateUIViewController(_ controller: Controller, context: Context) {
+        controller.offset = offset
+        controller.align(animated: !reduceMotion)
+    }
+
+    static func dismantleUIViewController(_ controller: Controller, coordinator: ()) {
+        controller.restore()
+    }
+
+    final class Controller: UIViewController {
+        var offset: CGFloat = 0
+        private weak var bar: UINavigationBar?
+        private var original = CGAffineTransform.identity
+        private var applied: CGAffineTransform?
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            align(animated: false)
+        }
+
+        override func viewWillDisappear(_ animated: Bool) {
+            super.viewWillDisappear(animated)
+            restore()
+        }
+
+        func align(animated: Bool) {
+            guard offset > 0 else {
+                restore(animated: animated)
+                return
+            }
+            guard let nav = navigationController, let top = nav.topViewController,
+                  viewIfLoaded?.window != nil, view.isDescendant(of: top.view) else { return }
+            let target = nav.navigationBar
+            if bar !== target {
+                restore()
+                bar = target
+                original = target.transform
+            }
+            let transform = original.translatedBy(x: 0, y: offset)
+            guard target.transform != transform else { return }
+            applied = transform
+            move(target, to: transform, animated: animated)
+        }
+
+        func restore(animated: Bool = false) {
+            if let bar, bar.transform == applied {
+                move(bar, to: original, animated: animated)
+            }
+            bar = nil
+            applied = nil
+        }
+
+        private func move(_ bar: UINavigationBar, to transform: CGAffineTransform, animated: Bool) {
+            UIView.animate(withDuration: animated ? 0.16 : 0, delay: 0,
+                           options: [.allowUserInteraction, .beginFromCurrentState, .curveEaseOut]) {
+                bar.transform = transform
+            }
+        }
+    }
+}
 #endif
 
 enum TripTab: String, CaseIterable {
@@ -93,7 +161,6 @@ struct TripDetail: View {
     @State private var dayPickerOffset: CGFloat?
     @State private var didRevealInitialDay = false
     @State private var visibleDays: [String] = []
-    @State private var dayAttachmentPreview: URL?
     @State private var selectedDay: String?
     @State private var tagScrollEdges = HorizontalScrollEdges()
     @State private var dateScrollEdges = HorizontalScrollEdges()
@@ -170,8 +237,9 @@ struct TripDetail: View {
 
     private var dateChipHeight: CGFloat { usesNewDesign ? 77 : DayScrollLayout.dateChipHeight }
 
-    // Place the top edge of the original 77 pt controls at the native Back button's top.
-    private var phoneDateOverlap: CGFloat { DayScrollLayout.inlineNavigationCenterInset + 22 }
+    // Preserve the unshifted top edge for the status area even when the date row grows.
+    private var backRadius: CGFloat { 22 }
+    private var phoneDateOverlap: CGFloat { DayScrollLayout.inlineNavigationCenterInset + backRadius }
 
     private var accent: Color {
         let configured = Palette.color(library.appearance.accent) ?? surfaces.tint ?? .accentColor
@@ -293,6 +361,15 @@ struct TripDetail: View {
                 #endif
         }
         #if os(iOS)
+        .background {
+            if phoneDates {
+                TripBackAlignment(offset: datesInNavigationBar ? max(0, dateHeaderHeight / 2 - backRadius) : 0,
+                                  reduceMotion: reduceMotion)
+                    .frame(width: 0, height: 0)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
         .toolbarBackgroundVisibility(tab == .itinerary && navigationOverlap > 0 ? .hidden : .automatic,
                                      for: .navigationBar)
         #endif
@@ -312,7 +389,7 @@ struct TripDetail: View {
         .onDisappear {
             if dockHost.active === dock { dockHost.active = nil }
         }
-        .onChange(of: accent, initial: true) { _, color in
+        .onChange(of: tabAccent, initial: true) { _, color in
             if usesPhoneDock { dock.accent = color }
         }
         .onChange(of: note.isActive && !reorderingDay && !stagingDocument, initial: true) { _, active in
@@ -334,7 +411,6 @@ struct TripDetail: View {
             dock.hidden = false
             direction = TripScrollDirection()
         }
-        .quickLookPreview($dayAttachmentPreview)
         .sheet(item: $directions) { session in
             session.editor(library: library).tint(accent)
         }
@@ -594,7 +670,7 @@ struct TripDetail: View {
                 .font(.subheadline.weight(.medium))
             Label {
                 Text(TripDatePresentation.range(trip, locale: locale))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.primary.opacity(0.74))
             } icon: {
                 Image(systemName: "calendar")
             }
@@ -861,13 +937,27 @@ struct TripDetail: View {
         if changed { AppHaptics.play(.selection) }
     }
 
+    private var tabAccent: Color {
+        // Small labels need more contrast than day icons and controls.
+        // Regular glass and the selection fill shift the effective surface
+        // toward mid-gray. Leave headroom for both layers.
+        let background: Float = colorScheme == .dark ? 0.08 : 0.75
+        let target: Color = colorScheme == .dark ? .white : .black
+        for amount in stride(from: 0.0, through: 1, by: 0.1) {
+            let candidate = accent.mix(with: target, by: amount)
+            let value = luminance(candidate)
+            if (max(background, value) + 0.05) / (min(background, value) + 0.05) >= 4.5 { return candidate }
+        }
+        return target
+    }
+
     private func tabButton(_ option: TripTab) -> some View {
         Button {
             selectTab(option)
         } label: {
             tabLabel(option)
                 .font((compact ? Font.caption : .subheadline).weight(.semibold))
-                .foregroundStyle(tab == option ? accent : (surfaces.color(for: .secondaryText) ?? .secondary))
+                .foregroundStyle(tab == option ? tabAccent : Color.primary)
                 .frame(maxWidth: .infinity, minHeight: 44)
                 .padding(.vertical, 2)
                 .background {
@@ -1119,7 +1209,7 @@ struct TripDetail: View {
                 Button { jumpToToday(today) } label: {
                     Text("Today")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(accent)
+                        .foregroundStyle(tabAccent)
                         .padding(.horizontal, 10)
                         .frame(minWidth: compact ? 58 : 66, minHeight: dateChipHeight)
                         .background(accentWash, in: RoundedRectangle(cornerRadius: AppLayout.cornerRadius))
@@ -1357,7 +1447,7 @@ struct TripDetail: View {
             }
             if !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !bookingDocuments.isEmpty {
                 if !usesNewDesign { Divider() }
-                TripTimeline(source: source, attachments: note.attachments, accent: accent,
+                TripTimeline(source: source, attachments: note.attachments, accent: accent, timeBackground: canvas,
                              toggle: note.isActive && !reorderingDay ? { toggle($0, at: location) } : nil,
                              openAttachment: { attachment in
                     if trip.bookings.contains(where: { $0.attachmentID == attachment.id }) {
@@ -1701,7 +1791,7 @@ struct TripDetail: View {
             library.error = locale.localized("This attachment is not downloaded yet.")
             return
         }
-        dayAttachmentPreview = document.url
+        openDocument = document
     }
 
     private var bookings: some View {
@@ -1904,7 +1994,7 @@ struct TripDetail: View {
             if alignedToTimeline {
                 Text(time ?? "")
                     .font(.caption.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.primary.opacity(0.74))
                     .frame(minWidth: 36, alignment: .leading)
                     .accessibilityHidden(time == nil)
             }
@@ -1918,7 +2008,7 @@ struct TripDetail: View {
                 Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
                     .fixedSize(horizontal: false, vertical: true)
                 if let caption, !caption.isEmpty {
-                    Text(caption).font(.caption).foregroundStyle(.secondary)
+                    Text(caption).font(.caption).foregroundStyle(Color.primary.opacity(0.74))
                 }
                 if let seat, !seat.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Label {
@@ -2067,8 +2157,8 @@ struct TripDocumentReference: Identifiable {
     let type: UTType
     var id: URL { url }
 
-    init?(attachment: Attachment, disk: LibraryDisk) {
-        let url = disk.attachmentURL(attachment)
+    init?(attachment: Attachment, disk: LibraryDisk, stagedURL: URL? = nil) {
+        let url = stagedURL ?? disk.attachmentURL(attachment)
         guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { return nil }
         self.url = url
         title = attachment.name
@@ -2407,6 +2497,9 @@ struct TripDocumentSheet: View {
             TripDocumentPreview(url: document.url, type: document.type)
                 .navigationTitle(document.title)
                 .toolbar {
+                    if document.type.conforms(to: .pdf) {
+                        ToolbarItem(placement: .automatic) { ShareLink(item: document.url) }
+                    }
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Done") { dismiss() }
                     }

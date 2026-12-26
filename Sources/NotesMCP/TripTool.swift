@@ -198,7 +198,7 @@ enum TripTool: String, CaseIterable {
                 try Self.editDay(at: location, in: &trip) { day in
                     guard markdown != day.markdownSource else { return }
                     let previousIDs = day.referencedAttachmentIDs
-                    day.markdown = markdown
+                    day.replaceMarkdown(markdown)
                     guard day.referencedAttachmentIDs.isSubset(of: previousIDs) else { throw ToolFailure.invalidArguments }
                 }
             }
@@ -210,18 +210,26 @@ enum TripTool: String, CaseIterable {
             let kind = try Self.requiredText("kind", in: args)
             let address = try Self.optionalText("address", in: args)
             return try Self.update(args, disk: disk) { trip in
+                // A retry must not recreate an item moved to a different list,
+                // including a retained day outside the current trip dates.
+                let locations = [.bookmarks, .preparation] + trip.days.keys.map(Trip.ItemLocation.day)
+                for other in locations where other != location {
+                    if trip.day(at: other)?.markdownChecklistItems.contains(where: { $0.id == entryID }) == true {
+                        throw ToolFailure.tripEntryConflict
+                    }
+                }
                 try Self.editDay(at: location, in: &trip) { day in
                     switch kind {
                     case "checklist" where address == nil:
-                        guard !day.projectedPlaces.contains(where: { $0.id == entryID }) else { throw ToolFailure.conflict }
+                        guard !day.projectedPlaces.contains(where: { $0.id == entryID }) else { throw ToolFailure.tripEntryConflict }
                         let exists = day.markdownChecklistItems.contains(where: { $0.id == entryID })
                         guard day.appendChecklistItem(.init(id: entryID, title: title)) else {
-                            throw exists ? ToolFailure.conflict : ToolFailure.invalidArguments
+                            throw exists ? ToolFailure.tripEntryConflict : ToolFailure.invalidArguments
                         }
                     case "place":
                         let place = Trip.Place(id: entryID, title: title, address: address ?? "")
                         if let previous = day.projectedPlaces.first(where: { $0.id == entryID }) {
-                            guard previous == place else { throw ToolFailure.conflict }
+                            guard previous == place else { throw ToolFailure.tripEntryConflict }
                             return
                         }
                         guard day.appendPlace(place) else { throw ToolFailure.invalidArguments }
@@ -255,6 +263,9 @@ enum TripTool: String, CaseIterable {
             let from = try Self.itemLocation(in: source)
             let to = try Self.itemLocation(in: destination)
             return try Self.update(args, disk: disk) { trip in
+                if from != to, trip.day(at: to)?.markdownChecklistItems.contains(where: { $0.id == entryID }) == true {
+                    throw ToolFailure.tripEntryConflict
+                }
                 guard trip.moveItem(entryID, from: from, to: to) else { throw ToolFailure.invalidArguments }
             }
         case .reorderItem:

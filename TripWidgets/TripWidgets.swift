@@ -140,20 +140,24 @@ private struct TripWidgetProvider: AppIntentTimelineProvider {
     func snapshot(for configuration: TripWidgetConfiguration, in context: Context) async -> TripWidgetEntry {
         let now = Date()
         if context.isPreview { return placeholder(in: context) }
+        let selection = selection(for: configuration)
+        return entry(at: now, trips: selection.trips, pinnedID: selection.id, calendar: .current)
+    }
+
+    private func selection(for configuration: TripWidgetConfiguration) -> (trips: [TripWidgetTrip], id: UUID?) {
         let trips = (try? TripWidgetStore.shared()?.trips()) ?? []
-        let id = configuration.trip.flatMap { UUID(uuidString: $0.id) }
-        return entry(at: now, trips: trips, pinnedID: id, calendar: .current)
+        guard let trip = configuration.trip, trip.id != TripWidgetEntity.automatic.id else { return (trips, nil) }
+        guard let id = UUID(uuidString: trip.id) else { return ([], nil) }
+        return (trips.filter { $0.id == id }, id)
     }
 
     func timeline(for configuration: TripWidgetConfiguration, in context: Context) async -> Timeline<TripWidgetEntry> {
         let now = Date()
-        let trips = (try? TripWidgetStore.shared()?.trips()) ?? []
-        let id = configuration.trip.flatMap { UUID(uuidString: $0.id) }
+        let (relevantTrips, id) = selection(for: configuration)
         let calendar = Calendar.current
         let horizon = calendar.date(byAdding: .day, value: 3, to: now) ?? now
         let midnight = calendar.startOfDay(for: now)
         let dayBoundaries = (1...3).compactMap { calendar.date(byAdding: .day, value: $0, to: midnight) }
-        let relevantTrips = id.flatMap { id in trips.first { $0.id == id } }.map { [$0] } ?? trips
         let bookingBoundaries = relevantTrips.flatMap { trip in
             TripWidgetBookingSchedule.events(for: trip, calendar: calendar).flatMap { [$0.startsAt, $0.endsAt] }
         }

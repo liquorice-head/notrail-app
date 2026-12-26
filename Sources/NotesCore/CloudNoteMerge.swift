@@ -14,6 +14,8 @@ public struct CloudNoteMergeBase: Codable, Sendable {
     // transcript content in the sync receipt.
     private let speakerNames: [UUID: [String: String]]?
 
+    let meetingReceipts: [UUID: MeetingReceipt]?
+
     public var hasAttachmentMembership: Bool { attachmentIDs != nil }
 
     public init?(_ item: CloudLibraryItem) {
@@ -24,8 +26,10 @@ public struct CloudNoteMergeBase: Codable, Sendable {
         trip = note.trip
         attachmentIDs = note.attachments.map(\.id)
         var names: [UUID: [String: String]] = [:]
+        var meetings: [UUID: MeetingReceipt] = [:]
         for draft in note.voiceRecordings ?? [] where note.sealed == nil {
             guard let analysis = draft.meetingAnalysis, !analysis.turns.isEmpty else { continue }
+            meetings[draft.attachmentID] = MeetingReceipt(analysis, recording: draft.attachmentID)
             var values: [String: String] = [:]
             for (key, name) in analysis.speakerNames {
                 let speaker = Self.digest(key, scope: draft.attachmentID.uuidString)
@@ -33,12 +37,15 @@ public struct CloudNoteMergeBase: Codable, Sendable {
             }
             names[draft.attachmentID] = values
         }
+        meetingReceipts = meetings.isEmpty ? nil : meetings
         speakerNames = names.isEmpty ? nil : names
     }
 
     private static func digest(_ value: String, scope: String) -> String {
         CloudLibraryItem.version(of: Data((scope + ":" + value).utf8))
     }
+
+    func hasAliasesReceipt(for recording: UUID) -> Bool { speakerNames?[recording] != nil }
 
     func unchangedAlias(_ name: String?, for key: String, recording: UUID) -> Bool {
         guard let names = speakerNames?[recording] else { return false }
@@ -102,28 +109,41 @@ extension Note {
         return copy
     }
 
-    /// Keep the existing winner for concurrent changes to the same entry while
-    /// applying independent edits, additions and deletions from both devices.
+    /// Only resolve competing edits when the common ancestor identifies an unambiguous result.
     func mergingStructuredConflict(from other: Note, base: CloudNoteMergeBase) throws -> Note? {
         var merged = self
         if let board, let alternative = other.board, let ancestor = base.board {
-            merged.board?.lanes = mergeEntries(board.lanes, alternative.lanes, base: ancestor.lanes)
-            merged.board?.cards = mergeEntries(board.cards, alternative.cards, base: ancestor.cards)
+            let cards = try mergeEntries(board.cards, alternative.cards, base: ancestor.cards) { a, b, base in
+                var card = a
+                card.title = try mergeField(a.title, b.title, base.title)
+                card.details = try mergeField(a.details, b.details, base.details)
+                card.priority = try mergeField(a.priority, b.priority, base.priority)
+                card.laneID = try mergeField(a.laneID, b.laneID, base.laneID)
+                return card
+            }
+            var lanes = try mergeEntries(board.lanes, alternative.lanes, base: ancestor.lanes)
+            // An offline move into a deleted lane makes that lane necessary again.
+            var missing = Set(cards.map(\.laneID)).subtracting(lanes.map(\.id))
+            for lane in board.lanes + alternative.lanes where missing.remove(lane.id) != nil {
+                lanes.append(lane)
+            }
+            guard missing.isEmpty else { throw CloudNoteMergeConflict.missingStructuredBase }
+            merged.board?.lanes = lanes
+            merged.board?.cards = cards
             return merged
         }
         guard var trip, let alternative = other.trip, let ancestor = base.trip else { return nil }
-        if trip.destination == ancestor.destination { trip.destination = alternative.destination }
-        if trip.startDate == ancestor.startDate, trip.endDate == ancestor.endDate {
-            trip.startDate = alternative.startDate
-            trip.endDate = alternative.endDate
-        }
+        trip.destination = try mergeField(trip.destination, alternative.destination, ancestor.destination)
+        trip.startDate = try mergeField(trip.startDate, alternative.startDate, ancestor.startDate)
+        trip.endDate = try mergeField(trip.endDate, alternative.endDate, ancestor.endDate)
         try trip.mergePlans(from: alternative, base: ancestor)
-        if trip.cover == ancestor.cover { trip.cover = alternative.cover }
+        trip.cover = try mergeField(trip.cover, alternative.cover, ancestor.cover)
         var categoryNames: Set<String> = []
-        trip.categories = mergeEntries(trip.categories, alternative.categories, base: ancestor.categories).filter {
+        trip.categories = try mergeEntries(trip.categories, alternative.categories, base: ancestor.categories).filter {
             categoryNames.insert(Trip.normalizedCategoryName($0.name)).inserted
         }
-        trip.bookings = mergeEntries(trip.bookings, alternative.bookings, base: ancestor.bookings)
+        trip.bookings = try mergeEntries(trip.bookings, alternative.bookings, base: ancestor.bookings,
+                                         combine: Trip.Booking.merge)
         let categoryIDs = Set(trip.categories.map(\.id))
         for index in trip.bookings.indices {
             if case .category(let id) = trip.bookings[index].categoryAssignment, !categoryIDs.contains(id) {
@@ -221,6 +241,9 @@ private extension Trip {
                 guard before[id]?.count == 1, left[id]?.count == 1, right[id]?.count == 1,
                       let first = left[id]?.first?.1, let second = right[id]?.first?.1,
                       first != start || second != start else { continue }
+                guard first == second || first == start || second == start else {
+                    throw CloudNoteMergeConflict.missingStructuredBase
+                }
                 let target = first != start ? first : second
                 // A parent may already have moved this nested item.
                 guard let originalItem = ancestor[start]?.markdownChecklistItems.first(where: { $0.id == id }) else {
@@ -245,7 +268,7 @@ private extension Trip {
         }
 
         for location in locations {
-            let result = Self.mergePlan(preferred[location], other[location], base: ancestor[location])
+            let result = try Self.mergePlan(preferred[location], other[location], base: ancestor[location])
             switch location {
             case .day(let date): days[date] = result
             case .bookmarks: bookmarks = result ?? Day()
@@ -264,10 +287,11 @@ private extension Trip {
 
     // A move can include a time or resource edit. A checkoff of a different
     // item must not replace those changes, even when the checkoff is newer.
-    private static func mergePlan(_ preferred: Day?, _ other: Day?, base: Day?) -> Day? {
+    private static func mergePlan(_ preferred: Day?, _ other: Day?, base: Day?) throws -> Day? {
         if preferred == base { return other }
-        guard var left = preferred, var right = other, var common = base,
-              right != common, left != right else { return preferred }
+        if other == base || preferred == other { return preferred }
+        guard var left = preferred, var right = other else { throw CloudNoteMergeConflict.missingStructuredBase }
+        var common = base ?? Day()
         let first = indexEntries(left.markdownChecklistItems)
         let second = indexEntries(right.markdownChecklistItems)
         for item in common.markdownChecklistItems {
@@ -276,26 +300,171 @@ private extension Trip {
             guard common.setChecklistItem(item.id, isCompleted: value),
                   left.setChecklistItem(item.id, isCompleted: value),
                   right.setChecklistItem(item.id, isCompleted: value) else {
-                return preferred
+                throw CloudNoteMergeConflict.missingStructuredBase
             }
         }
-        return left == common ? right : left
+        if left == common { return right }
+        if right == common || left == right { return left }
+        var result = Day()
+        result.checklist = try mergeEntries(left.checklist, right.checklist, base: common.checklist)
+        result.places = try mergeEntries(left.places, right.places, base: common.places)
+        if left.markdown == nil && right.markdown == nil { return result }
+
+        let a = PlanSource(left), b = PlanSource(right), original = PlanSource(common)
+        let preamble = try mergeField(a.prefix, b.prefix, original.prefix)
+        let entries: [PlanBlock]
+        // Renaming a Markdown-only entry can replace its provisional ID. Use
+        // position only when neither side moved any of the original IDs.
+        if a.aligned(with: original), b.aligned(with: original) {
+            entries = try original.blocks.indices.map {
+                try mergeField(a.blocks[$0], b.blocks[$0], original.blocks[$0])
+            }
+        } else {
+            entries = try mergeEntries(a.blocks, b.blocks, base: original.blocks)
+        }
+        let blocks = try PlanBlock.inTreeOrder(entries)
+        let source = (preamble + blocks.flatMap(\.lines)).joined(separator: "\n")
+        result = Day(source: source, preserving: result, identities: nil)
+        let items = result.markdownChecklistItems
+        guard items.count == blocks.count else {
+            throw CloudNoteMergeConflict.missingStructuredBase
+        }
+        var occurrences: [String: Int] = [:]
+        var ids: [MarkdownItemID] = []
+        let explicit = Set((left.markdownItemIDs ?? []).map(\.id) + (right.markdownItemIDs ?? []).map(\.id))
+        for (item, block) in zip(items, blocks) {
+            let occurrence = occurrences[item.titleSource, default: 0]
+            occurrences[item.titleSource] = occurrence + 1
+            guard explicit.contains(block.id) || item.id != block.id else { continue }
+            ids.append(MarkdownItemID(title: item.titleSource, occurrence: occurrence, id: block.id))
+        }
+        result.markdownItemIDs = ids.isEmpty ? nil : ids
+        guard PlanSource(result).blocks == blocks else {
+            throw CloudNoteMergeConflict.missingStructuredBase
+        }
+        return result
     }
 
+    private struct PlanBlock: Identifiable, Equatable {
+        let id: UUID
+        let parentID: UUID?
+        let lines: [String]
+
+        // Merge order applies among siblings. A child added on the stationary
+        // branch must follow its own parent when another branch moves it.
+        static func inTreeOrder(_ entries: [Self]) throws -> [Self] {
+            guard Set(entries.map(\.id)).count == entries.count else {
+                throw CloudNoteMergeConflict.missingStructuredBase
+            }
+            let children = Dictionary(grouping: entries, by: \.parentID)
+            var pending = Array((children[nil] ?? []).reversed())
+            var ordered: [Self] = []
+            while let entry = pending.popLast() {
+                ordered.append(entry)
+                if let nested = children[entry.id] { pending.append(contentsOf: nested.reversed()) }
+            }
+            // A missing parent or a cycle would silently detach part of the plan.
+            guard ordered.count == entries.count else { throw CloudNoteMergeConflict.missingStructuredBase }
+            return ordered
+        }
+    }
+
+    private struct PlanSource {
+        let prefix: [String]
+        let blocks: [PlanBlock]
+
+        init(_ day: Day) {
+            let items = day.markdownChecklistItems
+            let lines = day.markdownSource.isEmpty ? [] : day.markdownSource.components(separatedBy: "\n")
+            prefix = Array(lines.prefix(items.first?.line ?? lines.count))
+            var ancestors: [(id: UUID, lastLine: Int)] = []
+            blocks = items.indices.map { i in
+                let item = items[i]
+                while let ancestor = ancestors.last, ancestor.lastLine < item.line { ancestors.removeLast() }
+                let parent = ancestors.last?.id
+                ancestors.append((item.id, item.line + item.detailLines.count))
+                let end = i + 1 < items.count ? items[i + 1].line : lines.count
+                return PlanBlock(id: item.id, parentID: parent, lines: Array(lines[item.line..<end]))
+            }
+        }
+
+        func aligned(with original: Self) -> Bool {
+            guard blocks.count == original.blocks.count else { return false }
+            let ids = Set(original.blocks.map(\.id))
+            return zip(blocks, original.blocks).allSatisfy { $0.id == $1.id || !ids.contains($0.id) }
+        }
+    }
+}
+
+private extension Trip.Booking {
+    static func merge(_ left: Self, _ right: Self, _ base: Self) throws -> Self {
+        var result = left
+        func reconcile<T: Equatable>(_ key: WritableKeyPath<Self, T>) throws {
+            result[keyPath: key] = try mergeField(left[keyPath: key], right[keyPath: key], base[keyPath: key])
+        }
+        try reconcile(\.kind)
+        try reconcile(\.title)
+        try reconcile(\.startDate)
+        try reconcile(\.endDate)
+        try reconcile(\.startTime)
+        try reconcile(\.endTime)
+        try reconcile(\.origin)
+        try reconcile(\.destination)
+        try reconcile(\.address)
+        try reconcile(\.reference)
+        try reconcile(\.flightNumber)
+        try reconcile(\.attachmentID)
+        try reconcile(\.completedDocumentAttachmentID)
+        if result.completedDocumentAttachmentID != result.attachmentID {
+            result.completedDocumentAttachmentID = nil
+        }
+        try reconcile(\.categoryAssignment)
+        try reconcile(\.serviceNumber)
+        try reconcile(\.startTimeZoneIdentifier)
+        try reconcile(\.endTimeZoneIdentifier)
+        try reconcile(\.seat)
+        return result
+    }
+}
+
+private func mergeField<T: Equatable>(_ left: T, _ right: T, _ base: T) throws -> T {
+    if left == base { return right }
+    if right == base || left == right { return left }
+    throw CloudNoteMergeConflict.missingStructuredBase
 }
 
 private func mergeEntries<Entry: Identifiable & Equatable>(
-    _ preferred: [Entry], _ alternative: [Entry], base: [Entry]
-) -> [Entry] {
-    let preferredByID = indexEntries(preferred)
-    let alternativeByID = indexEntries(alternative)
-    let baseByID = indexEntries(base)
+    _ preferred: [Entry], _ alternative: [Entry], base: [Entry],
+    combine: (Entry, Entry, Entry) throws -> Entry = mergeField
+) throws -> [Entry] {
+    let left = indexEntries(preferred), right = indexEntries(alternative), original = indexEntries(base)
+    let shared = Set(left.keys).intersection(right.keys).intersection(original.keys)
+    let first = preferred.map(\.id).filter(shared.contains)
+    let second = alternative.map(\.id).filter(shared.contains)
+    let order = try mergeField(first, second, base.map(\.id).filter(shared.contains))
+    // Use the branch that reordered surviving entries. Insert new entries
+    // from the other branch before their next surviving anchor.
+    let (primary, secondary) = order == first ? (preferred, alternative) : (alternative, preferred)
+    var extras: [Entry.ID: [Entry]] = [:]
+    var pending: [Entry] = []
+    let known = Set(primary.map(\.id))
+    for entry in secondary {
+        if known.contains(entry.id) {
+            extras[entry.id] = pending
+            pending = []
+        } else {
+            pending.append(entry)
+        }
+    }
     var seen: Set<Entry.ID> = []
-    return (preferred + alternative).compactMap { entry in
+    let entries = primary.flatMap { (extras[$0.id] ?? []) + [$0] } + pending
+    return try entries.compactMap { entry in
         let id = entry.id
         guard seen.insert(id).inserted else { return nil }
-        let preferredEntry = preferredByID[id]
-        return preferredEntry == baseByID[id] ? alternativeByID[id] : preferredEntry
+        if let a = left[id], let b = right[id], let common = original[id] {
+            return try combine(a, b, common)
+        }
+        return try mergeField(left[id], right[id], original[id])
     }
 }
 

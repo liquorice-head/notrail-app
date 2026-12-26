@@ -28,17 +28,28 @@ struct NotesPrototypeApp: App {
         #if os(iOS)
         MeetingRecordingSession.endAbandonedActivities()
         #endif
-        appDelegate.library = Self.sharedLibrary
+        let model = Self.sharedLibrary
+        appDelegate.library = model
+        model.publishCloudWidgets = { [weak model] in
+            guard let model, TripWidgetsLifecycle.canPublish(model) else { return }
+            TripWidgetsLifecycle.publishAfterDownload(model)
+            await NoteChecklistWidgetLifecycle.publishAfterDownload(model)
+            if #available(macOS 27.3, *) {
+                await TicketActivities.shared.enqueue(.refresh, library: model).value
+            }
+        }
         if #available(macOS 27.3, *) {
             CompleteItem.handler = { session, revision, row in
                 let library = Self.sharedLibrary
                 await library.load()
                 await NoteActivities.shared.enqueue(.complete(session: session, revision: revision, row: row),
                                                     library: library).value
+                await NoteChecklistWidgetLifecycle.publishAfterDownload(library)
+                await library.finishChecklistReminderNotificationChanges()
             }
         }
         // A CloudKit wake can launch the process without activating a window.
-        Self.sharedLibrary.startCloudSync()
+        model.startCloudSync()
     }
 
     private static func makeLibrary() -> LibraryModel {

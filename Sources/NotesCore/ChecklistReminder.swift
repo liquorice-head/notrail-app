@@ -33,7 +33,11 @@ public struct ChecklistReminder: Equatable, Sendable, Identifiable {
     /// Append after the item's text and before any paragraph layout comment.
     public func applying(to checklistLine: String) -> String {
         let minutes = offsets.map { String($0.rawValue) }.joined(separator: ",")
-        return checklistLine + " \(Self.marker)id=\(id.uuidString) date=\(date.formatted(Self.dateFormat)) offsets=\(minutes) -->"
+        let cr = checklistLine.hasSuffix("\r") ? "\r" : ""
+        let formatted = MarkdownParagraphLayout.split(String(checklistLine.dropLast(cr.count)))
+        let prose = Self.split(formatted.text).text
+        let updated = prose + " \(Self.marker)id=\(id.uuidString) date=\(date.formatted(Self.dateFormat)) offsets=\(minutes) -->"
+        return (formatted.layout?.applying(to: updated) ?? updated) + cr
     }
 
     static func split(_ line: String) -> (text: String, reminder: Self?) {

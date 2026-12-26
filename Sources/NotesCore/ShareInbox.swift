@@ -135,7 +135,20 @@ public struct ShareInbox: Sendable {
         let manager = FileManager.default
         let entries: [URL]
         do {
-            entries = try manager.contentsOfDirectory(at: root, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)
+            // Apply the first queued replacement first. Directory enumeration
+            // order is unspecified and can change between launches.
+            let directories = try manager.contentsOfDirectory(at: root, includingPropertiesForKeys: [.creationDateKey],
+                                                               options: .skipsHiddenFiles)
+            var queued: [(url: URL, date: Date)] = []
+            for url in directories {
+                let values = try? url.resourceValues(forKeys: [.creationDateKey])
+                queued.append((url, values?.creationDate ?? Date.distantPast))
+            }
+            queued.sort { a, b in
+                if a.date == b.date { return a.url.lastPathComponent < b.url.lastPathComponent }
+                return a.date < b.date
+            }
+            entries = queued.map { $0.url }
         } catch CocoaError.fileReadNoSuchFile {
             return []
         }

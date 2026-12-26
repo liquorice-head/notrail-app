@@ -385,14 +385,14 @@ struct TripItemEditor: View {
                 Section {
                     ForEach(resources) { resource in
                         if case .coordinates(let label, let latitude, let longitude, _) = resource.value {
-                            VStack(alignment: .leading, spacing: 7) {
-                                HStack {
+                            HStack(spacing: 12) {
+                                VStack(alignment: .leading, spacing: 7) {
                                     coordinateField("Latitude", resource: resource, label: label,
                                                     latitude: latitude, longitude: longitude, editsLatitude: true)
-                                    removeButton(resource, label: "Remove Coordinates")
+                                    coordinateField("Longitude", resource: resource, label: label,
+                                                    latitude: latitude, longitude: longitude, editsLatitude: false)
                                 }
-                                coordinateField("Longitude", resource: resource, label: label,
-                                                latitude: latitude, longitude: longitude, editsLatitude: false)
+                                removeButton(resource, label: "Remove Coordinates")
                             }
                         }
                     }

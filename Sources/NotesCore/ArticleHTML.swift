@@ -202,7 +202,12 @@ private struct ArticleRenderer {
             let level = Int(tag.suffix(1)) ?? 2
             for child in children { visit(child, prefix: String(repeating: "#", count: level) + " ") }
             flush()
-        case "p", "div", "section", "article", "main", "header", "body", "blockquote":
+        case "td", "th":
+            // Keep cells on the same row even when compact HTML has no inter-tag whitespace.
+            if !inline.isEmpty { inline += " " }
+            for child in children { visit(child, prefix: prefix, listDepth: listDepth, caption: caption) }
+        case "p", "div", "section", "article", "main", "header", "body", "blockquote",
+             "table", "caption", "tr", "dl", "dt", "dd":
             flush()
             let nextPrefix = prefix + (tag == "blockquote" ? "> " : "")
             for child in children { visit(child, prefix: nextPrefix, listDepth: listDepth, caption: caption) }

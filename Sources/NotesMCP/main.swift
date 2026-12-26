@@ -62,6 +62,7 @@ func allowsWrites() -> Bool {
 
 enum ToolFailure: LocalizedError {
     case invalidArguments, invalidAttachment, invalidPDF, unavailable, conflict
+    case tripConflict, tripEntryConflict
     case outsideTripDates([String])
     var errorDescription: String? {
         switch self {
@@ -70,6 +71,8 @@ enum ToolFailure: LocalizedError {
         case .invalidPDF: "The attachment must be a readable local PDF file."
         case .unavailable: "The note or operation is unavailable."
         case .conflict: "The note changed. Read it again before updating."
+        case .tripConflict: "The trip changed. Use read_trip to get its current revision before updating."
+        case .tripEntryConflict: "This trip entry ID is already in use. Check its current location with read_trip before retrying."
         case .outsideTripDates(let days):
             "Plans or bookings would be hidden on \(days.joined(separator: ", ")). Confirm with the user before retrying with confirm_outside_dates set to true."
         }
@@ -97,7 +100,8 @@ func call(_ params: [String: Any]) throws -> [String: Any] {
     let allowWrites = allowsWrites()
     let name = params["name"] as? String
     if let name, let tripTool = TripTool(rawValue: name) {
-        return try tripTool.call(args, disk: disk, allowWrites: allowWrites)
+        do { return try tripTool.call(args, disk: disk, allowWrites: allowWrites) }
+        catch LibraryDisk.Failure.conflict, ToolFailure.conflict { throw ToolFailure.tripConflict }
     }
     func read() throws -> Note {
         guard let value = args["id"] as? String, let id = UUID(uuidString: value) else { throw ToolFailure.invalidArguments }

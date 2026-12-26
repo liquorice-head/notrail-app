@@ -8013,6 +8013,18 @@
         }
       }
     },
+    "Your text was saved in a local copy. Some files were no longer available.": {
+      "localizations": {
+        "en": {"stringUnit": {"state": "translated", "value": "Your text was saved in a local copy. Some files were no longer available."}},
+        "ru": {"stringUnit": {"state": "translated", "value": "Текст сохранён в локальной копии. Некоторые файлы уже были недоступны."}}
+      }
+    },
+    "Could not start audio playback. Check the audio output and try again.": {
+      "localizations": {
+        "en": {"stringUnit": {"state": "translated", "value": "Could not start audio playback. Check the audio output and try again."}},
+        "ru": {"stringUnit": {"state": "translated", "value": "Не удалось начать воспроизведение. Проверьте устройство вывода звука и повторите попытку."}}
+      }
+    },
     "Could not play audio. The file is unavailable or damaged.": {
       "extractionState": "manual",
       "localizations": {

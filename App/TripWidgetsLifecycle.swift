@@ -14,9 +14,11 @@ struct TripWidgetsLifecycle: ViewModifier {
     @Environment(\.scenePhase) private var phase
     private static let logger = Logger(subsystem: "com.liquorice.notesprototype", category: "TripWidgets")
 
-    private var usable: Bool {
+    private var usable: Bool { Self.canPublish(library) }
+
+    static func canPublish(_ library: LibraryModel) -> Bool {
         guard library.ready else { return false }
-        return true
+        return library.disk.root.standardizedFileURL == LibraryDisk.defaultRoot().standardizedFileURL
     }
 
     private var revisions: [Revision] {
@@ -50,13 +52,29 @@ struct TripWidgetsLifecycle: ViewModifier {
         do {
             let commands = try store.pending()
             let applied = Set(commands.filter(apply).map(\.id))
-            let trips = library.snapshot.notes.compactMap(TripWidgetTrip.init(note:))
-            if try store.publish(trips, acknowledging: applied) {
-                WidgetCenter.shared.reloadTimelines(ofKind: TripWidgetKind.checklist)
-                WidgetCenter.shared.reloadTimelines(ofKind: TripWidgetKind.booking)
-            }
+            try Self.publish(library.snapshot, to: store, acknowledging: applied)
         } catch {
             Self.logger.error("Could not synchronize travel widgets: \(error.localizedDescription, privacy: .private)")
+        }
+    }
+
+    // A background refresh must not acknowledge commands the scene has not
+    // applied yet. The store projects pending toggles on top of this snapshot.
+    static func publishAfterDownload(_ library: LibraryModel) {
+        guard canPublish(library), let store = TripWidgetStore.shared() else { return }
+        do {
+            try publish(library.snapshot, to: store, acknowledging: [])
+        } catch {
+            logger.error("Could not refresh travel widgets: \(error.localizedDescription, privacy: .private)")
+        }
+    }
+
+    private static func publish(_ snapshot: LibrarySnapshot, to store: TripWidgetStore,
+                                acknowledging applied: Set<UUID>) throws {
+        let trips = snapshot.notes.compactMap(TripWidgetTrip.init(note:))
+        if try store.publish(trips, acknowledging: applied) {
+            WidgetCenter.shared.reloadTimelines(ofKind: TripWidgetKind.checklist)
+            WidgetCenter.shared.reloadTimelines(ofKind: TripWidgetKind.booking)
         }
     }
 

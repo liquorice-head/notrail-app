@@ -189,7 +189,16 @@ struct MacMarkdownTextEditor: NSViewRepresentable {
         func updateMetadataLayout() {
             guard let storage = textStorage else { return }
             let source = string
-            guard metadataSignature?.utf8.elementsEqual(source.utf8) != true || appliedGap != bodyTitleGap || appliedLines != bodyTitleLines else {
+            // Cancelling marked text restores the previous string but AppKit
+            // replaces its attributes. Check the actual reservation as well.
+            let hasGap = titleRange.map { range in
+                let end = NSMaxRange(range)
+                guard end > 0, end <= storage.length else { return false }
+                let style = storage.attribute(.paragraphStyle, at: end - 1, effectiveRange: nil) as? NSParagraphStyle
+                return style?.paragraphSpacing == bodyTitleGap
+            } ?? true
+            guard !hasGap || metadataSignature?.utf8.elementsEqual(source.utf8) != true
+                    || appliedGap != bodyTitleGap || appliedLines != bodyTitleLines else {
                 reportTitleBottom()
                 return
             }

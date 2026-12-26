@@ -85,6 +85,7 @@ final class MeetingRecordingSession {
     #endif
 
     var isPlaying: Bool { playback.isPlaying }
+    var isStartingPlayback: Bool { playback.starting }
     var duration: TimeInterval { playback.duration }
     var message: String? { errorMessage ?? playback.message }
     var requiresStopOrSave: Bool {

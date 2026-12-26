@@ -18,6 +18,9 @@ struct MeetingRecorderView: View {
     let onOpenSaved: (UUID) -> Void
     let onClose: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    #if os(iOS)
+    @Environment(\.colorScheme) private var colorScheme
+    #endif
     @AppStorage(AISettings.revisionKey) private var processingRevision = 0
     private var cloud: Bool {
         _ = processingRevision
@@ -148,11 +151,19 @@ struct MeetingRecorderView: View {
                 Button {
                     session.togglePlayback()
                 } label: {
-                    Label(session.isPlaying ? "Pause" : "Play Recording",
-                          systemImage: session.isPlaying ? "pause.fill" : "play.fill")
+                    Label(session.isStartingPlayback ? "Cancel" : (session.isPlaying ? "Pause" : "Play Recording"),
+                          systemImage: session.isStartingPlayback ? "stop.fill" : (session.isPlaying ? "pause.fill" : "play.fill"))
+                        #if os(iOS)
+                        .colorMultiply(colorScheme == .light ? Color(white: 0.75) : .white)
+                        #endif
                 }
                 .buttonStyle(.bordered)
                 .disabled(session.audioURL == nil)
+                // Replace the label and resize its border in one frame, even during an animated session update.
+                .transaction { transaction in
+                    transaction.animation = nil
+                    transaction.disablesAnimations = true
+                }
                 Spacer()
                 Text(Self.elapsed(session.duration)).font(.callout.monospacedDigit()).foregroundStyle(.secondary)
                     .accessibilityIdentifier("meeting-saved-duration")
